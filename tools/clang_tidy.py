@@ -2126,14 +2126,14 @@ LINUX_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = {
         (108, 60, 'no header providing "pthread_t" is directly included'),
     ),
     "bindings/c/tests/test_shm_core.c": (
-        (215, 9, 'no header providing "WIFEXITED" is directly included'),
-        (215, 36, 'no header providing "WEXITSTATUS" is directly included'),
+        (214, 9, 'no header providing "WIFEXITED" is directly included'),
+        (214, 36, 'no header providing "WEXITSTATUS" is directly included'),
     ),
     # Same harness; only the <sys/vfs.h> superblock probes and the clockid_t
     # parameter stay unmapped under the glibc model.  Verified against the
     # reviewed baseline of four neighbouring files with the same toolchain.
     "bindings/c/tests/test_shm_internals.c": (
-        (136, 24, 'no header providing "clockid_t" is directly included'),
+        (135, 24, 'no header providing "clockid_t" is directly included'),
     ),
     "bindings/c/tests/test_shm_requeue.c": (
         (303, 9, 'no header providing "WIFEXITED" is directly included'),
