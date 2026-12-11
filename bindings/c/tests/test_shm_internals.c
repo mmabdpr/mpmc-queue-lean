@@ -63,12 +63,9 @@
 #endif
 
 /*
- * This translation unit is a fault-injection harness: mutable process state,
- * literal fault values, POSIX short parameter names, and long linear test
- * tables are intentional.  Production code keeps the normal style gates; the
- * analyzer-gate checks (including misc-include-cleaner) are not disabled here.
+ * This translation unit is a fault-injection harness: literal fault values and
+ * long linear test tables are intentional.
  */
-// NOLINTBEGIN(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers,cppcoreguidelines-avoid-non-const-global-variables,concurrency-mt-unsafe,hicpp-signed-bitwise,clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,readability-identifier-length,readability-function-cognitive-complexity,bugprone-easily-swappable-parameters,cppcoreguidelines-init-variables,google-readability-casting,clang-analyzer-optin.core.EnumCastOutOfRange)
 
 /* Forward declarations of the interposed libc entry points.  The headers are
  * all included above so the implementation translation unit can be included
@@ -102,7 +99,7 @@ int test_fstatfs(int fd, struct statfs *status);
 int test_clock_gettime(clockid_t clock_id, struct timespec *value);
 int test_shm_open(const char *name, int flags, mode_t mode);
 int test_fcntl(int fd, int command, ...);
-int test_snprintf(char *buf, size_t cap, const char *format, ...);
+int test_vsnprintf(char *buf, size_t cap, const char *format, va_list args);
 #if defined(__APPLE__)
 int test_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp,
                       size_t newlen);
@@ -129,10 +126,12 @@ int test_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp,
 #define clock_gettime test_clock_gettime
 #define shm_open test_shm_open
 #define fcntl test_fcntl
-/* macOS <stdio.h> defines snprintf as a fortified macro; replace it so the
- * implementation translation unit reaches the fault-injecting wrapper. */
-#undef snprintf
-#define snprintf test_snprintf
+/* macOS <stdio.h> defines vsnprintf as a fortified macro; replace it so the
+ * implementation translation unit reaches the fault-injecting wrapper.  The
+ * implementation calls it parenthesized, so the replacement does not change
+ * the branch attribution of the call site. */
+#undef vsnprintf
+#define vsnprintf test_vsnprintf
 #if defined(__APPLE__)
 #define sysctlbyname test_sysctlbyname
 #endif
@@ -167,7 +166,7 @@ static int test_cell_lock_free(void);
 #undef clock_gettime
 #undef shm_open
 #undef fcntl
-#undef snprintf
+#undef vsnprintf
 #if defined(__APPLE__)
 #undef sysctlbyname
 #endif
@@ -195,7 +194,7 @@ enum fault_index {
   FAULT_CLOCK,
   FAULT_SHM_OPEN,
   FAULT_FCNTL,
-  FAULT_SNPRINTF,
+  FAULT_FORMAT,
   FAULT_COUNT
 };
 
@@ -233,8 +232,8 @@ static long fake_clock_ms;
 static int fake_clock_remaining;
 static int fake_clock_step;
 static int fcntl_fail_command;
-static int fake_snprintf_skip;
-static int fake_snprintf_result;
+static int fake_format_skip;
+static int fake_format_result;
 
 static int take_fault(int index) {
   if (fault_remaining[index] <= 0) {
@@ -277,8 +276,8 @@ static void reset_faults(void) {
   fake_clock_remaining = 0;
   fake_clock_step = 0;
   fcntl_fail_command = -1;
-  fake_snprintf_skip = 0;
-  fake_snprintf_result = 0;
+  fake_format_skip = 0;
+  fake_format_result = 0;
 }
 
 static void arm(int index, int remaining, int error) {
@@ -513,21 +512,18 @@ int test_shm_open(const char *name, int flags, mode_t mode) {
   return shm_open(name, flags, mode);
 }
 
-int test_snprintf(char *buf, size_t cap, const char *format, ...) {
-  if (fake_snprintf_skip > 0) {
-    --fake_snprintf_skip;
-  } else if (take_fault(FAULT_SNPRINTF)) {
-    return fake_snprintf_result;
+int test_vsnprintf(char *buf, size_t cap, const char *format, va_list args) {
+  if (fake_format_skip > 0) {
+    --fake_format_skip;
+  } else if (take_fault(FAULT_FORMAT)) {
+    return fake_format_result;
   }
-  va_list args;
-  va_start(args, format);
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wformat-nonliteral"
   // The interposer forwards the caller's format to the real formatter; the
   // calling translation unit still gets full literal-format checking.
   int result = vsnprintf(buf, cap, format, args);
 #pragma clang diagnostic pop
-  va_end(args);
   return result;
 }
 
@@ -1647,40 +1643,43 @@ static void test_open_existing_cloexec_failure(void) {
   CHECK(shm_unlink(name) == 0);
 }
 
-static void test_snprintf_failure_edges(void) {
+static void test_format_failure_edges(void) {
   mpmc_shm_anchor_info info;
   mpmc_shm_names names;
   memset(&info, 0, sizeof(info));
   (void)snprintf(info.anchor_path, sizeof(info.anchor_path), "%s",
                  "/tmp/mpmc-anchor");
   for (int call = 0; call < 4; ++call) {
-    arm(FAULT_SNPRINTF, 1, 0);
-    fake_snprintf_skip = call;
-    fake_snprintf_result = -1;
+    arm(FAULT_FORMAT, 1, 0);
+    fake_format_skip = call;
+    fake_format_result = -1;
     CHECK(mpmc_shm_build_names("name", &info, &names) == MPMC_SHM_IO);
-    arm(FAULT_SNPRINTF, 1, 0);
-    fake_snprintf_skip = call;
-    fake_snprintf_result = INT_MAX;
+    arm(FAULT_FORMAT, 1, 0);
+    fake_format_skip = call;
+    fake_format_result = INT_MAX;
     CHECK(mpmc_shm_build_names("name", &info, &names) == MPMC_SHM_IO);
   }
   char dir[MPMC_SHM_PATH_MAX];
   unsetenv("MPMC_SHM_TEST_ANCHOR_DIR");
-  arm(FAULT_SNPRINTF, 1, 0);
-  fake_snprintf_skip = 0;
-  fake_snprintf_result = -1;
+  arm(FAULT_FORMAT, 1, 0);
+  fake_format_skip = 0;
+  fake_format_result = -1;
   CHECK(mpmc_shm_anchor_dir_path(dir, sizeof(dir)) == MPMC_SHM_IO);
   setenv("TEST_TMPDIR", "/tmp/x", 1);
   char out[64];
-  arm(FAULT_SNPRINTF, 1, 0);
-  fake_snprintf_skip = 0;
-  fake_snprintf_result = -1;
+  arm(FAULT_FORMAT, 1, 0);
+  fake_format_skip = 0;
+  fake_format_result = -1;
   CHECK(mpmc_shm_test_anchor_root(out, sizeof(out)) == -1);
+  // A genuinely short buffer drives the truncation arm without injection.
+  char small[8];
+  CHECK(mpmc_shm_test_anchor_root(small, sizeof(small)) == -1);
   unsetenv("TEST_TMPDIR");
-  setenv("MPMC_SHM_TEST_ANCHOR_DIR", "/tmp/mpmc-anchor-snprintf", 1);
+  setenv("MPMC_SHM_TEST_ANCHOR_DIR", "/tmp/mpmc-anchor-format", 1);
   int dir_fd = -1;
-  arm(FAULT_SNPRINTF, 1, 0);
-  fake_snprintf_skip = 0;
-  fake_snprintf_result = -1;
+  arm(FAULT_FORMAT, 1, 0);
+  fake_format_skip = 0;
+  fake_format_result = -1;
   CHECK(mpmc_shm_anchor_resolve(&info, &dir_fd) == MPMC_SHM_IO);
   unsetenv("MPMC_SHM_TEST_ANCHOR_DIR");
 }
@@ -1719,7 +1718,7 @@ int main(void) {
   test_live_record_helpers();
   test_validate_shm_fd_edges();
   test_open_existing_cloexec_failure();
-  test_snprintf_failure_edges();
+  test_format_failure_edges();
   if (failures != 0) {
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): fixed-format diagnostic to stderr; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "%d shm internals failure(s)\n", failures);
@@ -1728,4 +1727,3 @@ int main(void) {
   puts("shm_internals: ok");
   return 0;
 }
-// NOLINTEND(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers,cppcoreguidelines-avoid-non-const-global-variables,concurrency-mt-unsafe,hicpp-signed-bitwise,clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,readability-identifier-length,readability-function-cognitive-complexity,bugprone-easily-swappable-parameters,cppcoreguidelines-init-variables,google-readability-casting,clang-analyzer-optin.core.EnumCastOutOfRange)
