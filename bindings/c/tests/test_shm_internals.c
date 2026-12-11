@@ -2441,19 +2441,26 @@ static void test_shm_fd_still_named_edges(void) {
   CHECK(mpmc_shm_shm_fd_still_named(descriptor, name) == 0);
   int again = create_named_shm(name, MPMC_SHM_PREFIX_BYTES);
   CHECK(again >= 0);
-  /* Different device ids make the identity comparison fail at the first test. */
   struct stat opened;
   struct stat named;
   CHECK(fstat(descriptor, &opened) == 0);
   CHECK(fstat(again, &named) == 0);
-  faults.stat_sequence[0] = opened;
-  faults.stat_sequence[1] = named;
+  /* Both injected entries start from the open descriptor's metadata, so each
+   * case below differs in exactly the one field it is about.  Deriving the
+   * second entry from the first keeps the difference guaranteed: tmpfs hands
+   * the unlinked inode's successor to the recreated object, so flipping that
+   * successor's low bit can land exactly on the open descriptor's inode and
+   * make the injected pair identical. */
+  struct stat same_identity = opened;
+  /* Different device ids make the identity comparison fail at the first test. */
+  faults.stat_sequence[0] = same_identity;
+  faults.stat_sequence[1] = same_identity;
   flip_device_id(&faults.stat_sequence[1].st_dev);
   faults.stat_sequence_remaining = 2;
   CHECK(mpmc_shm_shm_fd_still_named(descriptor, name) == 0);
   /* Same device but a different inode fails the second comparison. */
-  faults.stat_sequence[0] = opened;
-  faults.stat_sequence[1] = named;
+  faults.stat_sequence[0] = same_identity;
+  faults.stat_sequence[1] = same_identity;
   faults.stat_sequence[1].st_ino ^= 1U;
   faults.stat_sequence_remaining = 2;
   CHECK(mpmc_shm_shm_fd_still_named(descriptor, name) == 0);
