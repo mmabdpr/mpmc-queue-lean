@@ -23,9 +23,12 @@
 # On aarch64, GCC 13 is not a supported compiler for the project's
 # shared-memory atomics backend (atomics.h rejects it with #error) or for the
 # ACLE `__yield()` pause helper used by the benchmarks (GCC does not declare
-# it).  Those translation units are skipped on arm64 with a visible message and
-# the hosted aarch64 build uses Clang; every other TU compiles natively on both
-# architectures.
+# it).  The internals unit-test TU textually includes src/mpmc_shm.c, so it is
+# skipped on arm64 for the same atomics reason.  Those translation units are
+# skipped on arm64 with a visible message and the hosted aarch64 build uses
+# Clang; the hosted amd64 GCC 13 job compiles the full set, including
+# test_shm_internals.c, and is the proof for that TU.  Every other TU compiles
+# natively on both architectures.
 #
 # A host without a container runtime prints a visible skip and exits 77 (the
 # hosted GCC 13 build remains the backstop).  A missing explicitly configured
@@ -310,9 +313,11 @@ run_tool() {
 # GCC 13 is not a supported aarch64 compiler for two deliberately Clang-only
 # pieces: the shared-memory atomics backend (atomics.h rejects GCC with
 # #error) and the ACLE __yield() pause helper used by the benchmarks (GCC's
-# arm_acle.h does not declare it).  Those translation units are skipped on
-# arm64 with a visible message; the hosted aarch64 build uses Clang, and the
-# amd64 path compiles every TU.  Nothing else is skipped.
+# arm_acle.h does not declare it).  The internals harness textually includes
+# src/mpmc_shm.c, so it is skipped for the atomics reason.  Those translation
+# units are skipped on arm64 with a visible message; the hosted amd64 GCC 13
+# job compiles them and is the proof.  The hosted aarch64 build uses Clang, and
+# the amd64 path compiles every TU.  Nothing else is skipped.
 clang_only_on_arm64() {
   case "$1" in
     bindings/c/src/mpmc_shm.c | bindings/c/tests/test_lse_gate.c | \
@@ -328,8 +333,10 @@ clang_only_on_arm64() {
 
 if [[ $image_arch == arm64 ]]; then
   printf '%s\n' \
-    'gcc_compile: aarch64 GCC skips the Clang-only shared-memory atomics and ACLE' \
-    'gcc_compile: __yield() TUs (mpmc_shm.c, test_lse_gate.c, bench_header.c, bench/*.cpp)'
+    'gcc_compile: aarch64 GCC skips the Clang-only shared-memory atomics TUs' \
+    'gcc_compile: (mpmc_shm.c, test_shm_internals.c, test_lse_gate.c) and the' \
+    'gcc_compile: ACLE __yield() TUs (bench_header.c, bench/*.cpp); the hosted' \
+    'gcc_compile: amd64 GCC 13 job compiles the full set and is the proof.'
 fi
 
 compiled_c=0

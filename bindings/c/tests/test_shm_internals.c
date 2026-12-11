@@ -31,6 +31,7 @@
 
 #include "mpmc/shm.h"
 
+#include "test_shm_util.h"
 #include "test_util.h"
 
 #include <assert.h>
@@ -38,6 +39,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <pthread.h>
 #include <pwd.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -52,6 +54,7 @@
 #include <sys/stat.h>
 // NOLINTNEXTLINE(misc-include-cleaner): provides ssize_t/off_t/mode_t/uid_t directly; the macOS SDK header model does not record it
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -134,6 +137,10 @@ int test_clock_gettime(clockid_t clock_id, struct timespec *value);
 int test_shm_open(const char *name, int flags, mode_t mode);
 int test_fcntl(int descriptor, int command, ...);
 int test_vsnprintf(char *buf, size_t cap, const char *format, va_list args);
+void *test_calloc(size_t count, size_t size);
+int test_shm_unlink(const char *name);
+int test_pthread_atfork(void (*prepare)(void), void (*parent)(void),
+                        void (*child)(void));
 #if defined(__APPLE__)
 int test_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp,
                       size_t newlen);
@@ -160,6 +167,9 @@ int test_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp,
 #define clock_gettime test_clock_gettime
 #define shm_open test_shm_open
 #define fcntl test_fcntl
+#define calloc test_calloc
+#define shm_unlink test_shm_unlink
+#define pthread_atfork test_pthread_atfork
 /* macOS <stdio.h> defines vsnprintf as a fortified macro; replace it so the
  * implementation translation unit reaches the fault-injecting wrapper.  Branch
  * attribution at the call site survives only because the implementation calls
@@ -174,6 +184,12 @@ int test_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp,
 
 static int test_cell_lock_free(void);
 #define MPMC_TEST_CELL_LOCK_FREE test_cell_lock_free
+
+/* The harness uses the queue types and ABI constants directly, so include the
+ * implementation header here, under the same test seam the textual include
+ * below uses, and make its defining header visible to include-cleaner. */
+#define MPMC_SHM_ATOMICS 1
+#include "mpmc/detail/impl.h"
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
@@ -202,6 +218,9 @@ static int test_cell_lock_free(void);
 #undef clock_gettime
 #undef shm_open
 #undef fcntl
+#undef calloc
+#undef shm_unlink
+#undef pthread_atfork
 #undef vsnprintf
 #if defined(__APPLE__)
 #undef sysctlbyname
@@ -231,6 +250,8 @@ enum fault_index {
   FAULT_SHM_OPEN,
   FAULT_FCNTL,
   FAULT_FORMAT,
+  FAULT_CALLOC,
+  FAULT_SHM_UNLINK,
   FAULT_COUNT
 };
 
@@ -256,6 +277,8 @@ enum test_fixture_literal {
   TEST_WITNESS_EPOCH = 7,
   TEST_CLOCK_STEP_MS = 3000,
   TEST_CLOCK_TICKS = 8,
+  TEST_FSTAT_SKIP_LIVE = 5,
+  TEST_FSTAT_SKIP_SHM = 6,
   TEST_LONG_ROOT_BYTES = 4096,
   TEST_LONG_ROOT_END = 4092,
   TEST_MARKER_BYTE = 123,
@@ -406,9 +429,13 @@ int test_close(int descriptor) { return close(descriptor); }
 
 ssize_t test_read(int descriptor, void *buf, size_t count) {
   if (faults.read_zero_remaining > 0) {
-    --faults.read_zero_remaining;
-    zero_bytes(buf, count);
-    return (ssize_t)count;
+    if (faults.skip[FAULT_READ] > 0) {
+      --faults.skip[FAULT_READ];
+    } else {
+      --faults.read_zero_remaining;
+      zero_bytes(buf, count);
+      return (ssize_t)count;
+    }
   }
   if (take_fault(FAULT_READ)) {
     return faults.error[FAULT_READ] == 0 ? 0 : -1;
@@ -524,6 +551,13 @@ void *test_malloc(size_t size) {
   return malloc(size);
 }
 
+void *test_calloc(size_t count, size_t size) {
+  if (take_fault(FAULT_CALLOC)) {
+    return NULL;
+  }
+  return calloc(count, size);
+}
+
 int test_getpwuid_r(uid_t uid, struct passwd *entry, char *buf, size_t buflen,
                     struct passwd **result) {
   if (take_fault(FAULT_GETPWUID)) {
@@ -591,6 +625,24 @@ int test_shm_open(const char *name, int flags, mode_t mode) {
     return -1;
   }
   return shm_open(name, flags, mode);
+}
+
+int test_shm_unlink(const char *name) {
+  if (take_fault(FAULT_SHM_UNLINK)) {
+    return -1;
+  }
+  return shm_unlink(name);
+}
+
+static int
+    test_atfork_should_fail; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables): test seam toggled by the atfork test
+
+int test_pthread_atfork(void (*prepare)(void), void (*parent)(void),
+                        void (*child)(void)) {
+  if (test_atfork_should_fail != 0) {
+    return ENOMEM;
+  }
+  return pthread_atfork(prepare, parent, child);
 }
 
 int test_vsnprintf(char *buf, size_t cap, const char *format, va_list args) {
@@ -2120,6 +2172,1588 @@ static void test_path_helpers(void) {
   CHECK(make_temp_dir(tiny, sizeof(tiny)) == 0);
 }
 
+/* ------------------------------------------------------------------------- */
+/* Create, reclaim, and attach                                               */
+/* ------------------------------------------------------------------------- */
+
+/* Fill a valid prefix for name with the given nonces and layout. */
+static void fill_valid_prefix(mpmc_shm_prefix *prefix, const char *name,
+                              const uint8_t anchor_nonce[MPMC_SHM_NONCE_BYTES],
+                              const uint8_t live_nonce[MPMC_SHM_NONCE_BYTES],
+                              const uint8_t generation[MPMC_SHM_NONCE_BYTES],
+                              const mpmc_shm_layout *layout) {
+  zero_bytes(prefix, sizeof(*prefix));
+  mpmc_shm_write_prefix(prefix, name, anchor_nonce, live_nonce, generation,
+                        layout);
+}
+
+/* Fill a valid, published header that agrees with layout and name. */
+static void fill_valid_header(mpmc_shm_header *header, const char *name,
+                              const uint8_t anchor_nonce[MPMC_SHM_NONCE_BYTES],
+                              const uint8_t live_nonce[MPMC_SHM_NONCE_BYTES],
+                              const uint8_t generation[MPMC_SHM_NONCE_BYTES],
+                              const mpmc_shm_layout *layout) {
+  zero_bytes(header, sizeof(*header));
+  mpmc_shm_write_header(header, name, anchor_nonce, live_nonce, generation,
+                        layout);
+  __atomic_store_n(&header->magic, MPMC_SHM_MAGIC, __ATOMIC_RELEASE);
+  __atomic_store_n(&header->removed, 0, __ATOMIC_RELAXED);
+}
+
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
+static void test_prefix_validation_edges(void) {
+  mpmc_shm_layout layout;
+  CHECK(mpmc_shm_compute_layout(2, TEST_SLOT_SIZE, &layout) == MPMC_SHM_OK);
+  const char name[] = "prefix";
+  uint8_t anchor_nonce[MPMC_SHM_NONCE_BYTES];
+  uint8_t live_nonce[MPMC_SHM_NONCE_BYTES];
+  uint8_t generation[MPMC_SHM_NONCE_BYTES];
+  fill_bytes(TEST_PATTERN_A, anchor_nonce, sizeof(anchor_nonce));
+  fill_bytes(TEST_PATTERN_B, live_nonce, sizeof(live_nonce));
+  fill_bytes(TEST_PATTERN_C, generation, sizeof(generation));
+
+  mpmc_shm_prefix prefix;
+  fill_valid_prefix(&prefix, name, anchor_nonce, live_nonce, generation,
+                    &layout);
+  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 1);
+  /* The object may be larger than the claimed layout. */
+  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes + 1U) == 1);
+
+  prefix.magic = 0;
+  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0);
+  prefix.magic = MPMC_SHM_PREFIX_MAGIC;
+  prefix.version = MPMC_SHM_PREFIX_VERSION + 1U;
+  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0);
+  prefix.version = MPMC_SHM_PREFIX_VERSION;
+  prefix.prefix_bytes = MPMC_SHM_PREFIX_BYTES - 1U;
+  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0);
+  prefix.prefix_bytes = MPMC_SHM_PREFIX_BYTES;
+  prefix.name_len = 0;
+  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0);
+  prefix.name_len = MPMC_SHM_NAME_MAX + 1U;
+  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0);
+  prefix.name_len = (uint32_t)strlen(name);
+  prefix.header_bytes = MPMC_SHM_PREFIX_BYTES - 1U;
+  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0);
+  prefix.header_bytes = (uint64_t)MPMC_SHM_HEADER_BYTES;
+  prefix.total_bytes = prefix.header_bytes - 1U;
+  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0);
+  prefix.total_bytes = layout.total_bytes;
+  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes - 1U) == 0);
+  prefix.total_bytes = layout.total_bytes + 1U;
+  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0);
+  prefix.total_bytes = layout.total_bytes;
+  prefix.header_bytes = layout.total_bytes + 1U;
+  CHECK(mpmc_shm_prefix_valid(&prefix, layout.total_bytes) == 0);
+}
+
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
+static void test_prefix_identity_and_header_matching(void) {
+  mpmc_shm_layout layout;
+  CHECK(mpmc_shm_compute_layout(2, TEST_SLOT_SIZE, &layout) == MPMC_SHM_OK);
+  const char name[] = "identity";
+  size_t name_len = strlen(name);
+  uint8_t anchor_nonce[MPMC_SHM_NONCE_BYTES];
+  uint8_t live_nonce[MPMC_SHM_NONCE_BYTES];
+  uint8_t generation[MPMC_SHM_NONCE_BYTES];
+  fill_bytes(TEST_PATTERN_A, anchor_nonce, sizeof(anchor_nonce));
+  fill_bytes(TEST_PATTERN_B, live_nonce, sizeof(live_nonce));
+  fill_bytes(TEST_PATTERN_C, generation, sizeof(generation));
+
+  mpmc_shm_prefix prefix;
+  fill_valid_prefix(&prefix, name, anchor_nonce, live_nonce, generation,
+                    &layout);
+  CHECK(mpmc_shm_prefix_identity_matches(&prefix, name, anchor_nonce,
+                                         live_nonce) == 1);
+  CHECK(mpmc_shm_prefix_identity_matches(&prefix, name, anchor_nonce, NULL) ==
+        1);
+  prefix.name_len = (uint32_t)name_len + 1U;
+  CHECK(mpmc_shm_prefix_identity_matches(&prefix, name, anchor_nonce,
+                                         live_nonce) == 0);
+  prefix.name_len = (uint32_t)name_len;
+  prefix.name[0] = (uint8_t)'x';
+  CHECK(mpmc_shm_prefix_identity_matches(&prefix, name, anchor_nonce,
+                                         live_nonce) == 0);
+  prefix.name[0] = (uint8_t)name[0];
+  prefix.anchor_nonce[0] ^= 1U;
+  CHECK(mpmc_shm_prefix_identity_matches(&prefix, name, anchor_nonce,
+                                         live_nonce) == 0);
+  prefix.anchor_nonce[0] ^= 1U;
+  prefix.live_nonce[0] ^= 1U;
+  CHECK(mpmc_shm_prefix_identity_matches(&prefix, name, anchor_nonce,
+                                         live_nonce) == 0);
+  prefix.live_nonce[0] ^= 1U;
+
+  mpmc_shm_header header;
+  fill_valid_header(&header, name, anchor_nonce, live_nonce, generation,
+                    &layout);
+  CHECK(mpmc_shm_header_prefix_matches(&header, &prefix) == 1);
+  header.name_len = 0;
+  CHECK(mpmc_shm_header_prefix_matches(&header, &prefix) == 0);
+  header.name_len = prefix.name_len;
+  header.name[0] = (uint8_t)'x';
+  CHECK(mpmc_shm_header_prefix_matches(&header, &prefix) == 0);
+  header.name[0] = prefix.name[0];
+  header.generation[0] ^= 1U;
+  CHECK(mpmc_shm_header_prefix_matches(&header, &prefix) == 0);
+  header.generation[0] ^= 1U;
+  header.anchor_nonce[0] ^= 1U;
+  CHECK(mpmc_shm_header_prefix_matches(&header, &prefix) == 0);
+  header.anchor_nonce[0] ^= 1U;
+  header.live_nonce[0] ^= 1U;
+  CHECK(mpmc_shm_header_prefix_matches(&header, &prefix) == 0);
+  header.live_nonce[0] ^= 1U;
+  header.total_bytes ^= 1U;
+  CHECK(mpmc_shm_header_prefix_matches(&header, &prefix) == 0);
+  header.total_bytes ^= 1U;
+  header.header_bytes ^= 1U;
+  CHECK(mpmc_shm_header_prefix_matches(&header, &prefix) == 0);
+  header.header_bytes ^= 1U;
+
+  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 1);
+  uint64_t *mutable_header_words = (uint64_t *)&header;
+  (void)mutable_header_words;
+  header.header_bytes ^= 1U;
+  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+  header.header_bytes ^= 1U;
+  header.total_bytes ^= 1U;
+  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+  header.total_bytes ^= 1U;
+  header.slots ^= 1U;
+  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+  header.slots ^= 1U;
+  header.slot_size ^= 1U;
+  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+  header.slot_size ^= 1U;
+  header.slot_stride ^= 1U;
+  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+  header.slot_stride ^= 1U;
+  header.data_off ^= 1U;
+  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+  header.data_off ^= 1U;
+  header.dataq_off ^= 1U;
+  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+  header.dataq_off ^= 1U;
+  header.freeq_off ^= 1U;
+  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+  header.freeq_off ^= 1U;
+  header.dataq_bytes ^= 1U;
+  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+  header.dataq_bytes ^= 1U;
+  header.freeq_bytes ^= 1U;
+  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+  header.freeq_bytes ^= 1U;
+  header.name_len = 0;
+  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+  header.name_len = prefix.name_len;
+  header.name[0] = (uint8_t)'x';
+  CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
+}
+
+static void fill_valid_queue(mpmc_queue *queue) {
+  const uint64_t capacity = 2;
+  zero_bytes(queue, sizeof(*queue));
+  queue->magic = MPMC_MAGIC;
+  queue->version = MPMC_VERSION;
+  queue->abi_tag = MPMC_ABI_TAG;
+  queue->cell_bytes = (uint32_t)sizeof(mpmc_cell);
+  queue->capacity = capacity;
+  queue->mask = capacity - 1U;
+  queue->limit = (UINT64_C(1) << (unsigned)MPMC_SHM_U64_HIGH_BIT) - capacity;
+  queue->slot_bytes = MPMC_SLOT_BYTES;
+  queue->header_bytes = MPMC_HEADER_BYTES;
+}
+
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
+static void test_queue_validation_edges(void) {
+  _Alignas(MPMC_SLOT_BYTES) mpmc_queue queue;
+  fill_valid_queue(&queue);
+  CHECK(mpmc_shm_queue_valid(&queue, 2) == 1);
+  CHECK(mpmc_shm_queue_valid(NULL, 2) == 0);
+  CHECK(mpmc_shm_queue_valid((const mpmc_queue *)((const uint8_t *)&queue + 1U),
+                             2) == 0);
+  queue.magic = 0;
+  CHECK(mpmc_shm_queue_valid(&queue, 2) == 0);
+  queue.magic = MPMC_MAGIC;
+  queue.version = MPMC_VERSION + 1U;
+  CHECK(mpmc_shm_queue_valid(&queue, 2) == 0);
+  queue.version = MPMC_VERSION;
+  queue.abi_tag = MPMC_ABI_TAG + 1U;
+  CHECK(mpmc_shm_queue_valid(&queue, 2) == 0);
+  queue.abi_tag = MPMC_ABI_TAG;
+  queue.cell_bytes = (uint32_t)sizeof(mpmc_cell) + 1U;
+  CHECK(mpmc_shm_queue_valid(&queue, 2) == 0);
+  queue.cell_bytes = (uint32_t)sizeof(mpmc_cell);
+  queue.capacity = 4;
+  CHECK(mpmc_shm_queue_valid(&queue, 2) == 0);
+  queue.capacity = 2;
+  queue.mask = 3;
+  CHECK(mpmc_shm_queue_valid(&queue, 2) == 0);
+  queue.mask = 1;
+  queue.slot_bytes = MPMC_SLOT_BYTES + 1U;
+  CHECK(mpmc_shm_queue_valid(&queue, 2) == 0);
+  queue.slot_bytes = MPMC_SLOT_BYTES;
+  queue.header_bytes = MPMC_HEADER_BYTES + 1U;
+  CHECK(mpmc_shm_queue_valid(&queue, 2) == 0);
+  queue.header_bytes = MPMC_HEADER_BYTES;
+  queue.limit ^= 1U;
+  CHECK(mpmc_shm_queue_valid(&queue, 2) == 0);
+
+  _Alignas(MPMC_SLOT_BYTES) uint8_t storage[2U * MPMC_HEADER_BYTES];
+  mpmc_shm_layout layout;
+  zero_bytes(&layout, sizeof(layout));
+  layout.slots = 2;
+  layout.dataq_off = 0;
+  layout.freeq_off = MPMC_HEADER_BYTES;
+  mpmc_queue *dataq = (mpmc_queue *)storage;
+  mpmc_queue *freeq = (mpmc_queue *)(storage + MPMC_HEADER_BYTES);
+  fill_valid_queue(dataq);
+  fill_valid_queue(freeq);
+  CHECK(mpmc_shm_validate_queues(storage, &layout) == 1);
+  freeq->magic = 0;
+  CHECK(mpmc_shm_validate_queues(storage, &layout) == 0);
+  dataq->magic = 0;
+  freeq->magic = MPMC_MAGIC;
+  CHECK(mpmc_shm_validate_queues(storage, &layout) == 0);
+}
+
+static int create_named_shm(const char *name, uint64_t bytes) {
+  int descriptor = mpmc_shm_create_exclusive(name);
+  CHECK(descriptor >= 0);
+  if (descriptor >= 0 && bytes != 0) {
+    CHECK(ftruncate(descriptor, (off_t)bytes) == 0);
+  }
+  return descriptor;
+}
+
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
+static void test_shm_fd_still_named_edges(void) {
+  char name[TEST_BUFFER_BYTES];
+  CHECK(format_unique_name(name, sizeof(name)));
+  int descriptor = create_named_shm(name, MPMC_SHM_PREFIX_BYTES);
+  CHECK(descriptor >= 0);
+  if (descriptor < 0) {
+    return;
+  }
+  CHECK(mpmc_shm_shm_fd_still_named(descriptor, name) == 1);
+  /* The open descriptors vanish from the name; the second open fails. */
+  CHECK(shm_unlink(name) == 0);
+  CHECK(mpmc_shm_shm_fd_still_named(descriptor, name) == 0);
+  int again = create_named_shm(name, MPMC_SHM_PREFIX_BYTES);
+  CHECK(again >= 0);
+  struct stat opened;
+  struct stat named;
+  CHECK(fstat(descriptor, &opened) == 0);
+  CHECK(fstat(again, &named) == 0);
+  /* Both injected entries start from the open descriptor's metadata, so each
+   * case below differs in exactly the one field it is about.  Deriving the
+   * second entry from the first keeps the difference guaranteed: tmpfs hands
+   * the unlinked inode's successor to the recreated object, so flipping that
+   * successor's low bit can land exactly on the open descriptor's inode and
+   * make the injected pair identical. */
+  struct stat same_identity = opened;
+  /* Different device ids make the identity comparison fail at the first test. */
+  faults.stat_sequence[0] = same_identity;
+  faults.stat_sequence[1] = same_identity;
+  flip_device_id(&faults.stat_sequence[1].st_dev);
+  faults.stat_sequence_remaining = 2;
+  CHECK(mpmc_shm_shm_fd_still_named(descriptor, name) == 0);
+  /* Same device but a different inode fails the second comparison. */
+  faults.stat_sequence[0] = same_identity;
+  faults.stat_sequence[1] = same_identity;
+  faults.stat_sequence[1].st_ino ^= 1U;
+  faults.stat_sequence_remaining = 2;
+  CHECK(mpmc_shm_shm_fd_still_named(descriptor, name) == 0);
+  arm(FAULT_FSTAT, EIO);
+  CHECK(mpmc_shm_shm_fd_still_named(descriptor, name) == 0);
+  /* First fstat succeeds; the identity fstat of the reopened descriptor fails. */
+  arm_after(FAULT_FSTAT, EIO);
+  CHECK(mpmc_shm_shm_fd_still_named(descriptor, name) == 0);
+  if (again >= 0) {
+    close(again);
+  }
+  CHECK(shm_unlink(name) == 0);
+  close(descriptor);
+}
+
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
+static void test_create_exclusive_edges(void) {
+  char name[TEST_BUFFER_BYTES];
+  CHECK(format_unique_name(name, sizeof(name)));
+  int descriptor = mpmc_shm_create_exclusive(name);
+  CHECK(descriptor >= 0);
+  if (descriptor >= 0) {
+    close(descriptor);
+  }
+  CHECK(mpmc_shm_create_exclusive(name) == -1);
+  CHECK(errno == EEXIST);
+  CHECK(shm_unlink(name) == 0);
+
+  mpmc_shm_test_arm_shm_open_eexist(1);
+  CHECK(mpmc_shm_create_exclusive(name) == -1);
+  CHECK(errno == EEXIST);
+  mpmc_shm_test_arm_shm_open_eexist(0);
+
+  arm(FAULT_FCNTL, EBADF);
+  faults.fcntl_fail_command = F_SETFD;
+  CHECK(mpmc_shm_create_exclusive(name) == -1);
+  CHECK(errno == EBADF);
+  int gone = shm_open(name, O_RDWR, 0);
+  CHECK(gone < 0);
+  faults.fcntl_fail_command = -1;
+
+  /* A failed identity check leaves the object in place. */
+  CHECK(format_unique_name(name, sizeof(name)));
+  arm(FAULT_FCNTL, EBADF);
+  faults.fcntl_fail_command = F_SETFD;
+  arm(FAULT_FSTAT, EIO);
+  CHECK(mpmc_shm_create_exclusive(name) == -1);
+  CHECK(errno == EBADF);
+  int present = shm_open(name, O_RDWR, 0);
+  CHECK(present >= 0);
+  if (present >= 0) {
+    close(present);
+  }
+  CHECK(shm_unlink(name) == 0);
+}
+
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
+static void test_create_probe_resize_validate_commit(void) {
+  mpmc_shm_layout layout;
+  CHECK(mpmc_shm_compute_layout(2, TEST_SLOT_SIZE, &layout) == MPMC_SHM_OK);
+  uint8_t anchor_nonce[MPMC_SHM_NONCE_BYTES];
+  uint8_t live_nonce[MPMC_SHM_NONCE_BYTES];
+  uint8_t generation[MPMC_SHM_NONCE_BYTES];
+  fill_bytes(TEST_PATTERN_A, anchor_nonce, sizeof(anchor_nonce));
+  fill_bytes(TEST_PATTERN_B, live_nonce, sizeof(live_nonce));
+  fill_bytes(TEST_PATTERN_C, generation, sizeof(generation));
+  char name[TEST_BUFFER_BYTES];
+  CHECK(format_unique_name(name, sizeof(name)));
+  mpmc_shm_names names;
+  zero_bytes(&names, sizeof(names));
+  CHECK(copy_text(names.shm, sizeof(names.shm), name));
+
+  CHECK(mpmc_shm_create_probe_absent(&names) == MPMC_SHM_OK);
+  int existing = create_named_shm(name, MPMC_SHM_PREFIX_BYTES);
+  CHECK(existing >= 0);
+  CHECK(mpmc_shm_create_probe_absent(&names) == MPMC_SHM_NAME_COLLISION);
+  if (existing >= 0) {
+    close(existing);
+  }
+  CHECK(shm_unlink(name) == 0);
+  arm(FAULT_SHM_OPEN, EACCES);
+  CHECK(mpmc_shm_create_probe_absent(&names) == MPMC_SHM_PERMISSION);
+
+  CHECK(format_unique_name(name, sizeof(name)));
+  CHECK(copy_text(names.shm, sizeof(names.shm), name));
+  int descriptor = create_named_shm(name, 0);
+  CHECK(descriptor >= 0);
+  if (descriptor >= 0) {
+    CHECK(mpmc_shm_create_resize(descriptor, &layout) == MPMC_SHM_OK);
+    arm(FAULT_FTRUNCATE, EIO);
+    CHECK(mpmc_shm_create_resize(descriptor, &layout) == MPMC_SHM_IO);
+    CHECK(mpmc_shm_create_validate(descriptor, &layout) == MPMC_SHM_OK);
+    CHECK(mpmc_shm_create_validate(-1, &layout) == MPMC_SHM_IO);
+    CHECK(mpmc_shm_create_commit_prefix(descriptor, name, anchor_nonce,
+                                        live_nonce, generation,
+                                        &layout) == MPMC_SHM_OK);
+    arm(FAULT_MMAP, ENOMEM);
+    CHECK(mpmc_shm_create_commit_prefix(descriptor, name, anchor_nonce,
+                                        live_nonce, generation,
+                                        &layout) == MPMC_SHM_IO);
+    CHECK(shm_unlink(name) == 0);
+    close(descriptor);
+  }
+
+  CHECK(format_unique_name(name, sizeof(name)));
+  int short_descriptor = create_named_shm(name, MPMC_SHM_PREFIX_BYTES);
+  CHECK(short_descriptor >= 0);
+  if (short_descriptor >= 0) {
+    CHECK(mpmc_shm_create_validate(short_descriptor, &layout) ==
+          MPMC_SHM_CORRUPT);
+    close(short_descriptor);
+  }
+  CHECK(shm_unlink(name) == 0);
+}
+
+typedef struct internals_fixture {
+  char dir[MPMC_SHM_PATH_MAX];
+  mpmc_shm_anchor_info anchor;
+  mpmc_shm_names names;
+  mpmc_shm_layout layout;
+  int dir_fd;
+  int live_fd;
+} internals_fixture;
+
+static int fixture_open(internals_fixture *fixture, const char *name) {
+  uint8_t nonce[MPMC_SHM_NONCE_BYTES];
+  fill_bytes(TEST_PATTERN_D, nonce, sizeof(nonce));
+  fixture->dir_fd = -1;
+  fixture->live_fd = -1;
+  zero_bytes(&fixture->names, sizeof(fixture->names));
+  fixture->dir_fd =
+      setup_anchor(&fixture->anchor, fixture->dir, sizeof(fixture->dir), nonce);
+  if (fixture->dir_fd < 0) {
+    return 0;
+  }
+  if (mpmc_shm_build_names(name, &fixture->anchor, &fixture->names) !=
+      MPMC_SHM_OK) {
+    close(fixture->dir_fd);
+    fixture->dir_fd = -1;
+    return 0;
+  }
+  if (mpmc_shm_compute_layout(2, TEST_SLOT_SIZE, &fixture->layout) !=
+      MPMC_SHM_OK) {
+    close(fixture->dir_fd);
+    fixture->dir_fd = -1;
+    return 0;
+  }
+  fixture->live_fd =
+      mpmc_shm_open_sidecar(fixture->dir_fd, fixture->names.live);
+  return fixture->live_fd >= 0;
+}
+
+static void fixture_close(internals_fixture *fixture) {
+  if (fixture->live_fd >= 0) {
+    close(fixture->live_fd);
+    fixture->live_fd = -1;
+  }
+  if (fixture->dir_fd >= 0) {
+    close(fixture->dir_fd);
+    fixture->dir_fd = -1;
+  }
+  (void)shm_unlink(fixture->names.shm);
+  char path[MPMC_SHM_PATH_MAX];
+  if (join_path(path, sizeof(path), fixture->dir, "anchor")) {
+    (void)unlink(path);
+  }
+  if (join_path(path, sizeof(path), fixture->dir, fixture->names.live)) {
+    (void)unlink(path);
+  }
+  if (join_path(path, sizeof(path), fixture->dir, fixture->names.lock)) {
+    (void)unlink(path);
+  }
+  (void)unlink(fixture->dir);
+}
+
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
+static void test_connect_create_attach_lifecycle(void) {
+  char dir[MPMC_SHM_PATH_MAX];
+  CHECK(make_temp_dir(dir, sizeof(dir)) == 1);
+  test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", dir);
+  char name[TEST_BUFFER_BYTES];
+  mpmc_test_name(name, sizeof(name), "internals", "lifecycle");
+  mpmc_shm_config config =
+      mpmc_test_config((mpmc_test_geometry){2, TEST_SLOT_SIZE});
+  mpmc_shm_status err = MPMC_SHM_OK;
+  mpmc_shm *first = mpmc_shm_connect(name, &config, &err);
+  CHECK(first != NULL);
+  CHECK(err == MPMC_SHM_OK);
+  mpmc_shm *second = mpmc_shm_connect(name, &config, &err);
+  CHECK(second != NULL);
+  CHECK(err == MPMC_SHM_OK);
+  if (first != NULL && second != NULL) {
+    CHECK(mpmc_shm_send(first, "x", 1) == MPMC_SHM_OK);
+    mpmc_shm_message message;
+    zero_bytes(&message, sizeof(message));
+    CHECK(mpmc_shm_try_recv(second, &message) == MPMC_SHM_OK);
+    CHECK(message.len == 1 && message.data[0] == 'x');
+    CHECK(mpmc_shm_release(second, &message) == MPMC_SHM_OK);
+  }
+  mpmc_shm_close(second);
+  mpmc_shm_close(first);
+  {
+    mpmc_shm_status remove_status = mpmc_shm_remove(name, &err);
+    CHECK(remove_status == MPMC_SHM_OK || remove_status == MPMC_SHM_NOT_FOUND);
+  }
+  test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
+  (void)unlink(dir);
+}
+
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
+static void test_connect_reclaim_crash(void) {
+  char dir[MPMC_SHM_PATH_MAX];
+  CHECK(make_temp_dir(dir, sizeof(dir)) == 1);
+  test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", dir);
+  char name[TEST_BUFFER_BYTES];
+  mpmc_test_name(name, sizeof(name), "internals", "reclaim");
+  mpmc_shm_config config =
+      mpmc_test_config((mpmc_test_geometry){2, TEST_SLOT_SIZE});
+  /* fork() returns the same 32-bit signed integer on every supported target;
+   * the macOS include-cleaner model maps pid_t to no header. */
+  int pid = fork();
+  CHECK(pid >= 0);
+  if (pid == 0) {
+    mpmc_shm_status err = MPMC_SHM_OK;
+    mpmc_shm *channel = mpmc_shm_connect(name, &config, &err);
+    _exit(channel == NULL ? 2 : 0);
+  }
+  int status = 0;
+  CHECK(waitpid(pid, &status, 0) == pid);
+  CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  mpmc_shm_status err = MPMC_SHM_OK;
+  mpmc_shm *channel = mpmc_shm_connect(name, &config, &err);
+  CHECK(channel != NULL);
+  CHECK(err == MPMC_SHM_OK);
+  mpmc_shm_close(channel);
+  {
+    mpmc_shm_status remove_status = mpmc_shm_remove(name, &err);
+    CHECK(remove_status == MPMC_SHM_OK || remove_status == MPMC_SHM_NOT_FOUND);
+  }
+  test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
+  (void)unlink(dir);
+}
+
+static void test_create_handle_edges(void) {
+  char name[TEST_BUFFER_BYTES];
+  mpmc_test_name(name, sizeof(name), "internals", "handle");
+  internals_fixture fixture;
+  CHECK(fixture_open(&fixture, name) == 1);
+  int shm_fd = create_named_shm(fixture.names.shm, fixture.layout.total_bytes);
+  CHECK(shm_fd >= 0);
+  mpmc_shm *channel = NULL;
+  arm(FAULT_CALLOC, ENOMEM);
+  CHECK(mpmc_shm_create_handle(shm_fd, fixture.live_fd, NULL, &fixture.layout,
+                               &fixture.names, &fixture.anchor,
+                               fixture.anchor.nonce, fixture.anchor.nonce,
+                               fixture.anchor.nonce, &channel) == MPMC_SHM_IO);
+  arm(FAULT_FLOCK, EIO);
+  CHECK(mpmc_shm_create_handle(shm_fd, fixture.live_fd, NULL, &fixture.layout,
+                               &fixture.names, &fixture.anchor,
+                               fixture.anchor.nonce, fixture.anchor.nonce,
+                               fixture.anchor.nonce, &channel) == MPMC_SHM_IO);
+  arm(FAULT_FSTAT, EIO);
+  CHECK(mpmc_shm_create_handle(shm_fd, fixture.live_fd, NULL, &fixture.layout,
+                               &fixture.names, &fixture.anchor,
+                               fixture.anchor.nonce, fixture.anchor.nonce,
+                               fixture.anchor.nonce, &channel) == MPMC_SHM_IO);
+  /* The live stat succeeds and the shared-memory stat fails. */
+  arm_after(FAULT_FSTAT, EIO);
+  CHECK(mpmc_shm_create_handle(shm_fd, fixture.live_fd, NULL, &fixture.layout,
+                               &fixture.names, &fixture.anchor,
+                               fixture.anchor.nonce, fixture.anchor.nonce,
+                               fixture.anchor.nonce, &channel) == MPMC_SHM_IO);
+  if (shm_fd >= 0) {
+    close(shm_fd);
+  }
+  fixture_close(&fixture);
+}
+
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
+static void test_create_rollback_edges(void) {
+  char name[TEST_BUFFER_BYTES];
+  mpmc_test_name(name, sizeof(name), "internals", "rollback");
+  internals_fixture fixture;
+  CHECK(fixture_open(&fixture, name) == 1);
+  int shm_fd = create_named_shm(fixture.names.shm, fixture.layout.total_bytes);
+  CHECK(shm_fd >= 0);
+  void *base = mmap(NULL, fixture.layout.total_bytes, PROT_READ | PROT_WRITE,
+                    MAP_SHARED, shm_fd, 0);
+  CHECK(base != MAP_FAILED);
+  mpmc_shm_create_rollback(shm_fd, base, &fixture.names, &fixture.layout);
+  int gone = shm_open(fixture.names.shm, O_RDWR, 0);
+  CHECK(gone < 0);
+  int anonymous = make_temp_file();
+  CHECK(anonymous >= 0);
+  if (anonymous >= 0) {
+    close(anonymous);
+  }
+  mpmc_shm_create_rollback(-1, MAP_FAILED, &fixture.names, &fixture.layout);
+  int again = create_named_shm(fixture.names.shm, 0);
+  CHECK(again >= 0);
+  if (again >= 0) {
+    CHECK(shm_unlink(fixture.names.shm) == 0);
+    mpmc_shm_create_rollback(again, MAP_FAILED, &fixture.names,
+                             &fixture.layout);
+    CHECK(fcntl(again, F_GETFD) == -1);
+  }
+  fixture_close(&fixture);
+}
+
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
+static void test_create_fresh_edges(void) {
+  char name[TEST_BUFFER_BYTES];
+  mpmc_shm *channel = NULL;
+
+  mpmc_test_name(name, sizeof(name), "internals", "freshok");
+  internals_fixture fixture;
+  CHECK(fixture_open(&fixture, name) == 1);
+  CHECK(mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
+                              &fixture.layout, name, fixture.anchor.nonce,
+                              &fixture.anchor, &channel) == MPMC_SHM_OK);
+  CHECK(channel != NULL);
+  if (channel != NULL) {
+    fixture.live_fd = -1;
+    mpmc_shm_close(channel);
+  }
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "fresheio");
+  CHECK(fixture_open(&fixture, name) == 1);
+  arm(FAULT_OPEN, EIO);
+  CHECK(mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
+                              &fixture.layout, name, fixture.anchor.nonce,
+                              &fixture.anchor, &channel) == MPMC_SHM_IO);
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "freshcoll");
+  CHECK(fixture_open(&fixture, name) == 1);
+  int collision = create_named_shm(fixture.names.shm, MPMC_SHM_PREFIX_BYTES);
+  CHECK(collision >= 0);
+  CHECK(mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
+                              &fixture.layout, name, fixture.anchor.nonce,
+                              &fixture.anchor,
+                              &channel) == MPMC_SHM_NAME_COLLISION);
+  if (collision >= 0) {
+    close(collision);
+  }
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "freshperm");
+  CHECK(fixture_open(&fixture, name) == 1);
+  arm(FAULT_SHM_OPEN, EACCES);
+  CHECK(mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
+                              &fixture.layout, name, fixture.anchor.nonce,
+                              &fixture.anchor,
+                              &channel) == MPMC_SHM_PERMISSION);
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "freshwrite");
+  CHECK(fixture_open(&fixture, name) == 1);
+  arm(FAULT_PWRITE, EIO);
+  CHECK(mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
+                              &fixture.layout, name, fixture.anchor.nonce,
+                              &fixture.anchor, &channel) == MPMC_SHM_IO);
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "freshreval");
+  CHECK(fixture_open(&fixture, name) == 1);
+  arm(FAULT_FSTAT, EIO);
+  CHECK(mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
+                              &fixture.layout, name, fixture.anchor.nonce,
+                              &fixture.anchor, &channel) == MPMC_SHM_MISMATCH);
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "fresheex");
+  CHECK(fixture_open(&fixture, name) == 1);
+  mpmc_shm_test_arm_shm_open_eexist(1);
+  CHECK(mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
+                              &fixture.layout, name, fixture.anchor.nonce,
+                              &fixture.anchor,
+                              &channel) == MPMC_SHM_NAME_COLLISION);
+  mpmc_shm_test_arm_shm_open_eexist(0);
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "freshexp");
+  CHECK(fixture_open(&fixture, name) == 1);
+  arm_after(FAULT_SHM_OPEN, EACCES);
+  CHECK(mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
+                              &fixture.layout, name, fixture.anchor.nonce,
+                              &fixture.anchor,
+                              &channel) == MPMC_SHM_PERMISSION);
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "freshinit");
+  CHECK(fixture_open(&fixture, name) == 1);
+  faults.cell_lock_free_value = 0;
+  CHECK(mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
+                              &fixture.layout, name, fixture.anchor.nonce,
+                              &fixture.anchor,
+                              &channel) == MPMC_SHM_UNSUPPORTED);
+  faults.cell_lock_free_value = 1;
+  fixture_close(&fixture);
+}
+
+static mpmc_shm_status attempt_once(internals_fixture *fixture,
+                                    const char *name, int *shm_fd_out) {
+  *shm_fd_out = create_named_shm(fixture->names.shm, 0);
+  if (*shm_fd_out < 0) {
+    return MPMC_SHM_IO;
+  }
+  mpmc_shm *channel = NULL;
+  void *base = MAP_FAILED;
+  uint8_t generation[MPMC_SHM_NONCE_BYTES];
+  uint8_t live_nonce[MPMC_SHM_NONCE_BYTES];
+  fill_bytes(TEST_PATTERN_C, generation, sizeof(generation));
+  fill_bytes(TEST_PATTERN_B, live_nonce, sizeof(live_nonce));
+  mpmc_shm_status status = mpmc_shm_create_attempt(
+      *shm_fd_out, fixture->live_fd, &fixture->names, &fixture->layout, name,
+      fixture->anchor.nonce, live_nonce, generation, &fixture->anchor, &base,
+      &channel);
+  if (channel != NULL) {
+    mpmc_shm_close(channel);
+  }
+  return status;
+}
+
+static void test_initialize_object_edges(void) {
+  mpmc_shm_layout layout;
+  CHECK(mpmc_shm_compute_layout(2, TEST_SLOT_SIZE, &layout) == MPMC_SHM_OK);
+  uint8_t anchor_nonce[MPMC_SHM_NONCE_BYTES];
+  uint8_t live_nonce[MPMC_SHM_NONCE_BYTES];
+  uint8_t generation[MPMC_SHM_NONCE_BYTES];
+  fill_bytes(TEST_PATTERN_A, anchor_nonce, sizeof(anchor_nonce));
+  fill_bytes(TEST_PATTERN_B, live_nonce, sizeof(live_nonce));
+  fill_bytes(TEST_PATTERN_C, generation, sizeof(generation));
+  const char name[] = "initialize";
+  const size_t extent =
+      (size_t)layout.total_bytes + (size_t)MPMC_SHM_HEADER_BYTES;
+  void *storage = mmap(NULL, extent, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  CHECK(storage != MAP_FAILED);
+  if (storage == MAP_FAILED) {
+    return;
+  }
+  uint8_t *base = storage;
+  CHECK(mpmc_shm_initialize_object(base, &layout, name, anchor_nonce,
+                                   live_nonce, generation) == MPMC_SHM_OK);
+  /* A misaligned data queue fails the first in-place initializer. */
+  layout.dataq_off = 1;
+  CHECK(mpmc_shm_initialize_object(base, &layout, name, anchor_nonce,
+                                   live_nonce,
+                                   generation) == MPMC_SHM_UNSUPPORTED);
+  /* The data queue initializes, then the misaligned free queue fails. */
+  layout.dataq_off = 0;
+  layout.freeq_off = 1;
+  CHECK(mpmc_shm_initialize_object(base, &layout, name, anchor_nonce,
+                                   live_nonce,
+                                   generation) == MPMC_SHM_UNSUPPORTED);
+  (void)munmap(storage, extent);
+}
+
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
+static void test_create_attempt_edges(void) {
+  char name[TEST_BUFFER_BYTES];
+  internals_fixture fixture;
+  int shm_fd = -1;
+
+  mpmc_test_name(name, sizeof(name), "internals", "attresize");
+  CHECK(fixture_open(&fixture, name) == 1);
+  arm(FAULT_FTRUNCATE, EIO);
+  CHECK(attempt_once(&fixture, name, &shm_fd) == MPMC_SHM_IO);
+  if (shm_fd >= 0) {
+    close(shm_fd);
+  }
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "attreserve");
+  CHECK(fixture_open(&fixture, name) == 1);
+  mpmc_shm_test_arm_fallocate_failure(1);
+  CHECK(attempt_once(&fixture, name, &shm_fd) == MPMC_SHM_NO_SPACE);
+  mpmc_shm_test_arm_fallocate_failure(0);
+  if (shm_fd >= 0) {
+    close(shm_fd);
+  }
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "attwitness");
+  CHECK(fixture_open(&fixture, name) == 1);
+  arm(FAULT_MMAP, ENOMEM);
+  CHECK(attempt_once(&fixture, name, &shm_fd) == MPMC_SHM_IO);
+  if (shm_fd >= 0) {
+    close(shm_fd);
+  }
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "attvalidate");
+  CHECK(fixture_open(&fixture, name) == 1);
+  zero_bytes(&faults.stat, sizeof(faults.stat));
+  faults.stat.st_size = MPMC_SHM_HEADER_BYTES;
+  faults.stat.st_uid = geteuid();
+  faults.stat.st_mode = S_IFREG | TEST_MODE_FILE_PRIVATE;
+  faults.stat_remaining = 1;
+  CHECK(attempt_once(&fixture, name, &shm_fd) == MPMC_SHM_CORRUPT);
+  if (shm_fd >= 0) {
+    close(shm_fd);
+  }
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "attcommit");
+  CHECK(fixture_open(&fixture, name) == 1);
+  arm_after(FAULT_MMAP, ENOMEM);
+  CHECK(attempt_once(&fixture, name, &shm_fd) == MPMC_SHM_IO);
+  if (shm_fd >= 0) {
+    close(shm_fd);
+  }
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "attmap");
+  CHECK(fixture_open(&fixture, name) == 1);
+  faults.skip[FAULT_MMAP] = 2;
+  faults.remaining[FAULT_MMAP] = 1;
+  faults.error[FAULT_MMAP] = ENOMEM;
+  CHECK(attempt_once(&fixture, name, &shm_fd) == MPMC_SHM_IO);
+  if (shm_fd >= 0) {
+    close(shm_fd);
+  }
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "attinit");
+  CHECK(fixture_open(&fixture, name) == 1);
+  faults.cell_lock_free_value = 0;
+  CHECK(attempt_once(&fixture, name, &shm_fd) == MPMC_SHM_UNSUPPORTED);
+  faults.cell_lock_free_value = 1;
+  if (shm_fd >= 0) {
+    close(shm_fd);
+  }
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "attdata");
+  CHECK(fixture_open(&fixture, name) == 1);
+  mpmc_shm_test_data_fallocate_failure = 1;
+  CHECK(attempt_once(&fixture, name, &shm_fd) == MPMC_SHM_NO_SPACE);
+  mpmc_shm_test_data_fallocate_failure = 0;
+  if (shm_fd >= 0) {
+    close(shm_fd);
+  }
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "attok");
+  CHECK(fixture_open(&fixture, name) == 1);
+  CHECK(attempt_once(&fixture, name, &shm_fd) == MPMC_SHM_OK);
+  if (shm_fd >= 0) {
+    close(shm_fd);
+  }
+  fixture_close(&fixture);
+}
+
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
+static void test_handle_validation_and_release(void) {
+  mpmc_shm handle;
+  zero_bytes(&handle, sizeof(handle));
+  CHECK(mpmc_shm_handle_valid(NULL) == 0);
+  CHECK(mpmc_shm_handle_valid(&handle) == 0);
+  handle.magic = MPMC_SHM_HANDLE_MAGIC;
+  CHECK(mpmc_shm_handle_valid(&handle) == 1);
+  handle.magic = 0;
+
+  mpmc_shm_handle_release(NULL);
+  mpmc_shm *channel = calloc(1, sizeof(*channel));
+  CHECK(channel != NULL);
+  if (channel != NULL) {
+    mpmc_shm_handle_release(channel);
+  }
+  int descriptor = make_temp_file();
+  CHECK(descriptor >= 0);
+  if (descriptor >= 0) {
+    channel = calloc(1, sizeof(*channel));
+    CHECK(channel != NULL);
+    if (channel != NULL) {
+      void *base = mmap(NULL, MPMC_SHM_HEADER_BYTES, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      CHECK(base != MAP_FAILED);
+      channel->base = base;
+      channel->map_bytes = MPMC_SHM_HEADER_BYTES;
+      channel->live_fd = descriptor;
+      mpmc_shm_handle_release(channel);
+      CHECK(fcntl(descriptor, F_GETFD) == -1);
+    } else {
+      close(descriptor);
+    }
+  }
+  /* A non-null base with a zero extent must not unmap; a null base with a
+   * nonzero extent must not unmap either, though both take the same guard. */
+  channel = calloc(1, sizeof(*channel));
+  CHECK(channel != NULL);
+  if (channel != NULL) {
+    channel->base = (uint8_t *)&handle;
+    channel->map_bytes = 0;
+    channel->live_fd = -1;
+    mpmc_shm_handle_release(channel);
+  }
+  channel = calloc(1, sizeof(*channel));
+  CHECK(channel != NULL);
+  if (channel != NULL) {
+    channel->base = NULL;
+    channel->map_bytes = MPMC_SHM_HEADER_BYTES;
+    channel->live_fd = -1;
+    mpmc_shm_handle_release(channel);
+  }
+}
+
+static void test_atfork_and_epoch_edges(void) {
+  uint64_t before = mpmc_shm_current_epoch();
+  CHECK(before != 0);
+  mpmc_shm_atfork_child();
+  CHECK(mpmc_shm_current_epoch() == before + 1U);
+  CHECK(mpmc_shm_fork_epoch() != NULL);
+  /* Exercise the registration seam directly so both arms are observable. */
+  test_atfork_should_fail = 1;
+  mpmc_shm_atfork_error = 0;
+  mpmc_shm_register_atfork();
+  CHECK(mpmc_shm_atfork_error != 0);
+  CHECK(mpmc_shm_current_epoch() == 0);
+  CHECK(mpmc_shm_fork_epoch() == NULL);
+  test_atfork_should_fail = 0;
+  mpmc_shm_register_atfork();
+  CHECK(mpmc_shm_atfork_error == 0);
+  CHECK(mpmc_shm_current_epoch() != 0);
+}
+
+static void test_create_nonce_edges(void) {
+  uint8_t generation[MPMC_SHM_NONCE_BYTES];
+  uint8_t live_nonce[MPMC_SHM_NONCE_BYTES];
+  CHECK(mpmc_shm_create_nonces(generation, live_nonce) == 1);
+  arm(FAULT_OPEN, EIO);
+  CHECK(mpmc_shm_create_nonces(generation, live_nonce) == 0);
+  arm_after(FAULT_OPEN, EIO);
+  CHECK(mpmc_shm_create_nonces(generation, live_nonce) == 0);
+  faults.read_zero_remaining = 1;
+  CHECK(mpmc_shm_create_nonces(generation, live_nonce) == 0);
+  faults.read_zero_remaining = 2;
+  faults.skip[FAULT_READ] = 1;
+  CHECK(mpmc_shm_create_nonces(generation, live_nonce) == 0);
+  faults.read_zero_remaining = 0;
+  faults.skip[FAULT_READ] = 0;
+}
+
+/* Build a named shared-memory object whose prefix, header, queues, and live
+ * record all agree, so the reclaim and attach validators reach their later
+ * guards.  The record is optional to model a creator that died before writing
+ * its witness. */
+static int fixture_object(internals_fixture *fixture, const char *name,
+                          const uint8_t live_nonce[MPMC_SHM_NONCE_BYTES],
+                          const uint8_t generation[MPMC_SHM_NONCE_BYTES],
+                          int write_record, int *fd_out, uint8_t **base_out) {
+  *fd_out = -1;
+  *base_out = NULL;
+  int descriptor =
+      create_named_shm(fixture->names.shm, fixture->layout.total_bytes);
+  if (descriptor < 0) {
+    return 0;
+  }
+  void *base = mmap(NULL, (size_t)fixture->layout.total_bytes,
+                    PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, 0);
+  if (base == MAP_FAILED) {
+    close(descriptor);
+    return 0;
+  }
+  fill_valid_prefix((mpmc_shm_prefix *)base, name, fixture->anchor.nonce,
+                    live_nonce, generation, &fixture->layout);
+  if (mpmc_shm_initialize_object(base, &fixture->layout, name,
+                                 fixture->anchor.nonce, live_nonce,
+                                 generation) != MPMC_SHM_OK) {
+    (void)munmap(base, (size_t)fixture->layout.total_bytes);
+    close(descriptor);
+    (void)shm_unlink(fixture->names.shm);
+    return 0;
+  }
+  if (write_record != 0) {
+    const live_record_fields fields = {MPMC_SHM_LIVE_CREATING,
+                                       fixture->names.public_hash};
+    if (!mpmc_shm_write_live_record(fixture->live_fd, live_nonce, fields)) {
+      (void)munmap(base, (size_t)fixture->layout.total_bytes);
+      close(descriptor);
+      (void)shm_unlink(fixture->names.shm);
+      return 0;
+    }
+  }
+  *fd_out = descriptor;
+  *base_out = base;
+  return 1;
+}
+
+static void fixture_object_close(internals_fixture *fixture, int descriptor,
+                                 uint8_t *base) {
+  if (base != NULL) {
+    (void)munmap(base, (size_t)fixture->layout.total_bytes);
+  }
+  if (descriptor >= 0) {
+    close(descriptor);
+  }
+}
+
+static void fixture_rewrite_record(internals_fixture *fixture,
+                                   const uint8_t nonce[MPMC_SHM_NONCE_BYTES],
+                                   uint64_t name_hash) {
+  const live_record_fields fields = {MPMC_SHM_LIVE_CREATING, name_hash};
+  CHECK(mpmc_shm_write_live_record(fixture->live_fd, nonce, fields) == 1);
+}
+
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
+static void test_reclaim_validation_edges(void) {
+  char name[TEST_BUFFER_BYTES];
+  mpmc_test_name(name, sizeof(name), "internals", "reclaimval");
+  internals_fixture fixture;
+  CHECK(fixture_open(&fixture, name) == 1);
+  uint8_t live_nonce[MPMC_SHM_NONCE_BYTES];
+  uint8_t generation[MPMC_SHM_NONCE_BYTES];
+  uint8_t other_nonce[MPMC_SHM_NONCE_BYTES];
+  fill_bytes(TEST_PATTERN_B, live_nonce, sizeof(live_nonce));
+  fill_bytes(TEST_PATTERN_C, generation, sizeof(generation));
+  fill_bytes(TEST_PATTERN_E, other_nonce, sizeof(other_nonce));
+  // NOLINTNEXTLINE(readability-identifier-length): descriptor shorthand used across the fixture helpers
+  int fd = -1;
+  uint8_t *base = NULL;
+  CHECK(fixture_object(&fixture, name, live_nonce, generation, 0, &fd, &base) ==
+        1);
+  if (base == NULL) {
+    fixture_close(&fixture);
+    return;
+  }
+  const reclaim_fds fds = {fixture.dir_fd, fd};
+  mpmc_shm_prefix *prefix = (mpmc_shm_prefix *)base;
+  mpmc_shm_header *header = (mpmc_shm_header *)(base + MPMC_SHM_HEADER_OFFSET);
+  const mpmc_shm_header saved_header = *header;
+
+  /* No complete witness: the bounded retry also fails closed. */
+  CHECK(mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
+                                  fixture.live_fd, &fixture.names, name,
+                                  fixture.anchor.nonce) == MPMC_SHM_MISMATCH);
+  fixture_rewrite_record(&fixture, live_nonce, fixture.names.public_hash);
+  CHECK(mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
+                                  fixture.live_fd, &fixture.names, name,
+                                  fixture.anchor.nonce) == MPMC_SHM_OK);
+
+  prefix->magic = 0;
+  CHECK(mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
+                                  fixture.live_fd, &fixture.names, name,
+                                  fixture.anchor.nonce) == MPMC_SHM_CORRUPT);
+  prefix->magic = MPMC_SHM_PREFIX_MAGIC;
+  arm(FAULT_FSTAT, EIO);
+  CHECK(mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
+                                  fixture.live_fd, &fixture.names, name,
+                                  fixture.anchor.nonce) == MPMC_SHM_MISMATCH);
+  fixture_rewrite_record(&fixture, live_nonce,
+                         fixture.names.public_hash ^ UINT64_C(1));
+  CHECK(mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
+                                  fixture.live_fd, &fixture.names, name,
+                                  fixture.anchor.nonce) == MPMC_SHM_MISMATCH);
+  fixture_rewrite_record(&fixture, other_nonce, fixture.names.public_hash);
+  CHECK(mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
+                                  fixture.live_fd, &fixture.names, name,
+                                  fixture.anchor.nonce) == MPMC_SHM_MISMATCH);
+  fixture_rewrite_record(&fixture, live_nonce, fixture.names.public_hash);
+
+  /* A header that is not published is reclaimed on prefix authentication. */
+  header->magic = 0;
+  CHECK(mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
+                                  fixture.live_fd, &fixture.names, name,
+                                  fixture.anchor.nonce) == MPMC_SHM_OK);
+  header->magic = MPMC_SHM_MAGIC ^ UINT64_C(1);
+  CHECK(mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
+                                  fixture.live_fd, &fixture.names, name,
+                                  fixture.anchor.nonce) == MPMC_SHM_CORRUPT);
+  *header = saved_header;
+  header->version = MPMC_SHM_VERSION + 1U;
+  CHECK(mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
+                                  fixture.live_fd, &fixture.names, name,
+                                  fixture.anchor.nonce) == MPMC_SHM_OK);
+  *header = saved_header;
+  header->abi = MPMC_SHM_ABI + 1U;
+  CHECK(mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
+                                  fixture.live_fd, &fixture.names, name,
+                                  fixture.anchor.nonce) == MPMC_SHM_OK);
+  *header = saved_header;
+  header->name[0] ^= 1U;
+  CHECK(mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
+                                  fixture.live_fd, &fixture.names, name,
+                                  fixture.anchor.nonce) == MPMC_SHM_CORRUPT);
+  *header = saved_header;
+  fixture_object_close(&fixture, fd, base);
+  fixture_close(&fixture);
+}
+
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
+static void test_reclaim_existing_edges(void) {
+  char name[TEST_BUFFER_BYTES];
+  mpmc_test_name(name, sizeof(name), "internals", "reclaimexist");
+  internals_fixture fixture;
+  CHECK(fixture_open(&fixture, name) == 1);
+  uint8_t live_nonce[MPMC_SHM_NONCE_BYTES];
+  uint8_t generation[MPMC_SHM_NONCE_BYTES];
+  fill_bytes(TEST_PATTERN_B, live_nonce, sizeof(live_nonce));
+  fill_bytes(TEST_PATTERN_C, generation, sizeof(generation));
+  // NOLINTNEXTLINE(readability-identifier-length): descriptor shorthand used across the fixture helpers
+  int fd = -1;
+  uint8_t *base = NULL;
+  CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
+        1);
+  if (base == NULL) {
+    fixture_close(&fixture);
+    return;
+  }
+  const reclaim_fds fds = {fixture.dir_fd, fd};
+  arm(FAULT_MMAP, ENOMEM);
+  CHECK(mpmc_shm_reclaim_existing(
+            fds, fixture.layout.total_bytes, &fixture.names, &fixture.layout,
+            name, fixture.anchor.nonce, fixture.live_fd) == MPMC_SHM_IO);
+  /* The name no longer refers to the inspected inode. */
+  CHECK(shm_unlink(fixture.names.shm) == 0);
+  CHECK(mpmc_shm_reclaim_existing(
+            fds, fixture.layout.total_bytes, &fixture.names, &fixture.layout,
+            name, fixture.anchor.nonce, fixture.live_fd) == MPMC_SHM_MISMATCH);
+  fixture_object_close(&fixture, fd, base);
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "reclaimexistok");
+  CHECK(fixture_open(&fixture, name) == 1);
+  CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
+        1);
+  if (base == NULL) {
+    fixture_close(&fixture);
+    return;
+  }
+  CHECK(mpmc_shm_reclaim_existing((reclaim_fds){fixture.dir_fd, fd},
+                                  fixture.layout.total_bytes, &fixture.names,
+                                  &fixture.layout, name, fixture.anchor.nonce,
+                                  fixture.live_fd) == MPMC_SHM_OK);
+  fixture_object_close(&fixture, fd, base);
+  CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
+        1);
+  if (base == NULL) {
+    fixture_close(&fixture);
+    return;
+  }
+  arm(FAULT_SHM_UNLINK, ENOENT);
+  CHECK(mpmc_shm_reclaim_existing((reclaim_fds){fixture.dir_fd, fd},
+                                  fixture.layout.total_bytes, &fixture.names,
+                                  &fixture.layout, name, fixture.anchor.nonce,
+                                  fixture.live_fd) == MPMC_SHM_OK);
+  arm(FAULT_SHM_UNLINK, EACCES);
+  CHECK(mpmc_shm_reclaim_existing((reclaim_fds){fixture.dir_fd, fd},
+                                  fixture.layout.total_bytes, &fixture.names,
+                                  &fixture.layout, name, fixture.anchor.nonce,
+                                  fixture.live_fd) == MPMC_SHM_PERMISSION);
+  fixture_object_close(&fixture, fd, base);
+  fixture_close(&fixture);
+}
+
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
+static void test_attach_validation_edges(void) {
+  char name[TEST_BUFFER_BYTES];
+  mpmc_test_name(name, sizeof(name), "internals", "attachval");
+  internals_fixture fixture;
+  CHECK(fixture_open(&fixture, name) == 1);
+  uint8_t live_nonce[MPMC_SHM_NONCE_BYTES];
+  uint8_t generation[MPMC_SHM_NONCE_BYTES];
+  uint8_t other_nonce[MPMC_SHM_NONCE_BYTES];
+  uint8_t mismatch_nonce[MPMC_SHM_NONCE_BYTES];
+  fill_bytes(TEST_PATTERN_B, live_nonce, sizeof(live_nonce));
+  fill_bytes(TEST_PATTERN_C, generation, sizeof(generation));
+  fill_bytes(TEST_PATTERN_E, other_nonce, sizeof(other_nonce));
+  fill_bytes(TEST_PATTERN_A, mismatch_nonce, sizeof(mismatch_nonce));
+  // NOLINTNEXTLINE(readability-identifier-length): descriptor shorthand used across the fixture helpers
+  int fd = -1;
+  uint8_t *base = NULL;
+  CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
+        1);
+  if (base == NULL) {
+    fixture_close(&fixture);
+    return;
+  }
+  const sidecar_fds side = {fixture.live_fd, fixture.dir_fd};
+  uint8_t live_out[MPMC_SHM_NONCE_BYTES];
+  uint8_t generation_out[MPMC_SHM_NONCE_BYTES];
+  mpmc_shm_prefix *prefix = (mpmc_shm_prefix *)base;
+  mpmc_shm_header *header = (mpmc_shm_header *)(base + MPMC_SHM_HEADER_OFFSET);
+  const mpmc_shm_header saved_header = *header;
+  mpmc_shm_layout wrong_layout = fixture.layout;
+  wrong_layout.slots ^= 1U;
+
+  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                                 &fixture.names, &fixture.layout, name,
+                                 fixture.anchor.nonce, live_out,
+                                 generation_out) == MPMC_SHM_OK);
+  CHECK(memcmp(live_out, live_nonce, MPMC_SHM_NONCE_BYTES) == 0);
+  CHECK(memcmp(generation_out, generation, MPMC_SHM_NONCE_BYTES) == 0);
+
+  prefix->magic = 0;
+  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                                 &fixture.names, &fixture.layout, name,
+                                 fixture.anchor.nonce, live_out,
+                                 generation_out) == MPMC_SHM_CORRUPT);
+  prefix->magic = MPMC_SHM_PREFIX_MAGIC;
+
+  CHECK(ftruncate(fixture.live_fd, 0) == 0);
+  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                                 &fixture.names, &fixture.layout, name,
+                                 fixture.anchor.nonce, live_out,
+                                 generation_out) == MPMC_SHM_MISMATCH);
+  fixture_rewrite_record(&fixture, live_nonce, fixture.names.public_hash);
+  arm(FAULT_FSTAT, EIO);
+  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                                 &fixture.names, &fixture.layout, name,
+                                 fixture.anchor.nonce, live_out,
+                                 generation_out) == MPMC_SHM_MISMATCH);
+  fixture_rewrite_record(&fixture, live_nonce,
+                         fixture.names.public_hash ^ UINT64_C(1));
+  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                                 &fixture.names, &fixture.layout, name,
+                                 fixture.anchor.nonce, live_out,
+                                 generation_out) == MPMC_SHM_MISMATCH);
+  fixture_rewrite_record(&fixture, other_nonce, fixture.names.public_hash);
+  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                                 &fixture.names, &fixture.layout, name,
+                                 fixture.anchor.nonce, live_out,
+                                 generation_out) == MPMC_SHM_MISMATCH);
+  fixture_rewrite_record(&fixture, live_nonce, fixture.names.public_hash);
+
+  header->magic = 0;
+  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                                 &fixture.names, &fixture.layout, name,
+                                 fixture.anchor.nonce, live_out,
+                                 generation_out) == MPMC_SHM_BUSY);
+  header->magic = MPMC_SHM_MAGIC ^ UINT64_C(1);
+  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                                 &fixture.names, &fixture.layout, name,
+                                 fixture.anchor.nonce, live_out,
+                                 generation_out) == MPMC_SHM_CORRUPT);
+  *header = saved_header;
+  header->version = MPMC_SHM_VERSION + 1U;
+  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                                 &fixture.names, &fixture.layout, name,
+                                 fixture.anchor.nonce, live_out,
+                                 generation_out) == MPMC_SHM_VERSION_MISMATCH);
+  *header = saved_header;
+  header->abi = MPMC_SHM_ABI + 1U;
+  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                                 &fixture.names, &fixture.layout, name,
+                                 fixture.anchor.nonce, live_out,
+                                 generation_out) == MPMC_SHM_VERSION_MISMATCH);
+  *header = saved_header;
+  header->kernel_abi = mpmc_shm_kernel_abi() + 1U;
+  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                                 &fixture.names, &fixture.layout, name,
+                                 fixture.anchor.nonce, live_out,
+                                 generation_out) == MPMC_SHM_VERSION_MISMATCH);
+  *header = saved_header;
+  header->kernel_abi64 = mpmc_shm_kernel_abi64() + 1U;
+  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                                 &fixture.names, &fixture.layout, name,
+                                 fixture.anchor.nonce, live_out,
+                                 generation_out) == MPMC_SHM_VERSION_MISMATCH);
+  *header = saved_header;
+  header->mode_flags = 1U;
+  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                                 &fixture.names, &fixture.layout, name,
+                                 fixture.anchor.nonce, live_out,
+                                 generation_out) == MPMC_SHM_VERSION_MISMATCH);
+  *header = saved_header;
+  header->atomic_abi = 0;
+  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                                 &fixture.names, &fixture.layout, name,
+                                 fixture.anchor.nonce, live_out,
+                                 generation_out) == MPMC_SHM_VERSION_MISMATCH);
+  *header = saved_header;
+  header->name[0] ^= 1U;
+  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                                 &fixture.names, &fixture.layout, name,
+                                 fixture.anchor.nonce, live_out,
+                                 generation_out) == MPMC_SHM_CORRUPT);
+  *header = saved_header;
+  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                                 &fixture.names, &wrong_layout, name,
+                                 fixture.anchor.nonce, live_out,
+                                 generation_out) == MPMC_SHM_MISMATCH);
+  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                                 &fixture.names, &fixture.layout, name,
+                                 mismatch_nonce, live_out,
+                                 generation_out) == MPMC_SHM_MISMATCH);
+  __atomic_store_n(&header->removed, UINT64_C(1), __ATOMIC_RELEASE);
+  CHECK(mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
+                                 &fixture.names, &fixture.layout, name,
+                                 fixture.anchor.nonce, live_out,
+                                 generation_out) == MPMC_SHM_BUSY);
+  __atomic_store_n(&header->removed, UINT64_C(0), __ATOMIC_RELEASE);
+
+  fixture_object_close(&fixture, fd, base);
+  fixture_close(&fixture);
+}
+
+static mpmc_shm_status attach_once(internals_fixture *fixture, const char *name,
+                                   mpmc_shm **out) {
+  *out = NULL;
+  return mpmc_shm_attach_holders(fixture->dir_fd, fixture->live_fd,
+                                 &fixture->names, &fixture->layout, name,
+                                 fixture->anchor.nonce, &fixture->anchor, out);
+}
+
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
+static void test_attach_holders_edges(void) {
+  char name[TEST_BUFFER_BYTES];
+  internals_fixture fixture;
+  mpmc_shm *channel = NULL;
+  uint8_t live_nonce[MPMC_SHM_NONCE_BYTES];
+  uint8_t generation[MPMC_SHM_NONCE_BYTES];
+  fill_bytes(TEST_PATTERN_B, live_nonce, sizeof(live_nonce));
+  fill_bytes(TEST_PATTERN_C, generation, sizeof(generation));
+
+  mpmc_test_name(name, sizeof(name), "internals", "attachabsent");
+  CHECK(fixture_open(&fixture, name) == 1);
+  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_BUSY);
+  arm(FAULT_SHM_OPEN, EACCES);
+  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_PERMISSION);
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "attachstat");
+  CHECK(fixture_open(&fixture, name) == 1);
+  int raw = create_named_shm(fixture.names.shm, fixture.layout.total_bytes);
+  CHECK(raw >= 0);
+  arm(FAULT_FSTAT, EIO);
+  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_IO);
+  if (raw >= 0) {
+    close(raw);
+  }
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "attachshort");
+  CHECK(fixture_open(&fixture, name) == 1);
+  raw = create_named_shm(fixture.names.shm, MPMC_SHM_PREFIX_BYTES);
+  CHECK(raw >= 0);
+  zero_bytes(&faults.stat, sizeof(faults.stat));
+  faults.stat.st_size = MPMC_SHM_PREFIX_BYTES;
+  faults.stat.st_uid = geteuid();
+  faults.stat.st_mode = S_IFREG | TEST_MODE_FILE_PRIVATE;
+  faults.stat_remaining = 1;
+  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_CORRUPT);
+  if (raw >= 0) {
+    close(raw);
+  }
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "attachhdr");
+  CHECK(fixture_open(&fixture, name) == 1);
+  // NOLINTNEXTLINE(readability-identifier-length): descriptor shorthand used across the fixture helpers
+  int fd = -1;
+  uint8_t *base = NULL;
+  CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
+        1);
+  if (base == NULL) {
+    fixture_close(&fixture);
+    return;
+  }
+  arm(FAULT_MMAP, ENOMEM);
+  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_IO);
+  /* An unpublished header is a retryable busy state. */
+  mpmc_shm_header *header = (mpmc_shm_header *)(base + MPMC_SHM_HEADER_OFFSET);
+  header->magic = 0;
+  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_BUSY);
+  header->magic = MPMC_SHM_MAGIC;
+  /* The header page maps, the payload mapping fails. */
+  faults.skip[FAULT_MMAP] = 1;
+  faults.remaining[FAULT_MMAP] = 1;
+  faults.error[FAULT_MMAP] = ENOMEM;
+  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_IO);
+  fixture_object_close(&fixture, fd, base);
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "attachqueues");
+  CHECK(fixture_open(&fixture, name) == 1);
+  CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
+        1);
+  if (base == NULL) {
+    fixture_close(&fixture);
+    return;
+  }
+  zero_bytes(base + fixture.layout.dataq_off, MPMC_HEADER_BYTES);
+  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_CORRUPT);
+  fixture_object_close(&fixture, fd, base);
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "attachlock");
+  CHECK(fixture_open(&fixture, name) == 1);
+  CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
+        1);
+  if (base == NULL) {
+    fixture_close(&fixture);
+    return;
+  }
+  int blocker = mpmc_shm_open_sidecar(fixture.dir_fd, fixture.names.live);
+  CHECK(blocker >= 0);
+  if (blocker >= 0) {
+    CHECK(flock(blocker, LOCK_EX) == 0);
+    CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_BUSY);
+    CHECK(flock(blocker, LOCK_UN) == 0);
+    close(blocker);
+  }
+  fixture_object_close(&fixture, fd, base);
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "attachlockerr");
+  CHECK(fixture_open(&fixture, name) == 1);
+  CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
+        1);
+  if (base == NULL) {
+    fixture_close(&fixture);
+    return;
+  }
+  arm(FAULT_FLOCK, EIO);
+  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_IO);
+  fixture_object_close(&fixture, fd, base);
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "attachreval");
+  CHECK(fixture_open(&fixture, name) == 1);
+  CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
+        1);
+  if (base == NULL) {
+    fixture_close(&fixture);
+    return;
+  }
+  faults.skip[FAULT_FSTAT] = 2;
+  faults.remaining[FAULT_FSTAT] = 1;
+  faults.error[FAULT_FSTAT] = EIO;
+  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_MISMATCH);
+  fixture_object_close(&fixture, fd, base);
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "attachrenamed");
+  CHECK(fixture_open(&fixture, name) == 1);
+  CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
+        1);
+  if (base == NULL) {
+    fixture_close(&fixture);
+    return;
+  }
+  arm_after(FAULT_SHM_OPEN, ENOENT);
+  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_MISMATCH);
+  fixture_object_close(&fixture, fd, base);
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "attachcalloc");
+  CHECK(fixture_open(&fixture, name) == 1);
+  CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
+        1);
+  if (base == NULL) {
+    fixture_close(&fixture);
+    return;
+  }
+  arm(FAULT_CALLOC, ENOMEM);
+  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_IO);
+  fixture_object_close(&fixture, fd, base);
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "attachfstat");
+  CHECK(fixture_open(&fixture, name) == 1);
+  CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
+        1);
+  if (base == NULL) {
+    fixture_close(&fixture);
+    return;
+  }
+  faults.skip[FAULT_FSTAT] = TEST_FSTAT_SKIP_LIVE;
+  faults.remaining[FAULT_FSTAT] = 1;
+  faults.error[FAULT_FSTAT] = EIO;
+  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_IO);
+  faults.skip[FAULT_FSTAT] = TEST_FSTAT_SKIP_SHM;
+  faults.remaining[FAULT_FSTAT] = 1;
+  faults.error[FAULT_FSTAT] = EIO;
+  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_IO);
+  fixture_object_close(&fixture, fd, base);
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "attachok");
+  CHECK(fixture_open(&fixture, name) == 1);
+  CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
+        1);
+  if (base == NULL) {
+    fixture_close(&fixture);
+    return;
+  }
+  CHECK(attach_once(&fixture, name, &channel) == MPMC_SHM_OK);
+  CHECK(channel != NULL);
+  if (channel != NULL) {
+    fixture.live_fd = -1;
+    mpmc_shm_close(channel);
+  }
+  fixture_object_close(&fixture, fd, base);
+  fixture_close(&fixture);
+}
+
+static mpmc_shm_status create_or_reclaim_once(internals_fixture *fixture,
+                                              const char *name,
+                                              mpmc_shm **out) {
+  *out = NULL;
+  return mpmc_shm_create_or_reclaim(
+      fixture->dir_fd, fixture->live_fd, &fixture->names, &fixture->layout,
+      name, fixture->anchor.nonce, &fixture->anchor, out);
+}
+
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
+static void test_create_or_reclaim_edges(void) {
+  char name[TEST_BUFFER_BYTES];
+  internals_fixture fixture;
+  mpmc_shm *channel = NULL;
+  uint8_t live_nonce[MPMC_SHM_NONCE_BYTES];
+  uint8_t generation[MPMC_SHM_NONCE_BYTES];
+  fill_bytes(TEST_PATTERN_B, live_nonce, sizeof(live_nonce));
+  fill_bytes(TEST_PATTERN_C, generation, sizeof(generation));
+
+  mpmc_test_name(name, sizeof(name), "internals", "corcreate");
+  CHECK(fixture_open(&fixture, name) == 1);
+  CHECK(create_or_reclaim_once(&fixture, name, &channel) == MPMC_SHM_OK);
+  CHECK(channel != NULL);
+  if (channel != NULL) {
+    fixture.live_fd = -1;
+    mpmc_shm_close(channel);
+  }
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "corperm");
+  CHECK(fixture_open(&fixture, name) == 1);
+  arm(FAULT_SHM_OPEN, EACCES);
+  CHECK(create_or_reclaim_once(&fixture, name, &channel) ==
+        MPMC_SHM_PERMISSION);
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "corstat");
+  CHECK(fixture_open(&fixture, name) == 1);
+  int raw = create_named_shm(fixture.names.shm, fixture.layout.total_bytes);
+  CHECK(raw >= 0);
+  arm(FAULT_FSTAT, EIO);
+  CHECK(create_or_reclaim_once(&fixture, name, &channel) == MPMC_SHM_IO);
+  if (raw >= 0) {
+    close(raw);
+  }
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "corshort");
+  CHECK(fixture_open(&fixture, name) == 1);
+  raw = create_named_shm(fixture.names.shm, MPMC_SHM_PREFIX_BYTES);
+  CHECK(raw >= 0);
+  zero_bytes(&faults.stat, sizeof(faults.stat));
+  faults.stat.st_size = MPMC_SHM_PREFIX_BYTES;
+  faults.stat.st_uid = geteuid();
+  faults.stat.st_mode = S_IFREG | TEST_MODE_FILE_PRIVATE;
+  faults.stat_remaining = 1;
+  CHECK(create_or_reclaim_once(&fixture, name, &channel) == MPMC_SHM_CORRUPT);
+  if (raw >= 0) {
+    close(raw);
+  }
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "corinvalid");
+  CHECK(fixture_open(&fixture, name) == 1);
+  raw = create_named_shm(fixture.names.shm, fixture.layout.total_bytes);
+  CHECK(raw >= 0);
+  CHECK(create_or_reclaim_once(&fixture, name, &channel) == MPMC_SHM_CORRUPT);
+  if (raw >= 0) {
+    close(raw);
+  }
+  fixture_close(&fixture);
+
+  mpmc_test_name(name, sizeof(name), "internals", "correclaim");
+  CHECK(fixture_open(&fixture, name) == 1);
+  // NOLINTNEXTLINE(readability-identifier-length): descriptor shorthand used across the fixture helpers
+  int fd = -1;
+  uint8_t *base = NULL;
+  CHECK(fixture_object(&fixture, name, live_nonce, generation, 1, &fd, &base) ==
+        1);
+  if (base == NULL) {
+    fixture_close(&fixture);
+    return;
+  }
+  CHECK(create_or_reclaim_once(&fixture, name, &channel) == MPMC_SHM_OK);
+  CHECK(channel != NULL);
+  if (channel != NULL) {
+    fixture.live_fd = -1;
+    mpmc_shm_close(channel);
+  }
+  fixture_object_close(&fixture, fd, base);
+  fixture_close(&fixture);
+}
+
 int main(void) {
   reset_faults();
   test_path_helpers();
@@ -2156,6 +3790,27 @@ int main(void) {
   test_validate_shm_fd_edges();
   test_open_existing_cloexec_failure();
   test_format_failure_edges();
+  test_prefix_validation_edges();
+  test_prefix_identity_and_header_matching();
+  test_queue_validation_edges();
+  test_shm_fd_still_named_edges();
+  test_create_exclusive_edges();
+  test_create_probe_resize_validate_commit();
+  test_handle_validation_and_release();
+  test_atfork_and_epoch_edges();
+  test_create_nonce_edges();
+  test_connect_create_attach_lifecycle();
+  test_connect_reclaim_crash();
+  test_create_handle_edges();
+  test_create_rollback_edges();
+  test_create_fresh_edges();
+  test_initialize_object_edges();
+  test_create_attempt_edges();
+  test_reclaim_validation_edges();
+  test_reclaim_existing_edges();
+  test_attach_validation_edges();
+  test_attach_holders_edges();
+  test_create_or_reclaim_edges();
   if (failures != 0) {
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): fixed-format diagnostic to stderr; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "%d shm internals failure(s)\n", failures);
