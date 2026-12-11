@@ -7,8 +7,10 @@ SPDX-License-Identifier: CPAL-1.0
 
 The source/config gate runs on Linux x86_64, native Linux arm64, and macOS 15.
 Two Linux C/C++ static-analysis lanes (x86_64 and arm64) and a native macOS lane
-cover clang-tidy. Build, sanitizer, CBMC, Lean, Rust, and .NET checks remain in
-their existing language jobs.
+cover clang-tidy in CI. A local lane reproduces the Linux header model in a
+pinned container so a Darwin-only run cannot hide platform-specific findings.
+Build, sanitizer, CBMC, Lean, Rust, and .NET checks remain in their existing
+language jobs.
 
 ## Run locally
 
@@ -74,6 +76,35 @@ To write formatter changes locally, run `lake exe lean-fmt format` and
   summary says so; the hosted build remains the backstop. Podman is the
   default runtime, and an explicit `MPMC_CONTAINER_RUNTIME` may name podman or
   docker (image IDs are compared with the `sha256:` prefix normalized).
+- `tools/quality/linux_clang_tidy.sh` runs clang-tidy 18 against the same
+  Linux header model in that pinned `gcc:13` image. The image is a header
+  model, not a compiler: the official LLVM 18.1.8 Linux archive supplies
+  `clang-tidy`, its SHA-256 matches the Quality workflow pin, and it is
+  extracted once into `${MPMC_QUALITY_CACHE:-$HOME/.cache/mpmc-quality}`.
+  The cache is verified on every run, mounted read-only, and the lane runs
+  with `--network=none`, so later runs are offline.
+- The lane analyzes the GCC lane's translation-unit inventory plus the public
+  header profiles and CBMC harnesses that `tools/clang_tidy.py` analyzes
+  explicitly. Every tracked C/C++ source must be classified, and an empty
+  group is a hard failure. The first pass uses the reviewed `.clang-tidy` and
+  child profiles and fails on any diagnostic.
+- A second pass copies the first-party tree, removes every
+  `misc-include-cleaner` NOLINT, reruns only that check, and requires the
+  result to equal the reviewed `LINUX_INCLUDE_CLEANER_ALLOWLIST` imported from
+  `tools/clang_tidy.py`. A new diagnostic, a stale entry, unparsable output,
+  or a lost job fails closed, so a baseline cannot drift between the hosted
+  and local lanes.
+- A host without a container runtime prints a visible skip (exit 77) and the
+  final gate summary names the skipped Linux clang-tidy lane. The hosted
+  Linux static-analysis job remains the backstop. A changed image or tool
+  digest, an unreviewed clang-tidy version, an unreachable engine, or any
+  diagnostic is a hard failure.
+- The lane approximates the hosted job: the `gcc:13` image ships Debian 12
+  glibc 2.36 and libstdc++ 12 against the hosted Ubuntu 24.04 glibc 2.39
+  toolchain, and on arm64 it analyzes the baseline actions only, not the
+  separate `arm64-lse` Bazel configuration. The hosted
+  `Quality (source and config, Linux arm64)` job remains authoritative for
+  those differences.
 - It runs the Rust advisory and REUSE gates, then checks shell, Actions, YAML,
   Starlark, Markdown, text, Python (including `PY` heredocs and `python3 -c`
   arguments in tracked shell inputs and workflows), TOML, every tracked CMake

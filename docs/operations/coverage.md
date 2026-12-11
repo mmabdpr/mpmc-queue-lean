@@ -351,28 +351,29 @@ this table and fails if the tracked `tools/*.sh` and `tools/**/*.sh` paths no
 longer match the listed rows, so a new script cannot arrive without a
 disposition. There is no blanket `tools/*.sh` exclusion and no shell threshold.
 
-| Script                           | Disposition     | Executable check or exact reason                                                         |
-| -------------------------------- | --------------- | ---------------------------------------------------------------------------------------- |
-| `tools/bench_csharp.sh`          | Benchmark       | Manual driver for the C# `SafeHandle` lease; no correctness gate.                        |
-| `tools/bench_large_objects.sh`   | Benchmark       | Manual large-object driver; `LARGE=1` rows are opt-in and not in CI.                     |
-| `tools/bench_shm.sh`             | Benchmark       | Manual shared-memory driver; preregistered runs are opt-in.                              |
-| `tools/check_shm_atomics.sh`     | Gate runner     | `python3 tools/check_ci_guards.py atomics` in the Linux and macOS workflows.             |
-| `tools/clang_format.sh`          | Gate runner     | Pinned `clang-format` check in the Quality workflow.                                     |
-| `tools/coverage.sh`              | Gate runner     | `tools/coverage.sh selftest` self-checks it; every measured lane runs it.                |
-| `tools/coverage/rust_branch.sh`  | Gate runner     | Rust branch coverage lane in CI; enforces 100% line and branch coverage.                 |
-| `tools/install.sh`               | Integration     | Install step in the Linux, macOS, and release workflows.                                 |
-| `tools/pack_csharp.sh`           | Integration     | Invoked by `tools/package_smoke.sh` and the C# package lane.                             |
-| `tools/package_rust.sh`          | Integration     | Packaging step in the Linux, macOS, and release workflows.                               |
-| `tools/package_smoke.sh`         | Executable test | Packaging integration test in the Linux and macOS workflows.                             |
-| `tools/quality.sh`               | Gate runner     | The Quality workflow runs it directly.                                                   |
-| `tools/quality/gcc_compile.sh`   | Gate runner     | `tools/quality.sh` runs it; it compiles first-party C/C++ with a pinned GCC 13 image.    |
-| `tools/quality/install_tools.sh` | Gate runner     | The Quality workflow setup step runs it directly.                                        |
-| `tools/test_bench_summary.sh`    | Executable test | Fixture assertions in `tools/coverage.sh python` and CI.                                 |
-| `tools/test_csharp.sh`           | Executable test | Bazel NUnit suite in the Linux and macOS workflows.                                      |
-| `tools/test_csharp_negative.sh`  | Executable test | Negative-fixture builds run by `tools/test_csharp.sh` and `tools/test_csharp_static.sh`. |
-| `tools/test_csharp_publish.sh`   | Executable test | Publish trim and SingleFile analyzer test run by `tools/test_csharp_static.sh`.          |
-| `tools/test_csharp_static.sh`    | Executable test | Formatting, negative fixture, and publish checks in CI.                                  |
-| `tools/verify_cbmc.sh`           | Gate runner     | CBMC proof runner in the CI verification lane.                                           |
+| Script                              | Disposition     | Executable check or exact reason                                                          |
+| ----------------------------------- | --------------- | ----------------------------------------------------------------------------------------- |
+| `tools/bench_csharp.sh`             | Benchmark       | Manual driver for the C# `SafeHandle` lease; no correctness gate.                         |
+| `tools/bench_large_objects.sh`      | Benchmark       | Manual large-object driver; `LARGE=1` rows are opt-in and not in CI.                      |
+| `tools/bench_shm.sh`                | Benchmark       | Manual shared-memory driver; preregistered runs are opt-in.                               |
+| `tools/check_shm_atomics.sh`        | Gate runner     | `python3 tools/check_ci_guards.py atomics` in the Linux and macOS workflows.              |
+| `tools/clang_format.sh`             | Gate runner     | Pinned `clang-format` check in the Quality workflow.                                      |
+| `tools/coverage.sh`                 | Gate runner     | `tools/coverage.sh selftest` self-checks it; every measured lane runs it.                 |
+| `tools/coverage/rust_branch.sh`     | Gate runner     | Rust branch coverage lane in CI; enforces 100% line and branch coverage.                  |
+| `tools/install.sh`                  | Integration     | Install step in the Linux, macOS, and release workflows.                                  |
+| `tools/pack_csharp.sh`              | Integration     | Invoked by `tools/package_smoke.sh` and the C# package lane.                              |
+| `tools/package_rust.sh`             | Integration     | Packaging step in the Linux, macOS, and release workflows.                                |
+| `tools/package_smoke.sh`            | Executable test | Packaging integration test in the Linux and macOS workflows.                              |
+| `tools/quality.sh`                  | Gate runner     | The Quality workflow runs it directly.                                                    |
+| `tools/quality/gcc_compile.sh`      | Gate runner     | `tools/quality.sh` runs it; it compiles first-party C/C++ with a pinned GCC 13 image.     |
+| `tools/quality/linux_clang_tidy.sh` | Gate runner     | `tools/quality.sh` runs it; it analyzes first-party C/C++ against the Linux header model. |
+| `tools/quality/install_tools.sh`    | Gate runner     | The Quality workflow setup step runs it directly.                                         |
+| `tools/test_bench_summary.sh`       | Executable test | Fixture assertions in `tools/coverage.sh python` and CI.                                  |
+| `tools/test_csharp.sh`              | Executable test | Bazel NUnit suite in the Linux and macOS workflows.                                       |
+| `tools/test_csharp_negative.sh`     | Executable test | Negative-fixture builds run by `tools/test_csharp.sh` and `tools/test_csharp_static.sh`.  |
+| `tools/test_csharp_publish.sh`      | Executable test | Publish trim and SingleFile analyzer test run by `tools/test_csharp_static.sh`.           |
+| `tools/test_csharp_static.sh`       | Executable test | Formatting, negative fixture, and publish checks in CI.                                   |
+| `tools/verify_cbmc.sh`              | Gate runner     | CBMC proof runner in the CI verification lane.                                            |
 
 ## Tool versions
 
