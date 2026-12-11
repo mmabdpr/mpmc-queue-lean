@@ -1882,8 +1882,8 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
         (2562, 44, 'no header providing "X_OK" is directly included'),
     ),
     "bindings/c/src/mpmc_shm.c": (
-        (87, 1, 'included header file.h is not used directly'),
-        (91, 1, 'included header types.h is not used directly'),
+        (87, 1, "included header file.h is not used directly"),
+        (91, 1, "included header types.h is not used directly"),
         (132, 1, 'no header providing "static_assert" is directly included'),
         (399, 3, 'no header providing "dev_t" is directly included'),
         (401, 3, 'no header providing "ino_t" is directly included'),
@@ -1938,8 +1938,8 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
     # header, so no include change can remove it.  The source carries one
     # reasoned line-local include-cleaner NOLINT at each site.
     "bindings/c/tests/test_shm_internals.c": (
-        (50, 1, 'included header file.h is not used directly'),
-        (54, 1, 'included header types.h is not used directly'),
+        (50, 1, "included header file.h is not used directly"),
+        (54, 1, "included header types.h is not used directly"),
         (77, 1, 'no header providing "ssize_t" is directly included'),
         (79, 61, 'no header providing "off_t" is directly included'),
         (87, 34, 'no header providing "mode_t" is directly included'),
