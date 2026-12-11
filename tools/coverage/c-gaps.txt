@@ -3,7 +3,7 @@
 #
 # Explicit C coverage gap set.  The C lane measures the whole first-party tree,
 # but only the ranges below are claimed complete.  Each range is the exact line
-# of one reviewed suppression record inside the mpmc_shm.c 443-1740 region that
+# of one reviewed suppression record inside the mpmc_shm.c 443-2555 region that
 # the internals suite exercises.  One record per line:
 #
 #   path:start-end:reason

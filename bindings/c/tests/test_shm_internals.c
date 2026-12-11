@@ -52,7 +52,7 @@
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
-// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
+// NOLINTNEXTLINE(misc-include-cleaner): provides ssize_t/off_t/mode_t/uid_t directly; the macOS SDK header model does not record it
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -184,6 +184,12 @@ int test_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp,
 
 static int test_cell_lock_free(void);
 #define MPMC_TEST_CELL_LOCK_FREE test_cell_lock_free
+
+/* The harness uses the queue types and ABI constants directly, so include the
+ * implementation header here, under the same test seam the textual include
+ * below uses, and make its defining header visible to include-cleaner. */
+#define MPMC_SHM_ATOMICS 1
+#include "mpmc/detail/impl.h"
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
@@ -2344,24 +2350,17 @@ static void test_prefix_identity_and_header_matching(void) {
   CHECK(mpmc_shm_compute_matches_header(&header, &layout, name) == 0);
 }
 
-// NOLINTNEXTLINE(misc-include-cleaner): the fixture type and constants come from the implementation TU intentionally included above; the SDK header model cannot see its defining header
 static void fill_valid_queue(mpmc_queue *queue) {
   const uint64_t capacity = 2;
   zero_bytes(queue, sizeof(*queue));
-  // NOLINTNEXTLINE(misc-include-cleaner): the fixture type and constants come from the implementation TU intentionally included above; the SDK header model cannot see its defining header
   queue->magic = MPMC_MAGIC;
-  // NOLINTNEXTLINE(misc-include-cleaner): the fixture type and constants come from the implementation TU intentionally included above; the SDK header model cannot see its defining header
   queue->version = MPMC_VERSION;
-  // NOLINTNEXTLINE(misc-include-cleaner): the fixture type and constants come from the implementation TU intentionally included above; the SDK header model cannot see its defining header
   queue->abi_tag = MPMC_ABI_TAG;
-  // NOLINTNEXTLINE(misc-include-cleaner): the fixture type and constants come from the implementation TU intentionally included above; the SDK header model cannot see its defining header
   queue->cell_bytes = (uint32_t)sizeof(mpmc_cell);
   queue->capacity = capacity;
   queue->mask = capacity - 1U;
   queue->limit = (UINT64_C(1) << (unsigned)MPMC_SHM_U64_HIGH_BIT) - capacity;
-  // NOLINTNEXTLINE(misc-include-cleaner): the fixture type and constants come from the implementation TU intentionally included above; the SDK header model cannot see its defining header
   queue->slot_bytes = MPMC_SLOT_BYTES;
-  // NOLINTNEXTLINE(misc-include-cleaner): the fixture type and constants come from the implementation TU intentionally included above; the SDK header model cannot see its defining header
   queue->header_bytes = MPMC_HEADER_BYTES;
 }
 
@@ -2673,8 +2672,9 @@ static void test_connect_reclaim_crash(void) {
   mpmc_test_name(name, sizeof(name), "internals", "reclaim");
   mpmc_shm_config config =
       mpmc_test_config((mpmc_test_geometry){2, TEST_SLOT_SIZE});
-  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
-  pid_t pid = fork();
+  /* fork() returns the same 32-bit signed integer on every supported target;
+   * the macOS include-cleaner model maps pid_t to no header. */
+  int pid = fork();
   CHECK(pid >= 0);
   if (pid == 0) {
     mpmc_shm_status err = MPMC_SHM_OK;
@@ -2683,7 +2683,6 @@ static void test_connect_reclaim_crash(void) {
   }
   int status = 0;
   CHECK(waitpid(pid, &status, 0) == pid);
-  // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/wait.h> to WIFEXITED
   CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
   mpmc_shm_status err = MPMC_SHM_OK;
   mpmc_shm *channel = mpmc_shm_connect(name, &config, &err);
