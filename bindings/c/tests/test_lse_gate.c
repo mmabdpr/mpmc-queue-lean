@@ -39,7 +39,13 @@ static int host_lse_available(void) {
   return value != 0;
 }
 #elif defined(__linux__) && defined(__aarch64__)
+#include <features.h>
 #include <sys/auxv.h>
+/* glibc 2.37 and newer define the AT_* auxv constants in <elf.h>; older
+ * releases keep them in <bits/auxv.h>, which <sys/auxv.h> includes there. */
+#if defined(__GLIBC__) && __GLIBC_PREREQ(2, 37)
+#include <elf.h>
+#endif
 #ifndef HWCAP_ATOMICS
 #define HWCAP_ATOMICS (1UL << 22)
 #endif
