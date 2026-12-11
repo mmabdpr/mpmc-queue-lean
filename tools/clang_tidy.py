@@ -2003,15 +2003,15 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
         (310, 34, 'no header providing "UINT32_C" is directly included'),
     ),
     "bindings/cpp/tests/test_shm_cpp.cpp": (
-        (31, 1, "included header wait.h is not used directly"),
+        (37, 1, "included header wait.h is not used directly"),
     ),
     "bindings/cpp/tests/test_shm_fluent.cpp": (
-        (40, 1, "included header types.h is not used directly"),
-        (207, 22, 'no header providing "std::format_string" is directly included'),
-        (289, 24, 'no header providing "UINT64_C" is directly included'),
-        (299, 23, 'no header providing "UINT32_C" is directly included'),
-        (1733, 27, 'no header providing "pid_t" is directly included'),
-        (2879, 42, 'no header providing "UINT16_C" is directly included'),
+        (47, 1, "included header types.h is not used directly"),
+        (214, 22, 'no header providing "std::format_string" is directly included'),
+        (296, 24, 'no header providing "UINT64_C" is directly included'),
+        (306, 23, 'no header providing "UINT32_C" is directly included'),
+        (1839, 27, 'no header providing "pid_t" is directly included'),
+        (3100, 17, 'no header providing "UINT16_C" is directly included'),
     ),
     "examples/c/01_job_queue.c": (
         (50, 5, 'no header providing "abort" is directly included'),
