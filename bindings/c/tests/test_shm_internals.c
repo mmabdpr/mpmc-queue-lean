@@ -82,15 +82,16 @@ ssize_t test_read(int fd, void *buf, size_t count);
 ssize_t test_pread(int fd, void *buf, size_t count, off_t offset);
 ssize_t test_pwrite(int fd, const void *buf, size_t count, off_t offset);
 int test_fstat(int fd, struct stat *metadata);
-int test_fstatat(int dir_fd, const char *path, struct stat *metadata, int flags);
+int test_fstatat(int dir_fd, const char *path, struct stat *metadata,
+                 int flags);
 int test_stat(const char *path, struct stat *metadata);
 // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to mode_t
 int test_mkdir(const char *path, mode_t mode);
 int test_ftruncate(int fd, off_t length);
 int test_fsync(int fd);
 int test_flock(int fd, int operation);
-void *test_mmap(void *address, size_t length, int protection, int flags,
-                int fd, off_t offset);
+void *test_mmap(void *address, size_t length, int protection, int flags, int fd,
+                off_t offset);
 void *test_malloc(size_t size);
 // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to uid_t
 int test_getpwuid_r(uid_t uid, struct passwd *entry, char *buf, size_t buflen,
@@ -103,8 +104,8 @@ int test_shm_open(const char *name, int flags, mode_t mode);
 int test_fcntl(int fd, int command, ...);
 int test_snprintf(char *buf, size_t cap, const char *format, ...);
 #if defined(__APPLE__)
-int test_sysctlbyname(const char *name, void *oldp, size_t *oldlenp,
-                      void *newp, size_t newlen);
+int test_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp,
+                      size_t newlen);
 #endif
 
 #define open test_open
@@ -429,8 +430,8 @@ int test_flock(int fd, int operation) {
   return flock(fd, operation);
 }
 
-void *test_mmap(void *address, size_t length, int protection, int flags,
-                int fd, off_t offset) {
+void *test_mmap(void *address, size_t length, int protection, int flags, int fd,
+                off_t offset) {
   if (take_fault(FAULT_MMAP)) {
     return MAP_FAILED;
   }
@@ -548,8 +549,8 @@ int test_fcntl(int fd, int command, ...) {
 }
 
 #if defined(__APPLE__)
-int test_sysctlbyname(const char *name, void *oldp, size_t *oldlenp,
-                      void *newp, size_t newlen) {
+int test_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp,
+                      size_t newlen) {
   if (take_fault(FAULT_SYSCONF)) {
     return -1;
   }
@@ -568,9 +569,9 @@ static int test_cell_lock_free_value = 1;
 
 static int test_cell_lock_free(void) { return test_cell_lock_free_value; }
 
-#define CHECK_STATUS_FROM_ERRNO(error, expected)                                \
-  do {                                                                          \
-    CHECK(mpmc_shm_status_from_errno(error) == (expected));                     \
+#define CHECK_STATUS_FROM_ERRNO(error, expected)                               \
+  do {                                                                         \
+    CHECK(mpmc_shm_status_from_errno(error) == (expected));                    \
   } while (0)
 
 struct status_case {
@@ -808,15 +809,13 @@ static void test_validate_config_edges(void) {
   mpmc_shm_config config;
   memset(&config, 0, sizeof(config));
   config.size = 0;
-  CHECK(mpmc_shm_validate_config(&config, &layout) ==
-        MPMC_SHM_INVALID_CONFIG);
+  CHECK(mpmc_shm_validate_config(&config, &layout) == MPMC_SHM_INVALID_CONFIG);
   config.size = (uint32_t)sizeof(config);
   config.peers = MPMC_SHM_PEERS_NONE;
   CHECK(mpmc_shm_validate_config(&config, &layout) ==
         MPMC_SHM_TRUST_NOT_DECLARED);
   config.peers = (mpmc_shm_peers)99;
-  CHECK(mpmc_shm_validate_config(&config, &layout) ==
-        MPMC_SHM_INVALID_CONFIG);
+  CHECK(mpmc_shm_validate_config(&config, &layout) == MPMC_SHM_INVALID_CONFIG);
   config.peers = MPMC_SHM_PEERS_SAME_UID;
   config.slots = 2;
   config.slot_size = 64;
@@ -866,11 +865,9 @@ static void test_recovery_witness_write_failure(void) {
 
 static void test_atomic_backend_class(void) {
   test_cell_lock_free_value = 0;
-  CHECK(mpmc_shm_atomic_backend_class() ==
-        MPMC_SHM_ATOMIC_BACKEND_UNAVAILABLE);
+  CHECK(mpmc_shm_atomic_backend_class() == MPMC_SHM_ATOMIC_BACKEND_UNAVAILABLE);
   test_cell_lock_free_value = 1;
-  CHECK(mpmc_shm_atomic_backend_class() !=
-        MPMC_SHM_ATOMIC_BACKEND_UNAVAILABLE);
+  CHECK(mpmc_shm_atomic_backend_class() != MPMC_SHM_ATOMIC_BACKEND_UNAVAILABLE);
 }
 
 static void test_fd_helpers(void) {
@@ -1004,24 +1001,24 @@ static void test_build_names_edges(void) {
 static void test_namespace_discriminator_edges(void) {
   uint8_t discriminator[MPMC_SHM_DISCRIMINATOR_BYTES];
   size_t length = 0;
-  CHECK(mpmc_shm_namespace_discriminator(discriminator,
-                                         sizeof(discriminator), &length) == 1);
+  CHECK(mpmc_shm_namespace_discriminator(discriminator, sizeof(discriminator),
+                                         &length) == 1);
   CHECK(length != 0);
   CHECK(mpmc_shm_namespace_discriminator(discriminator, 0, &length) == 0);
 #if defined(__APPLE__)
   arm(FAULT_SYSCONF, 1, EIO);
-  CHECK(mpmc_shm_namespace_discriminator(discriminator,
-                                         sizeof(discriminator), &length) == 0);
+  CHECK(mpmc_shm_namespace_discriminator(discriminator, sizeof(discriminator),
+                                         &length) == 0);
   arm_after(FAULT_SYSCONF, 1, 1, EIO);
-  CHECK(mpmc_shm_namespace_discriminator(discriminator,
-                                         sizeof(discriminator), &length) == 0);
+  CHECK(mpmc_shm_namespace_discriminator(discriminator, sizeof(discriminator),
+                                         &length) == 0);
   fake_sysctl_zero_length_remaining = 1;
-  CHECK(mpmc_shm_namespace_discriminator(discriminator,
-                                         sizeof(discriminator), &length) == 0);
+  CHECK(mpmc_shm_namespace_discriminator(discriminator, sizeof(discriminator),
+                                         &length) == 0);
 #else
   arm(FAULT_OPEN, 1, ENOENT);
-  CHECK(mpmc_shm_namespace_discriminator(discriminator,
-                                         sizeof(discriminator), &length) == 0);
+  CHECK(mpmc_shm_namespace_discriminator(discriminator, sizeof(discriminator),
+                                         &length) == 0);
 #endif
 }
 
@@ -1355,8 +1352,7 @@ static void test_anchor_open_locked_edges(void) {
   fake_fstatat_remaining = 1;
   CHECK(mpmc_shm_anchor_open_locked(&info, dir_fd, &descriptor) ==
         MPMC_SHM_MISMATCH);
-  CHECK(mpmc_shm_anchor_open_locked(&info, dir_fd, &descriptor) ==
-        MPMC_SHM_OK);
+  CHECK(mpmc_shm_anchor_open_locked(&info, dir_fd, &descriptor) == MPMC_SHM_OK);
   if (descriptor >= 0) {
     close(descriptor);
   }
