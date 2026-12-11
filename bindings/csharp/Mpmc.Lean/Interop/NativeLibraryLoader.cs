@@ -18,6 +18,14 @@ internal static class NativeLibraryLoader
     private static readonly Lock Sync = new();
     private static string[]? _searched;
 
+    // Volatile.Read/Write require a field reference, so this cannot be an
+    // auto property.  IDE0032 only sees the property accessors in production.
+    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+        "Style",
+        "IDE0032:Use auto property",
+        Justification = "Volatile.Read and Volatile.Write require a field reference.")]
+    private static nint _handle;
+
     [ModuleInitializer]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA2255:ModuleInitializer is not intended for libraries", Justification = "The resolver must be installed before any P/Invoke is generated.")]
     internal static void Initialize()
@@ -29,7 +37,7 @@ internal static class NativeLibraryLoader
     {
         get
         {
-            nint handle = Volatile.Read(ref field);
+            nint handle = Volatile.Read(ref _handle);
             if (handle != 0)
             {
                 return handle;
@@ -37,11 +45,11 @@ internal static class NativeLibraryLoader
 
             lock (Sync)
             {
-                handle = Volatile.Read(ref field);
+                handle = Volatile.Read(ref _handle);
                 if (handle == 0)
                 {
                     handle = Load();
-                    Volatile.Write(ref field, handle);
+                    Volatile.Write(ref _handle, handle);
                 }
                 return handle;
             }
@@ -61,7 +69,10 @@ internal static class NativeLibraryLoader
         }
     }
 
-    private static nint Resolve(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
+    internal static nint Resolve(
+        string libraryName,
+        Assembly assembly,
+        DllImportSearchPath? searchPath)
     {
         return libraryName == NativeMethods.LibraryName ? Handle : 0;
     }
@@ -72,7 +83,9 @@ internal static class NativeLibraryLoader
         Justification = "The location is a best-effort fallback; an empty value is treated as absent and the explicit search paths are used.")]
     private static nint Load()
     {
-        EnsureSupportedHost();
+        (bool isMacOS, bool isLinux, Architecture architecture, string runtimeIdentifier) =
+            HostFacts();
+        EnsureSupportedHost(isMacOS, isLinux, architecture, runtimeIdentifier);
         string? explicitPath = Environment.GetEnvironmentVariable("MPMC_LIBRARY_PATH");
         if (!string.IsNullOrEmpty(explicitPath))
         {
@@ -90,22 +103,35 @@ internal static class NativeLibraryLoader
             return LoadPath(explicitPath);
         }
 
-        string rid = Rid();
-        string fileName = OperatingSystem.IsMacOS() ? "libmpmc.dylib" : "libmpmc.so";
+        string rid = Rid(isMacOS, architecture);
+        string fileName = isMacOS ? "libmpmc.dylib" : "libmpmc.so";
         string baseDir = AppContext.BaseDirectory;
+        string? assemblyDir = Path.GetDirectoryName(typeof(NativeLibraryLoader).Assembly.Location);
+        List<string> candidates = BuildCandidates(baseDir, assemblyDir, rid, fileName);
+        return LoadFirst(candidates, fileName, rid);
+    }
+
+    internal static List<string> BuildCandidates(
+        string baseDir,
+        string? assemblyDir,
+        string rid,
+        string fileName)
+    {
         List<string> candidates =
         [
             Path.Combine(baseDir, "runtimes", rid, "native", fileName),
             Path.Combine(baseDir, fileName),
         ];
-
-        string? assemblyDir = Path.GetDirectoryName(typeof(NativeLibraryLoader).Assembly.Location);
         if (!string.IsNullOrEmpty(assemblyDir))
         {
             candidates.Add(Path.Combine(assemblyDir, "runtimes", rid, "native", fileName));
             candidates.Add(Path.Combine(assemblyDir, fileName));
         }
+        return candidates;
+    }
 
+    internal static nint LoadFirst(List<string> candidates, string fileName, string rid)
+    {
         _searched = [.. candidates];
         foreach (string candidate in candidates)
         {
@@ -138,34 +164,34 @@ internal static class NativeLibraryLoader
         return _searched is null ? "(no search performed)" : string.Join(", ", _searched);
     }
 
-    private static void EnsureSupportedHost()
+    internal static void EnsureSupportedHost(
+        bool isMacOS,
+        bool isLinux,
+        Architecture architecture,
+        string runtimeIdentifier)
     {
-        if (!OperatingSystem.IsMacOS() && !OperatingSystem.IsLinux())
+        if (!isMacOS && !isLinux)
         {
             throw new PlatformNotSupportedException("Mpmc.Lean supports macOS and Linux only");
         }
-        if (RuntimeInformation.RuntimeIdentifier.Contains("musl", StringComparison.OrdinalIgnoreCase))
+        if (runtimeIdentifier.Contains("musl", StringComparison.OrdinalIgnoreCase))
         {
             throw new PlatformNotSupportedException("Mpmc.Lean does not support musl libc");
         }
-        if (OperatingSystem.IsMacOS() &&
-            RuntimeInformation.ProcessArchitecture != Architecture.Arm64)
+        if (isMacOS && architecture != Architecture.Arm64)
         {
             throw new PlatformNotSupportedException("Mpmc.Lean supports macOS arm64 only");
         }
-        if (OperatingSystem.IsLinux() &&
-            RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64))
+        if (isLinux && architecture is not (Architecture.X64 or Architecture.Arm64))
         {
             throw new PlatformNotSupportedException(
-                $"Mpmc.Lean does not support Linux {RuntimeInformation.ProcessArchitecture}");
+                $"Mpmc.Lean does not support Linux {architecture}");
         }
     }
 
-    private static string Rid()
+    internal static string Rid(bool isMacOS, Architecture architecture)
     {
-        EnsureSupportedHost();
-        string os = OperatingSystem.IsMacOS() ? "osx" : "linux";
-        Architecture architecture = RuntimeInformation.ProcessArchitecture;
+        string os = isMacOS ? "osx" : "linux";
         string arch = architecture switch
         {
             Architecture.Arm64 => "arm64",
@@ -184,4 +210,35 @@ internal static class NativeLibraryLoader
         };
         return $"{os}-{arch}";
     }
+
+    private static (bool IsMacOS, bool IsLinux, Architecture Architecture, string RuntimeIdentifier) HostFacts()
+    {
+#if MPMC_CSHARP_TESTING
+        if (TestHostFacts is { } facts)
+        {
+            return facts;
+        }
+#endif
+        return (
+            OperatingSystem.IsMacOS(),
+            OperatingSystem.IsLinux(),
+            RuntimeInformation.ProcessArchitecture,
+            RuntimeInformation.RuntimeIdentifier);
+    }
+
+#if MPMC_CSHARP_TESTING
+    internal static (bool IsMacOS, bool IsLinux, Architecture Architecture, string RuntimeIdentifier)? TestHostFacts;
+
+    internal static void ResetForTesting()
+    {
+        Volatile.Write(ref _handle, 0);
+        _searched = null;
+        TestHostFacts = null;
+    }
+
+    internal static void ClearSearchedForTesting()
+    {
+        _searched = null;
+    }
+#endif
 }

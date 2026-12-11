@@ -7,7 +7,6 @@
 // The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
 // Abdollahpour. See LICENSE and NOTICE.
 
-using System.Diagnostics.CodeAnalysis;
 using Microsoft.Win32.SafeHandles;
 
 namespace Mpmc.Lean.Interop;
@@ -28,18 +27,6 @@ internal sealed class QueueHandle : SafeHandleZeroOrMinusOneIsInvalid
         // the CLR defers ReleaseHandle until the matching ReleaseRef.
         bool success = false;
         DangerousAddRef(ref success);
-        if (!success)
-        {
-            ThrowDisposed();
-        }
-    }
-
-    [DoesNotReturn]
-    private static void ThrowDisposed()
-    {
-        // The internal lease contract keeps the historical 'mpmc handle'
-        // payload instead of the handle type name.
-        throw new ObjectDisposedException("mpmc handle");
     }
 
     internal void ReleaseRef()
@@ -70,18 +57,6 @@ internal sealed class ShmHandle : SafeHandleZeroOrMinusOneIsInvalid
         // the CLR defers ReleaseHandle until the matching ReleaseRef.
         bool success = false;
         DangerousAddRef(ref success);
-        if (!success)
-        {
-            ThrowDisposed();
-        }
-    }
-
-    [DoesNotReturn]
-    private static void ThrowDisposed()
-    {
-        // The internal lease contract keeps the historical 'mpmc handle'
-        // payload instead of the handle type name.
-        throw new ObjectDisposedException("mpmc handle");
     }
 
     internal void ReleaseRef()

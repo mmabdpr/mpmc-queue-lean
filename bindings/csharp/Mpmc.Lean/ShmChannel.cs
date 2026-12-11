@@ -79,6 +79,9 @@ public sealed class ShmChannel : IDisposable
     internal nint Raw => _handle.Raw;
 
 #if MPMC_CSHARP_TESTING
+    internal Action? TestAfterAddRef;
+
+
     internal void TestExhaustDataQueue()
     {
         NativeMethods.ShmTestExhaustDataQueue(_handle.Raw);
@@ -104,6 +107,9 @@ public sealed class ShmChannel : IDisposable
     {
         ThrowIfDisposed();
         _handle.AddRef();
+#if MPMC_CSHARP_TESTING
+        TestAfterAddRef?.Invoke();
+#endif
         bool disposed = Volatile.Read(ref _disposed) != 0;
         if (disposed)
         {
