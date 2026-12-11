@@ -18,7 +18,7 @@ SPDX-License-Identifier: CPAL-1.0
     <IsAotCompatible>true</IsAotCompatible>
     <IsPackable Condition="'$(MpmcCSharpTesting)' != 'true'">true</IsPackable>
     <PackageId>Mpmc.Lean</PackageId>
-    <Version>0.3.0</Version>
+    <Version>0.3.1</Version>
     <Authors>Mohammad Mahdi Abdollahpour</Authors>
     <Description>Safe C# 15 / .NET 11 binding for the mpmc-lean bounded MPMC queue and named shared-memory channel.</Description>
     <PackageLicenseExpression>CPAL-1.0</PackageLicenseExpression>

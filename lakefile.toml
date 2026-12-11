@@ -7,7 +7,7 @@
 # The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
 # Abdollahpour. See LICENSE and NOTICE.
 name = "mpmc"
-version = "0.3.0"
+version = "0.3.1"
 defaultTargets = ["Mpmc"]
 
 [[require]]
