@@ -75,6 +75,10 @@ public static class ShmNative
             return;
         }
 
+#if MPMC_CSHARP_TESTING
+        TestBeforeValidationLock?.Invoke();
+#endif
+
         lock (Sync)
         {
             if (_validated)
@@ -112,6 +116,10 @@ public static class ShmNative
             return;
         }
 
+#if MPMC_CSHARP_TESTING
+        TestBeforeDispositionLock?.Invoke();
+#endif
+
         lock (Sync)
         {
             if (_dispositionValidated)
@@ -119,7 +127,30 @@ public static class ShmNative
                 return;
             }
             NativeLibraryLoader.ValidateExports(NativeMethods.ShmDispositionExports);
+#if MPMC_CSHARP_TESTING
+            TestDispositionLockEntered?.Invoke();
+#endif
             _dispositionValidated = true;
         }
     }
+
+#if MPMC_CSHARP_TESTING
+    /* Deterministic seams for the double-checked-lock branches.  The
+     * disposition barrier runs while Sync is held so a second caller can
+     * block on the monitor and then observe the validated flag. */
+    internal static Action? TestDispositionLockEntered;
+
+    internal static Action? TestBeforeValidationLock;
+
+    internal static Action? TestBeforeDispositionLock;
+
+    internal static void ResetForTesting()
+    {
+        Volatile.Write(ref _validated, false);
+        Volatile.Write(ref _dispositionValidated, false);
+        TestDispositionLockEntered = null;
+        TestBeforeValidationLock = null;
+        TestBeforeDispositionLock = null;
+    }
+#endif
 }

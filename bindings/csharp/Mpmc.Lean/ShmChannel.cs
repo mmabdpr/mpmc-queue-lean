@@ -79,6 +79,9 @@ public sealed class ShmChannel : IDisposable
     internal nint Raw => _handle.Raw;
 
 #if MPMC_CSHARP_TESTING
+    internal Action? TestAfterAddRef;
+
+
     internal void TestExhaustDataQueue()
     {
         NativeMethods.ShmTestExhaustDataQueue(_handle.Raw);
@@ -104,6 +107,9 @@ public sealed class ShmChannel : IDisposable
     {
         ThrowIfDisposed();
         _handle.AddRef();
+#if MPMC_CSHARP_TESTING
+        TestAfterAddRef?.Invoke();
+#endif
         bool disposed = Volatile.Read(ref _disposed) != 0;
         if (disposed)
         {
@@ -761,9 +767,7 @@ public sealed class ShmChannel : IDisposable
         {
             throw new InvalidOperationException("unexpected native receive status Invalid");
         }
-        ShmReceiveStatus status = nativeStatus == (int)ShmStatus.Ok
-            ? ShmReceiveStatus.Ok
-            : MapReceiveStatus(nativeStatus);
+        ShmReceiveStatus status = MapReceiveStatus(nativeStatus);
         return new ShmReceiveResult(status, ShmCleanupOutcome.NotAttempted, ShmStatus.Ok);
     }
 
