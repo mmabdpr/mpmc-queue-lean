@@ -558,14 +558,48 @@ int test_vsnprintf(char *buf, size_t cap, const char *format, va_list args) {
   } else if (take_fault(FAULT_FORMAT)) {
     return faults.format_result;
   }
+#if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wformat-nonliteral"
-  // The interposer forwards the caller's format to the real formatter; the
-  // calling translation unit still gets full literal-format checking.
+#endif
+  // The interposer forwards the caller's format to the real formatter, so clang
+  // cannot check it as a literal and needs the suppression above; GCC does not
+  // diagnose a forwarded va_list format, so it needs nothing here.  The
+  // parenthesised spelling also keeps the fortified wrapper out of the way,
+  // matching the production call site.
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): test interposer forwards the caller's checked size; there is no Annex-K replacement to call instead
-  int result = vsnprintf(buf, cap, format, args);
+  int result = (vsnprintf)(buf, cap, format, args);
+#if defined(__clang__)
 #pragma clang diagnostic pop
+#endif
   return result;
+}
+
+/* Copy text into dst, refusing to truncate.  The harness composes paths whose
+ * total length the compiler cannot bound, and a silent truncation would make a
+ * check pass against the wrong path. */
+static bool copy_text(char *dst, size_t cap, const char *src) {
+  const size_t length = strlen(src);
+  if (length + 1U > cap) {
+    return false;
+  }
+  memcpy(dst, src, length + 1U);
+  return true;
+}
+
+/* Compose "<dir>/<name>" into dst, refusing to truncate. */
+static bool join_path(char *dst, size_t cap, const char *dir,
+                      const char *name) {
+  const size_t dir_length = strlen(dir);
+  const size_t name_length = strlen(name);
+  const size_t total = dir_length + name_length + 2U;
+  if (total < dir_length || total > cap) {
+    return false;
+  }
+  memcpy(dst, dir, dir_length);
+  dst[dir_length] = '/';
+  memcpy(dst + dir_length + 1U, name, name_length + 1U);
+  return true;
 }
 
 int test_fcntl(int descriptor, int command, ...) {
@@ -1065,8 +1099,8 @@ static void test_build_names_edges(void) {
   mpmc_shm_names names;
   memset(&info, 0, sizeof(info));
   memset(&names, 0, sizeof(names));
-  (void)snprintf(info.anchor_path, sizeof(info.anchor_path), "%s",
-                 "/tmp/mpmc-anchor");
+  CHECK(copy_text(info.anchor_path, sizeof(info.anchor_path),
+                  "/tmp/mpmc-anchor"));
   CHECK(mpmc_shm_build_names("name", &info, &names) == MPMC_SHM_OK);
   CHECK(names.shm[0] == '/');
 #if defined(__APPLE__)
@@ -1107,8 +1141,7 @@ static int make_temp_dir(char *path, size_t capacity) {
   if (base == NULL || base[0] == '\0') {
     base = "/tmp";
   }
-  if ((size_t)snprintf(path, capacity, "%s/mpmc-internals-XXXXXX", base) >=
-      capacity) {
+  if (!join_path(path, capacity, base, "mpmc-internals-XXXXXX")) {
     return 0;
   }
   return mkdtemp(path) != NULL;
@@ -1116,8 +1149,7 @@ static int make_temp_dir(char *path, size_t capacity) {
 
 static int open_private_file(const char *dir, const char *name, int mode) {
   char path[MPMC_SHM_PATH_MAX];
-  if ((size_t)snprintf(path, sizeof(path), "%s/%s", dir, name) >=
-      sizeof(path)) {
+  if (!join_path(path, sizeof(path), dir, name)) {
     return -1;
   }
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_CLOEXEC
@@ -1279,7 +1311,7 @@ static void test_revalidate_sidecar_edges(void) {
 
 static int write_anchor(const char *dir, const uint8_t *bytes, size_t length) {
   char path[MPMC_SHM_PATH_MAX];
-  if ((size_t)snprintf(path, sizeof(path), "%s/anchor", dir) >= sizeof(path)) {
+  if (!join_path(path, sizeof(path), dir, "anchor")) {
     return 0;
   }
   int descriptor =
@@ -1303,7 +1335,7 @@ static int setup_anchor(mpmc_shm_anchor_info *info, char *dir, size_t capacity,
     return -1;
   }
   char path[MPMC_SHM_PATH_MAX];
-  if ((size_t)snprintf(path, sizeof(path), "%s/anchor", dir) >= sizeof(path)) {
+  if (!join_path(path, sizeof(path), dir, "anchor")) {
     return -1;
   }
   int descriptor = open(path, O_RDONLY | O_CLOEXEC);
@@ -1323,7 +1355,7 @@ static int setup_anchor(mpmc_shm_anchor_info *info, char *dir, size_t capacity,
     return -1;
   }
   memset(info, 0, sizeof(*info));
-  (void)snprintf(info->dir_path, sizeof(info->dir_path), "%s", dir);
+  CHECK(copy_text(info->dir_path, sizeof(info->dir_path), dir));
   info->dir_dev = dir_stat.st_dev;
   info->dir_ino = dir_stat.st_ino;
   info->anchor_dev = anchor_stat.st_dev;
@@ -1359,14 +1391,14 @@ static void check_anchor_open_dir_rejections(const char *dir,
                  "/nonexistent-mpmc-parent/child");
   CHECK(mpmc_shm_anchor_open_dir(info, &dir_fd) == MPMC_SHM_NOT_FOUND);
   char file[MPMC_SHM_PATH_MAX];
-  (void)snprintf(file, sizeof(file), "%s/file", dir);
+  CHECK(join_path(file, sizeof(file), dir, "file"));
   int descriptor =
       open(file, O_RDWR | O_CREAT | O_CLOEXEC, TEST_MODE_FILE_PRIVATE);
   CHECK(descriptor >= 0);
   if (descriptor >= 0) {
     close(descriptor);
   }
-  (void)snprintf(info->dir_path, sizeof(info->dir_path), "%s", file);
+  CHECK(copy_text(info->dir_path, sizeof(info->dir_path), file));
   CHECK(mpmc_shm_anchor_open_dir(info, &dir_fd) == MPMC_SHM_IO);
   (void)unlink(file);
 }
@@ -1374,7 +1406,7 @@ static void check_anchor_open_dir_rejections(const char *dir,
 static void check_anchor_open_dir_accepts(const char *dir,
                                           mpmc_shm_anchor_info *info) {
   int dir_fd = -1;
-  (void)snprintf(info->dir_path, sizeof(info->dir_path), "%s", dir);
+  CHECK(copy_text(info->dir_path, sizeof(info->dir_path), dir));
   CHECK(mpmc_shm_anchor_open_dir(info, &dir_fd) == MPMC_SHM_OK);
   if (dir_fd >= 0) {
     close(dir_fd);
@@ -1387,8 +1419,8 @@ static void check_anchor_open_dir_creates(const char *dir,
   arm_after(FAULT_FSTAT, EIO);
   CHECK(mpmc_shm_anchor_open_dir(info, &dir_fd) == MPMC_SHM_IO);
   char subdir[MPMC_SHM_PATH_MAX];
-  (void)snprintf(subdir, sizeof(subdir), "%s/newdir", dir);
-  (void)snprintf(info->dir_path, sizeof(info->dir_path), "%s", subdir);
+  CHECK(join_path(subdir, sizeof(subdir), dir, "newdir"));
+  CHECK(copy_text(info->dir_path, sizeof(info->dir_path), subdir));
   CHECK(mpmc_shm_anchor_open_dir(info, &dir_fd) == MPMC_SHM_OK);
   if (dir_fd >= 0) {
     close(dir_fd);
@@ -1426,7 +1458,7 @@ static void
 check_anchor_open_locked_mode_rejections(const char *dir,
                                          mpmc_shm_anchor_info *info) {
   char path[MPMC_SHM_PATH_MAX];
-  (void)snprintf(path, sizeof(path), "%s/anchor", dir);
+  CHECK(join_path(path, sizeof(path), dir, "anchor"));
   int descriptor =
       open(path, O_RDWR | O_CREAT | O_CLOEXEC, TEST_MODE_FILE_SHARED);
   CHECK(descriptor >= 0);
@@ -1448,7 +1480,7 @@ check_anchor_open_locked_mode_rejections(const char *dir,
 static void check_anchor_open_locked_stat_edges(const char *dir,
                                                 mpmc_shm_anchor_info *info) {
   char path[MPMC_SHM_PATH_MAX];
-  (void)snprintf(path, sizeof(path), "%s/anchor", dir);
+  CHECK(join_path(path, sizeof(path), dir, "anchor"));
   CHECK(chmod(path, TEST_MODE_FILE_PRIVATE) == 0);
   int descriptor = -1;
   int dir_fd = open_anchor_directory(dir);
@@ -1483,7 +1515,7 @@ static void check_anchor_open_locked_stat_edges(const char *dir,
 static void check_anchor_open_locked_timeout(const char *dir,
                                              mpmc_shm_anchor_info *info) {
   char path[MPMC_SHM_PATH_MAX];
-  (void)snprintf(path, sizeof(path), "%s/anchor", dir);
+  CHECK(join_path(path, sizeof(path), dir, "anchor"));
   int dir_fd = open_anchor_directory(dir);
   int holder = open(path, O_RDWR | O_CLOEXEC);
   CHECK(holder >= 0);
@@ -1533,7 +1565,7 @@ static void test_anchor_open_locked_edges(void) {
   char dir[MPMC_SHM_PATH_MAX];
   CHECK(make_temp_dir(dir, sizeof(dir)) == 1);
   char path[MPMC_SHM_PATH_MAX];
-  (void)snprintf(path, sizeof(path), "%s/anchor", dir);
+  CHECK(join_path(path, sizeof(path), dir, "anchor"));
   mpmc_shm_anchor_info info;
   memset(&info, 0, sizeof(info));
   check_anchor_open_locked_bad_descriptor(dir, &info);
@@ -1641,7 +1673,7 @@ static void check_anchor_resolve_root_edges(mpmc_shm_anchor_info *info) {
 static void check_anchor_resolve_directory_rejected(mpmc_shm_anchor_info *info,
                                                     const char *dir) {
   char path[MPMC_SHM_PATH_MAX];
-  (void)snprintf(path, sizeof(path), "%s/anchor", dir);
+  CHECK(join_path(path, sizeof(path), dir, "anchor"));
   CHECK(mkdir(path, TEST_MODE_DIR_PRIVATE) == 0);
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", dir);
   int dir_fd = -1;
@@ -1701,8 +1733,9 @@ static void check_revalidate_anchor_path_stat(mpmc_shm_anchor_info *info,
                                               const struct stat *dir_stat) {
   char saved[MPMC_SHM_PATH_MAX];
   memcpy(saved, info->dir_path, sizeof(saved));
-  (void)snprintf(info->dir_path, sizeof(info->dir_path), "%s/missing",
-                 info->dir_path);
+  char missing[MPMC_SHM_PATH_MAX];
+  CHECK(join_path(missing, sizeof(missing), info->dir_path, "missing"));
+  CHECK(copy_text(info->dir_path, sizeof(info->dir_path), missing));
   CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
   memcpy(info->dir_path, saved, sizeof(saved));
   faults.path_stat = *dir_stat;
@@ -1797,7 +1830,7 @@ static void test_revalidate_anchor_edges(void) {
     return;
   }
   char path[MPMC_SHM_PATH_MAX];
-  (void)snprintf(path, sizeof(path), "%s/anchor", dir);
+  CHECK(join_path(path, sizeof(path), dir, "anchor"));
   struct stat dir_stat;
   struct stat anchor_stat;
   CHECK(fstat(dir_fd, &dir_stat) == 0);
@@ -1960,22 +1993,27 @@ static void test_open_existing_cloexec_failure(void) {
   CHECK(shm_unlink(name) == 0);
 }
 
-static void test_format_failure_edges(void) {
-  mpmc_shm_anchor_info info;
+static void
+check_build_names_format_failures(const mpmc_shm_anchor_info *info) {
   mpmc_shm_names names;
-  memset(&info, 0, sizeof(info));
-  (void)snprintf(info.anchor_path, sizeof(info.anchor_path), "%s",
-                 "/tmp/mpmc-anchor");
   for (int call = 0; call < 4; ++call) {
     arm(FAULT_FORMAT, 0);
     faults.format_skip = call;
     faults.format_result = -1;
-    CHECK(mpmc_shm_build_names("name", &info, &names) == MPMC_SHM_IO);
+    CHECK(mpmc_shm_build_names("name", info, &names) == MPMC_SHM_IO);
     arm(FAULT_FORMAT, 0);
     faults.format_skip = call;
     faults.format_result = INT_MAX;
-    CHECK(mpmc_shm_build_names("name", &info, &names) == MPMC_SHM_IO);
+    CHECK(mpmc_shm_build_names("name", info, &names) == MPMC_SHM_IO);
   }
+}
+
+static void test_format_failure_edges(void) {
+  mpmc_shm_anchor_info info;
+  memset(&info, 0, sizeof(info));
+  CHECK(copy_text(info.anchor_path, sizeof(info.anchor_path),
+                  "/tmp/mpmc-anchor"));
+  check_build_names_format_failures(&info);
   char dir[MPMC_SHM_PATH_MAX];
   test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
   arm(FAULT_FORMAT, 0);
@@ -2001,8 +2039,21 @@ static void test_format_failure_edges(void) {
   test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
 }
 
+static void test_path_helpers(void) {
+  char buffer[TEST_BUFFER_BYTES];
+  CHECK(copy_text(buffer, sizeof(buffer), "anchor"));
+  CHECK(strcmp(buffer, "anchor") == 0);
+  CHECK(!copy_text(buffer, 4U, "anchor"));
+  CHECK(join_path(buffer, sizeof(buffer), "/tmp/root", "file"));
+  CHECK(strcmp(buffer, "/tmp/root/file") == 0);
+  CHECK(!join_path(buffer, 8U, "/tmp/root", "file"));
+  char tiny[TEST_SMALL_BUFFER_BYTES];
+  CHECK(make_temp_dir(tiny, sizeof(tiny)) == 0);
+}
+
 int main(void) {
   reset_faults();
+  test_path_helpers();
   test_status_from_errno();
   test_checked_arithmetic();
   test_sleep_and_clock();
