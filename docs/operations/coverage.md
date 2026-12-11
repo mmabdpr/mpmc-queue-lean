@@ -121,8 +121,8 @@ and C# process rows are isolated test selections.
 | C unit       | `bindings/c/include`, `bindings/c/src` | `tools/coverage.sh c`      | 75.53% (2151/2848)  | 57.08% (818/1433)  |
 | C process    | `shm_process` only                     | `tools/coverage.sh c`      | 48.86% (1289/2638)  | 28.72% (386/1344)  |
 | C++ unit     | `bindings/cpp/include`                 | `tools/coverage.sh cpp`    | 82.71% (1263/1527)  | 72.04% (389/540)   |
-| Rust unit    | `bindings/rust/src`                    | `tools/coverage.sh rust`   | 100.00% (1590/1590) | not emitted        |
-| Rust process | `cross_process` tests only             | `tools/coverage.sh rust`   | 11.89% (189/1590)   | not emitted        |
+| Rust unit    | `bindings/rust/src`                    | `tools/coverage.sh rust`   | 100.00% (1594/1594) | not emitted        |
+| Rust process | `cross_process` tests only             | `tools/coverage.sh rust`   | 11.86% (189/1594)   | not emitted        |
 | C# unit      | `bindings/csharp/Mpmc.Lean`            | `tools/coverage.sh csharp` | 77.82% (1133/1456)  | 64.47% (381/591)   |
 | C# process   | `ProcessTests` only                    | `tools/coverage.sh csharp` | 16.35% (238/1456)   | 12.18% (72/591)    |
 | Python       | `tools/*.py`                           | `tools/coverage.sh python` | 59.99% (5595/9326)  | 51.19% (1720/3360) |
@@ -172,17 +172,16 @@ or branch change.
 | File                       | Lines               | Branches    |
 | -------------------------- | ------------------- | ----------- |
 | `bindings/rust/src/lib.rs` | 100.00% (87/87)     | not emitted |
-| `bindings/rust/src/shm.rs` | 100.00% (1503/1503) | not emitted |
+| `bindings/rust/src/shm.rs` | 100.00% (1507/1507) | not emitted |
 
 `bindings/rust/src/shm_ffi.rs` contains declarations only and has no
 instrumented lines, so it does not appear in the selected report.
 
-Rust line coverage is complete for the crate. Branch coverage is not emitted
-because the pinned stable toolchain cannot produce branch regions: the
-`-Zcoverage-options=branch` flag that enables them is nightly-only. The
-smallest supported path is to pin a nightly toolchain for the Rust row and
-add that flag to the Rust measurement in `tools/coverage.sh`; until then the
-Rust branch column stays `not emitted` rather than reporting a synthetic 100%.
+Rust line coverage is complete for the crate. This stable line lane still
+reports no branch percentage because `-Zcoverage-options=branch` is
+nightly-only. Branch coverage is measured by the separate pinned nightly lane
+documented in [Rust branch coverage](rust-coverage.md); it reports 100% lines
+and branches for `bindings/rust/src` without changing this line baseline.
 The Rust examples, benchmarks, and integration tests remain out of scope as
 test or sample code; the unit tests that reach the crate live in `src/lib.rs`
 and `src/shm.rs`.
@@ -340,11 +339,10 @@ system-wide packages. C, C++, and Rust use the same LLVM tools, so a mismatched
 
 - Coverage is local instrumentation, not a correctness, proof, or performance
   claim. It says which executable lines and branches the tests reached.
-- Rust reports no branch percentage because the pinned stable toolchain
-  (1.100.1) cannot emit branch regions; `-Zcoverage-options=branch` is
-  nightly-only and no nightly toolchain is installed. Line coverage is still
-  measured and is currently complete for the crate. The follow-up is a pinned
-  nightly Rust row with branch instrumentation.
+- Rust reports no branch percentage in this stable line lane because the
+  pinned stable toolchain (1.100.1) cannot emit branch regions. The pinned
+  nightly lane in [Rust branch coverage](rust-coverage.md) measures branches
+  and is currently complete for the crate.
 - Counts come from `-O0` instrumented builds. Release optimization can move or
   eliminate lines, so compare runs with the same commands and tool versions.
 - LLVM 23.1.7 and 18.1.8 ignore the `LCOV_EXCL_*` markers, so exact suppressions
