@@ -232,6 +232,7 @@ cc_test(
     deps = [
         "//bindings/c:shm_internals_source",
         _UTIL,
+        _SHM_UTIL,
     ],
 )
 

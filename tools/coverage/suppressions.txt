@@ -76,3 +76,21 @@ bindings/c/include/mpmc/detail/impl.h:440:line:NOLINT comment line emitted only 
 bindings/c/include/mpmc/detail/impl.h:448:line:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
 bindings/c/include/mpmc/detail/impl.h:453:line:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
 bindings/c/include/mpmc/detail/atomics.h:250:branch:The false edge of __atomic_is_lock_free(sizeof(probe), &probe) is unreachable when the 16-byte cell is lock-free on this target.
+bindings/c/src/mpmc_shm.c:1807:branch:With the earlier terms false, total_bytes is at least header_bytes and at most st_size, so header_bytes > st_size cannot hold; the fourth short-circuit term is dead.
+bindings/c/src/mpmc_shm.c:2101:branch:The free queue was just initialised empty with the same validated geometry, so mpmc_kernel_push cannot fail; the non-OK arm is defensive.
+bindings/c/src/mpmc_shm.c:2103:line:The push-failure return is unreachable because the freshly initialised empty free queue always accepts the seed push.
+bindings/c/src/mpmc_shm.c:2104:line:Closing brace of the unreachable push-failure arm; it has no separate execution.
+bindings/c/src/mpmc_shm.c:2428:branch:mpmc_shm_prefix_valid already rejected any prefix whose version differs, so this redundant guard can never take its true arm.
+bindings/c/src/mpmc_shm.c:2429:branch:mpmc_shm_prefix_valid already rejected any prefix whose prefix_bytes differs, so this redundant guard can never take its true arm.
+bindings/c/src/mpmc_shm.c:2430:line:The version-mismatch return is unreachable because prefix_valid already rejected the prefix.
+bindings/c/src/mpmc_shm.c:2431:line:Closing brace of the unreachable reclaim version-mismatch arm; it has no separate execution.
+bindings/c/src/mpmc_shm.c:2506:branch:mpmc_shm_prefix_valid already rejected any prefix whose version differs, so this redundant guard can never take its true arm.
+bindings/c/src/mpmc_shm.c:2507:branch:mpmc_shm_prefix_valid already rejected any prefix whose prefix_bytes differs, so this redundant guard can never take its true arm.
+bindings/c/src/mpmc_shm.c:2508:line:The version-mismatch return is unreachable because prefix_valid already rejected the prefix.
+bindings/c/src/mpmc_shm.c:2509:line:Closing brace of the unreachable attach version-mismatch arm; it has no separate execution.
+bindings/c/src/mpmc_shm.c:2544:branch:The anchor nonce was already compared against the prefix by prefix_identity_matches, so this redundant comparison cannot be nonzero.
+bindings/c/src/mpmc_shm.c:2545:branch:header_prefix_matches already proved header->live_nonce equals prefix->live_nonce, which prefix_identity_matches already proved equals the record nonce, so this comparison cannot be nonzero.
+bindings/c/src/mpmc_shm.c:2546:branch:header_prefix_matches already proved header->generation equals prefix->generation, so this comparison cannot be nonzero.
+bindings/c/src/mpmc_shm.c:2553:branch:prefix_valid requires total_bytes <= size and header_prefix_matches requires header->total_bytes == prefix->total_bytes == layout->total_bytes, so size < layout->total_bytes cannot hold.
+bindings/c/src/mpmc_shm.c:2554:line:The short-size return is unreachable because the authenticated total_bytes is already bounded by the mapped size and equals the layout total.
+bindings/c/src/mpmc_shm.c:2555:line:Closing brace of the unreachable attach short-size arm; it has no separate execution.

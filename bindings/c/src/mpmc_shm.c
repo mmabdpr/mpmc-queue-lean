@@ -2193,12 +2193,24 @@ mpmc_shm_create_commit_prefix(int shm_fd, const char *name,
   return MPMC_SHM_OK;
 }
 
+#ifdef MPMC_SHM_TESTING
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): test seam and process-lifetime state must be mutable
+static int mpmc_shm_test_data_fallocate_failure = 0;
+
+static int mpmc_shm_test_data_fallocate_should_fail(void) {
+  return mpmc_shm_test_data_fallocate_failure != 0;
+}
+#else
+#define mpmc_shm_test_data_fallocate_should_fail() (0)
+#endif
+
 static mpmc_shm_status
 mpmc_shm_create_reserve_data(int shm_fd, const mpmc_shm_layout *layout) {
 #if defined(__linux__)
   if (layout->total_bytes > MPMC_SHM_HEADER_BYTES) {
     int fallocate_status =
-        mpmc_shm_test_fallocate_should_fail()
+        (mpmc_shm_test_fallocate_should_fail() ||
+         mpmc_shm_test_data_fallocate_should_fail())
             ? ENOSPC
             : posix_fallocate(
                   shm_fd, (off_t)MPMC_SHM_HEADER_BYTES,
@@ -2210,6 +2222,11 @@ mpmc_shm_create_reserve_data(int shm_fd, const mpmc_shm_layout *layout) {
 #else
   (void)shm_fd;
   (void)layout;
+#ifdef MPMC_SHM_TESTING
+  if (mpmc_shm_test_data_fallocate_should_fail()) {
+    return MPMC_SHM_NO_SPACE;
+  }
+#endif
 #endif
   return MPMC_SHM_OK;
 }

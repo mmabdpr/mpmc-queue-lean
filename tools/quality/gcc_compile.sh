@@ -329,7 +329,7 @@ clang_only_on_arm64() {
 if [[ $image_arch == arm64 ]]; then
   printf '%s\n' \
     'gcc_compile: aarch64 GCC skips the Clang-only shared-memory atomics and ACLE' \
-    'gcc_compile: __yield() TUs (mpmc_shm.c, test_lse_gate.c, bench_header.c, bench/*.cpp)'
+    'gcc_compile: __yield() TUs (mpmc_shm.c, test_shm_internals.c, test_lse_gate.c, bench_header.c, bench/*.cpp)'
 fi
 
 compiled_c=0
