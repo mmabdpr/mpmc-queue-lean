@@ -98,6 +98,20 @@ cc_library(
     deps = ["//bindings/c/test_support:hooks"],
 )
 
+# Textual copy of the shared-memory implementation for the internal unit test.
+# The test includes the translation unit directly to reach its static helpers;
+# this target only makes the file and its test-only defines available.
+cc_library(
+    name = "shm_internals_source",
+    testonly = True,
+    textual_hdrs = ["src/mpmc_shm.c"],
+    hdrs = _HDRS,
+    defines = ["MPMC_SHM_TESTING=1"],
+    includes = ["include"],
+    linkopts = LINKOPTS,
+    deps = ["//bindings/c/test_support:hooks"],
+)
+
 # Real translation units with the LSE target and the fail-closed seam.
 cc_library(
     name = "mpmc_lse_gate",
