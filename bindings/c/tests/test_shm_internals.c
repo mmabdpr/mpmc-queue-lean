@@ -128,9 +128,11 @@ int test_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp,
 #define shm_open test_shm_open
 #define fcntl test_fcntl
 /* macOS <stdio.h> defines vsnprintf as a fortified macro; replace it so the
- * implementation translation unit reaches the fault-injecting wrapper.  The
- * implementation calls it parenthesized, so the replacement does not change
- * the branch attribution of the call site. */
+ * implementation translation unit reaches the fault-injecting wrapper.  Branch
+ * attribution at the call site survives only because the implementation calls
+ * it parenthesised as (vsnprintf): a fortifiable call would gain a folded
+ * branch region in the builds that use the real macro, so keep that spelling
+ * rather than "simplifying" it. */
 #undef vsnprintf
 #define vsnprintf test_vsnprintf
 #if defined(__APPLE__)

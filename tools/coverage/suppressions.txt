@@ -55,7 +55,10 @@ bindings/c/src/mpmc_shm.c:902:branch:freeq_off is aligned above dataq_off + data
 bindings/c/src/mpmc_shm.c:903:branch:total_bytes ends at freeq_off + freeq_bytes, so the second extent comparison cannot be true.
 bindings/c/src/mpmc_shm.c:904:line:The final extent-consistency return is unreachable because each queue lies inside the checked total.
 bindings/c/src/mpmc_shm.c:905:line:Closing brace of the unreachable extent-consistency guard; it has no separate execution.
-bindings/c/src/mpmc_shm.c:1589:line:The wider-uid return is unreachable because uid_t is 32 bits on every supported 64-bit target.
+bindings/c/src/mpmc_shm.c:1588:branch:uid_t is 32 bits on every supported target, and every supported target is 64-bit because the 16-byte lock-free cell requires it, so geteuid() cannot exceed UINT32_MAX and the true arm of this wider-uid guard is dead.
+bindings/c/src/mpmc_shm.c:1589:line:The wider-uid return is unreachable because geteuid() returns uid_t, which is 32 bits on every supported 64-bit target, so the value can never exceed UINT32_MAX.
+bindings/c/src/mpmc_shm.c:1590:line:Closing brace of the unreachable wider-uid arm; it has no separate execution.
+bindings/c/src/mpmc_shm.c:1716:branch:SIZE_MAX equals UINT64_MAX on every supported target, which is 64-bit because the 16-byte lock-free cell requires it, so bytes > (uint64_t)SIZE_MAX is always false.
 bindings/c/include/mpmc/detail/impl.h:254:line:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
 bindings/c/include/mpmc/detail/impl.h:264:line:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
 bindings/c/include/mpmc/detail/impl.h:402:line:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
