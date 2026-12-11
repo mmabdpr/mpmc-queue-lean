@@ -206,3 +206,66 @@ impl Drop for Queue {
         unsafe { ffi::mpmc_destroy(self.inner.as_ptr()) };
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{CreateError, PushError, Queue, MAX_CAPACITY, MIN_CAPACITY};
+    use std::error::Error;
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn create_error_describes_the_capacity_bounds() {
+        let invalid = CreateError::InvalidCapacity(3);
+        assert_eq!(
+            invalid.to_string(),
+            format!("capacity 3 is not a power of two in [{MIN_CAPACITY}, {MAX_CAPACITY}]")
+        );
+        assert_eq!(
+            CreateError::Unavailable.to_string(),
+            "queue creation failed: allocation or required 16-byte atomics are unavailable"
+        );
+        let borrowed: &dyn Error = &invalid;
+        assert!(borrowed.to_string().contains("capacity 3"));
+    }
+
+    #[test]
+    fn push_error_describes_a_full_queue() {
+        let full = PushError::Full;
+        assert_eq!(full.to_string(), "queue is full");
+        let borrowed: &dyn Error = &full;
+        assert_eq!(borrowed.to_string(), "queue is full");
+    }
+
+    #[test]
+    fn queue_round_trips_values_and_reports_capacity() {
+        assert_send_sync::<Queue>();
+        let queue = Queue::new(MIN_CAPACITY).expect("minimum capacity");
+        assert_eq!(queue.capacity(), MIN_CAPACITY);
+        assert!(queue.pop().is_none());
+        queue.push(u64::MAX).expect("first push");
+        queue.push(0).expect("second push");
+        assert_eq!(queue.push(7), Err(PushError::Full));
+        assert_eq!(queue.pop(), Some(u64::MAX));
+        assert_eq!(queue.pop(), Some(0));
+        assert!(queue.pop().is_none());
+        assert_eq!(
+            format!("{queue:?}"),
+            format!("Queue {{ capacity: {MIN_CAPACITY}, .. }}")
+        );
+    }
+
+    #[test]
+    fn invalid_capacities_are_rejected_before_allocation() {
+        assert_eq!(
+            Queue::new(MIN_CAPACITY - 1).err(),
+            Some(CreateError::InvalidCapacity(1))
+        );
+        assert_eq!(Queue::new(3).err(), Some(CreateError::InvalidCapacity(3)));
+        assert_eq!(
+            Queue::new(MAX_CAPACITY + 1).err(),
+            Some(CreateError::InvalidCapacity(MAX_CAPACITY + 1))
+        );
+        assert_eq!(Queue::new(0).err(), Some(CreateError::InvalidCapacity(0)));
+    }
+}

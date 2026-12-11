@@ -117,7 +117,12 @@ pub enum AtomicBackend {
 pub fn atomic_backend() -> AtomicBackend {
     // SAFETY: the function has no arguments, returns an enum as an `int`, and
     // touches no caller-owned memory.
-    match unsafe { ffi::mpmc_shm_atomic_backend_class() } {
+    classify_atomic_backend(unsafe { ffi::mpmc_shm_atomic_backend_class() })
+}
+
+/// Maps a native backend class to the public enum.
+fn classify_atomic_backend(class: c_int) -> AtomicBackend {
+    match class {
         ffi::atomic_backend::X86_64_CMPXCHG16B => AtomicBackend::X86_64Cmpxchg16b,
         ffi::atomic_backend::ARM64_LSE => AtomicBackend::Arm64Lse,
         ffi::atomic_backend::ARM64_LLSC_EXPERIMENTAL => AtomicBackend::Arm64LlscExperimental,
@@ -697,12 +702,7 @@ impl Channel {
         // SAFETY: `inner` is live; `pointer`/`len` describe `data` (or are
         // null/0 for an empty message) and the C function copies before
         // returning.  It does not retain the pointer.
-        let status = unsafe { ffi::mpmc_shm_send(self.inner.as_ptr(), pointer, len) };
-        if status == ffi::status::OK {
-            Ok(())
-        } else {
-            Err(send_error(status))
-        }
+        send_status(unsafe { ffi::mpmc_shm_send(self.inner.as_ptr(), pointer, len) })
     }
 
     /// Reserves a slot, exposes it as a writable slice, and publishes the
@@ -741,46 +741,39 @@ impl Channel {
         let status = unsafe {
             ffi::mpmc_shm_try_reserve(self.inner.as_ptr(), &mut buffer, &mut capacity, &mut ticket)
         };
-        if status != ffi::status::OK {
-            return Err(send_error(status));
-        }
+        send_status(status)?;
 
-        let reservation = Reservation {
-            channel: self,
-            ticket,
-            armed: true,
-        };
-
-        let Some(data) = NonNull::new(buffer.cast::<u8>()) else {
-            // The C contract says a successful reserve is non-null.  If a
-            // future C implementation violates that, recycle and report a
-            // corrupt channel instead of constructing an invalid slice.
-            let _ = reservation.cancel();
-            return Err(TrySendError::Corrupt);
-        };
+        let (reservation, data, capacity) = open_reservation(self, ticket, buffer, capacity)?;
 
         let (len, value) = {
             // SAFETY: on success the C function provides a writable buffer of
             // `capacity` bytes (the configured slot size).  The protocol
             // guarantees that every slot byte is initialized.  The borrow
             // ends before the reservation is published or cancelled.
-            let slot = unsafe {
-                slice::from_raw_parts_mut(
-                    data.as_ptr(),
-                    usize::try_from(capacity).expect("the slot size fits usize"),
-                )
-            };
+            let slot = unsafe { slice::from_raw_parts_mut(data.as_ptr(), capacity) };
             f(slot)
         };
 
         if len as u64 > self.slot_size {
             // Recycling failure leaks the slot, exactly like the C path.
-            let _ = reservation.cancel();
+            drop(reservation);
             return Err(TrySendError::TooLarge);
         }
 
         reservation.publish(len as u64)?;
         Ok(value)
+    }
+
+    /// Counts one abandoned native slot.
+    fn note_recycle_failure(&self) {
+        self.recycle_failures.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Counts a native disposition that did not succeed.
+    fn note_recycle_status(&self, status: c_int) {
+        if status != ffi::status::OK {
+            self.note_recycle_failure();
+        }
     }
 
     /// Failed native slot recycles or requeues observed by this handle.
@@ -793,16 +786,6 @@ impl Channel {
     #[must_use]
     pub fn recycle_failures(&self) -> u64 {
         self.recycle_failures.load(Ordering::Relaxed)
-    }
-
-    fn release_failure(&self, error: ReleaseError) -> ReleaseError {
-        self.recycle_failures.fetch_add(1, Ordering::Relaxed);
-        error
-    }
-
-    fn requeue_failure(&self, error: RequeueError) -> RequeueError {
-        self.recycle_failures.fetch_add(1, Ordering::Relaxed);
-        error
     }
 
     /// Attempts to receive the next message in publication order.
@@ -827,19 +810,24 @@ impl Channel {
         // owned message token.
         let status = unsafe { ffi::mpmc_shm_try_recv(self.inner.as_ptr(), &mut raw) };
         match status {
-            ffi::status::OK => {
-                if raw.data.is_null() || raw.len > self.slot_size {
-                    // Defensive: an accepted descriptor should always be
-                    // in range.  Do not construct a slice from it; the
-                    // popped slot is leaked.
-                    self.recycle_failures.fetch_add(1, Ordering::Relaxed);
-                    return Err(TryRecvError::Corrupt);
-                }
-                Ok(Some(Message { channel: self, raw }))
-            }
+            ffi::status::OK => Ok(Some(self.received_message(raw)?)),
             ffi::status::EMPTY => Ok(None),
             other => Err(recv_error(other)),
         }
+    }
+
+    /// Wraps an accepted native message descriptor.
+    ///
+    /// A successful native receive always reports a non-null payload inside
+    /// the configured slot size.  A violated contract is reported as a corrupt
+    /// channel and counted as a failed recycle; no slice is constructed from
+    /// the invalid descriptor.
+    fn received_message(&self, raw: ffi::mpmc_shm_message) -> Result<Message<'_>, TryRecvError> {
+        if raw.data.is_null() || raw.len > self.slot_size {
+            self.note_recycle_failure();
+            return Err(TryRecvError::Corrupt);
+        }
+        Ok(Message { channel: self, raw })
     }
 
     /// Starts a lazy, destructive consumer recipe.
@@ -944,13 +932,8 @@ impl Message<'_> {
         // `channel` is alive for the borrow's lifetime. The C release
         // consumes the token exactly once.
         let status = unsafe { ffi::mpmc_shm_release(channel.inner.as_ptr(), &mut raw) };
-        match status {
-            ffi::status::OK => Ok(()),
-            ffi::status::EXHAUSTED => Err(channel.release_failure(ReleaseError::Exhausted)),
-            ffi::status::CORRUPT => Err(channel.release_failure(ReleaseError::Corrupt)),
-            ffi::status::FORKED => Err(channel.release_failure(ReleaseError::Forked)),
-            _ => Err(channel.release_failure(ReleaseError::Other)),
-        }
+        channel.note_recycle_status(status);
+        release_error(status)
     }
 
     /// Return the message to the data queue without copying its payload.
@@ -991,14 +974,8 @@ impl Message<'_> {
         // second disposition.  The wrapper is consumed even when the native
         // token was not (FORKED/INVALID), so it can never be retried.
         std::mem::forget(self);
-        match status {
-            ffi::status::OK => Ok(()),
-            ffi::status::EXHAUSTED => Err(channel.requeue_failure(RequeueError::Exhausted)),
-            ffi::status::CORRUPT => Err(channel.requeue_failure(RequeueError::Corrupt)),
-            ffi::status::INVALID => Err(channel.requeue_failure(RequeueError::Invalid)),
-            ffi::status::FORKED => Err(channel.requeue_failure(RequeueError::Forked)),
-            _ => Err(channel.requeue_failure(RequeueError::Other)),
-        }
+        channel.note_recycle_status(status);
+        requeue_error(status)
     }
 }
 
@@ -1009,11 +986,7 @@ impl Drop for Message<'_> {
         // A failure (for example an exhausted free queue) leaks the slot by
         // design; `Drop` never panics.
         let status = unsafe { ffi::mpmc_shm_release(self.channel.inner.as_ptr(), &mut self.raw) };
-        if status != ffi::status::OK {
-            self.channel
-                .recycle_failures
-                .fetch_add(1, Ordering::Relaxed);
-        }
+        self.channel.note_recycle_status(status);
     }
 }
 
@@ -1250,6 +1223,30 @@ impl Backoff {
     }
 }
 
+/// Yields or sleeps before the next receive attempt.
+///
+/// Returns a terminal status when the remaining deadline has already
+/// elapsed; otherwise returns `None` and leaves the loop to retry.
+fn backoff_wait(backoff: &mut Backoff, remaining: Option<Duration>) -> Option<DrainStatus> {
+    if backoff.spins < 64 {
+        backoff.spins += 1;
+        std::thread::yield_now();
+        return None;
+    }
+    let sleep = match remaining {
+        Some(remaining) => {
+            if remaining.is_zero() {
+                return Some(DrainStatus::TimedOut);
+            }
+            backoff.current.min(remaining)
+        }
+        None => backoff.current,
+    };
+    std::thread::sleep(sleep);
+    backoff.advance();
+    None
+}
+
 /// Counters captured when a disposition terminal fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DrainSnapshot {
@@ -1342,10 +1339,32 @@ enum Decision<E> {
 }
 
 /// The effect of one received message on the drain loop.
-enum DispatchOutcome<E> {
+enum DispatchStep {
     Continue,
     Done,
-    Failed(DrainError<E>),
+}
+
+/// One step produced by a non-blocking receive inside a drain loop.
+enum ReceiveStep<'a> {
+    Empty,
+    Removed,
+    Message(Message<'a>),
+}
+
+/// Classifies a receive result for the drain loop.
+///
+/// `Removed` is terminal for one pass but not an error: a late publication may
+/// still appear on a later terminal.  Every other native failure is propagated
+/// as a drain error.
+fn receive_step<E>(
+    result: Result<Option<Message<'_>>, TryRecvError>,
+) -> Result<ReceiveStep<'_>, DrainError<E>> {
+    match result {
+        Ok(None) => Ok(ReceiveStep::Empty),
+        Ok(Some(message)) => Ok(ReceiveStep::Message(message)),
+        Err(TryRecvError::Removed) => Ok(ReceiveStep::Removed),
+        Err(error) => Err(DrainError::Receive(error)),
+    }
 }
 
 impl<'a, F> Consume<'a, F>
@@ -1632,23 +1651,7 @@ where
         if !unlimited && outcome.attempts >= budget {
             return Some(DrainStatus::AttemptBudget);
         }
-        if backoff.spins < 64 {
-            backoff.spins += 1;
-            std::thread::yield_now();
-            return None;
-        }
-        let sleep = match self.remaining_deadline() {
-            Some(remaining) => {
-                if remaining.is_zero() {
-                    return Some(DrainStatus::TimedOut);
-                }
-                backoff.current.min(remaining)
-            }
-            None => backoff.current,
-        };
-        std::thread::sleep(sleep);
-        backoff.advance();
-        None
+        backoff_wait(backoff, self.remaining_deadline())
     }
 
     /// Record a successful action stop and its release result.
@@ -1704,40 +1707,34 @@ where
         outcome: &mut RunOutcome<E>,
         message: Message<'_>,
         backoff: &mut Backoff,
-    ) -> DispatchOutcome<E>
+    ) -> Result<DispatchStep, DrainError<E>>
     where
         A: FnMut(&[u8]) -> Decision<E>,
     {
         outcome.receives += 1;
         if !self.filter.accept(&message) {
-            return match message.release() {
-                Ok(()) => {
-                    outcome.releases += 1;
-                    backoff.reset();
-                    DispatchOutcome::Continue
-                }
-                Err(error) => DispatchOutcome::Failed(DrainError::Release(error)),
-            };
+            message.release().map_err(DrainError::Release)?;
+            outcome.releases += 1;
+            backoff.reset();
+            return Ok(DispatchStep::Continue);
         }
 
         outcome.matches += 1;
         match action(&message) {
-            Decision::Continue => match message.release() {
-                Ok(()) => {
-                    outcome.releases += 1;
-                    backoff.reset();
-                    DispatchOutcome::Continue
-                }
-                Err(error) => DispatchOutcome::Failed(DrainError::Release(error)),
-            },
-            Decision::Stop(stop) => match self.finish_stop(outcome, message, stop) {
-                Ok(()) => DispatchOutcome::Done,
-                Err(error) => DispatchOutcome::Failed(error),
-            },
-            Decision::Requeue => match self.finish_requeue(outcome, message) {
-                Ok(()) => DispatchOutcome::Done,
-                Err(error) => DispatchOutcome::Failed(error),
-            },
+            Decision::Continue => {
+                message.release().map_err(DrainError::Release)?;
+                outcome.releases += 1;
+                backoff.reset();
+                Ok(DispatchStep::Continue)
+            }
+            Decision::Stop(stop) => {
+                self.finish_stop(outcome, message, stop)?;
+                Ok(DispatchStep::Done)
+            }
+            Decision::Requeue => {
+                self.finish_requeue(outcome, message)?;
+                Ok(DispatchStep::Done)
+            }
         }
     }
 
@@ -1777,8 +1774,8 @@ where
             }
 
             outcome.attempts += 1;
-            match self.channel.try_recv() {
-                Ok(None) => {
+            match receive_step(self.channel.try_recv())? {
+                ReceiveStep::Empty => {
                     outcome.status = DrainStatus::Empty;
                     if let Some(status) =
                         self.wait_for_work(&outcome, blocking, unlimited, budget, &mut backoff)
@@ -1787,16 +1784,15 @@ where
                         return Ok(outcome);
                     }
                 }
-                Err(TryRecvError::Removed) => {
+                ReceiveStep::Removed => {
                     outcome.status = DrainStatus::Removed;
                     return Ok(outcome);
                 }
-                Err(error) => return Err(DrainError::Receive(error)),
-                Ok(Some(message)) => {
-                    match self.dispatch_message(&mut action, &mut outcome, message, &mut backoff) {
-                        DispatchOutcome::Continue => {}
-                        DispatchOutcome::Done => return Ok(outcome),
-                        DispatchOutcome::Failed(error) => return Err(error),
+                ReceiveStep::Message(message) => {
+                    if let DispatchStep::Done =
+                        self.dispatch_message(&mut action, &mut outcome, message, &mut backoff)?
+                    {
+                        return Ok(outcome);
                     }
                 }
             }
@@ -1811,8 +1807,8 @@ fn accept_all(_bytes: &[u8]) -> bool {
 /// Drop guard for a writable reservation.
 ///
 /// If the closure in [`Channel::send_with`] panics or returns early, `Drop`
-/// cancels the reservation.  `publish` and `cancel` disarm it first because
-/// the C functions consume a valid ticket on every path.
+/// cancels the reservation.  `publish` disarms it first because the C
+/// function consumes a valid ticket on every path.
 struct Reservation<'a> {
     channel: &'a Channel,
     ticket: ffi::mpmc_shm_ticket,
@@ -1829,23 +1825,32 @@ impl Reservation<'_> {
         // never double-release it.)
         let status =
             unsafe { ffi::mpmc_shm_publish(self.channel.inner.as_ptr(), &mut self.ticket, len) };
-        if status == ffi::status::OK {
-            Ok(())
-        } else {
-            Err(send_error(status))
-        }
+        send_status(status)
     }
+}
 
-    fn cancel(mut self) -> Result<(), TrySendError> {
-        self.armed = false;
-        // SAFETY: as in `publish`; C consumes the ticket before recycling.
-        let status = unsafe { ffi::mpmc_shm_cancel(self.channel.inner.as_ptr(), &mut self.ticket) };
-        if status == ffi::status::OK {
-            Ok(())
-        } else {
-            Err(send_error(status))
-        }
-    }
+/// Opens a successful native reservation as a writable slot.
+///
+/// The C contract guarantees a non-null buffer of `capacity` bytes on
+/// success.  A violated contract cancels the reservation and reports a
+/// corrupt channel instead of constructing an invalid slice.
+fn open_reservation(
+    channel: &Channel,
+    ticket: ffi::mpmc_shm_ticket,
+    buffer: *mut c_void,
+    capacity: u64,
+) -> Result<(Reservation<'_>, NonNull<u8>, usize), TrySendError> {
+    let reservation = Reservation {
+        channel,
+        ticket,
+        armed: true,
+    };
+    let Some(data) = NonNull::new(buffer.cast::<u8>()) else {
+        drop(reservation);
+        return Err(TrySendError::Corrupt);
+    };
+    let capacity = usize::try_from(capacity).expect("the slot size fits usize");
+    Ok((reservation, data, capacity))
 }
 
 impl Drop for Reservation<'_> {
@@ -1976,6 +1981,38 @@ fn recv_error(status: c_int) -> TryRecvError {
     }
 }
 
+/// Converts a send, publish, or cancel status into the public result.
+fn send_status(status: c_int) -> Result<(), TrySendError> {
+    if status == ffi::status::OK {
+        Ok(())
+    } else {
+        Err(send_error(status))
+    }
+}
+
+/// Maps a native release status to the public release result.
+fn release_error(status: c_int) -> Result<(), ReleaseError> {
+    match status {
+        ffi::status::OK => Ok(()),
+        ffi::status::EXHAUSTED => Err(ReleaseError::Exhausted),
+        ffi::status::CORRUPT => Err(ReleaseError::Corrupt),
+        ffi::status::FORKED => Err(ReleaseError::Forked),
+        _ => Err(ReleaseError::Other),
+    }
+}
+
+/// Maps a native requeue status to the public requeue result.
+fn requeue_error(status: c_int) -> Result<(), RequeueError> {
+    match status {
+        ffi::status::OK => Ok(()),
+        ffi::status::EXHAUSTED => Err(RequeueError::Exhausted),
+        ffi::status::CORRUPT => Err(RequeueError::Corrupt),
+        ffi::status::INVALID => Err(RequeueError::Invalid),
+        ffi::status::FORKED => Err(RequeueError::Forked),
+        _ => Err(RequeueError::Other),
+    }
+}
+
 #[cfg(test)]
 mod layout_tests {
     use super::mapping_bytes;
@@ -2026,5 +2063,911 @@ mod disposition_tests {
         drop(other);
         drop(owner);
         let _ = Channel::remove(&name);
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::{
+        ConfigError, ConnectError, DrainError, DrainSnapshot, ReleaseError, RemoveError,
+        RequeueError, TryRecvError, TrySendError,
+    };
+    use std::error::Error;
+
+    fn snapshot() -> DrainSnapshot {
+        DrainSnapshot {
+            attempts: 1,
+            receives: 1,
+            matches: 1,
+            releases: 0,
+            requeues: 0,
+            take_satisfied: false,
+        }
+    }
+
+    #[test]
+    fn config_errors_name_the_accepted_range() {
+        assert_eq!(
+            ConfigError::InvalidSlots(3).to_string(),
+            "slot count 3 is not a power of two in [2, 16777216]"
+        );
+        assert_eq!(
+            ConfigError::InvalidSlotSize(0).to_string(),
+            "slot size 0 is not in [1, 1073741824]"
+        );
+        assert_eq!(
+            ConfigError::MappingTooLarge.to_string(),
+            "requested geometry exceeds the maximum shared-memory mapping \
+             or its size arithmetic overflows"
+        );
+    }
+
+    #[test]
+    fn connect_errors_are_described() {
+        let cases = [
+            (ConnectError::InvalidName, "invalid channel name"),
+            (ConnectError::InvalidConfig, "invalid channel configuration"),
+            (
+                ConnectError::TrustNotDeclared,
+                "the same-UID peer trust contract was not declared with Config::trust_peers",
+            ),
+            (
+                ConnectError::Timeout,
+                "timed out waiting for the channel namespace lock",
+            ),
+            (
+                ConnectError::Busy,
+                "channel is busy or being initialized; retry",
+            ),
+            (
+                ConnectError::Mismatch,
+                "existing channel geometry or identity does not match",
+            ),
+            (
+                ConnectError::VersionMismatch,
+                "existing channel version or ABI is incompatible",
+            ),
+            (
+                ConnectError::Permission,
+                "channel object or sidecar has the wrong owner or mode",
+            ),
+            (ConnectError::Io, "I/O or mapping error"),
+            (
+                ConnectError::Unsupported,
+                "required lock-free 16-byte atomics are unavailable on this platform",
+            ),
+            (ConnectError::NoSpace, "shared-memory backing store is full"),
+            (
+                ConnectError::Corrupt,
+                "channel object is corrupt or failed ownership authentication",
+            ),
+            (
+                ConnectError::NameCollision,
+                "name collision during creation",
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn send_errors_are_described() {
+        let cases = [
+            (
+                TrySendError::NoBuffer,
+                "no free slot is currently available (retryable)",
+            ),
+            (
+                TrySendError::TooLarge,
+                "message is larger than the channel's slot size",
+            ),
+            (
+                TrySendError::Exhausted,
+                "queue publication horizon is exhausted",
+            ),
+            (TrySendError::Removed, "channel has been removed"),
+            (
+                TrySendError::Corrupt,
+                "channel state or descriptor is inconsistent",
+            ),
+            (
+                TrySendError::Forked,
+                "handle was inherited across fork and is not usable",
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn recv_errors_are_described() {
+        let cases = [
+            (
+                TryRecvError::Exhausted,
+                "queue consumption horizon is exhausted",
+            ),
+            (
+                TryRecvError::Removed,
+                "channel has been removed (nonterminal; a late publication may still appear)",
+            ),
+            (
+                TryRecvError::Corrupt,
+                "channel state or descriptor is inconsistent",
+            ),
+            (
+                TryRecvError::Forked,
+                "handle was inherited across fork and is not usable",
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn release_errors_are_described() {
+        let cases = [
+            (
+                ReleaseError::Exhausted,
+                "the free-queue publication horizon is exhausted",
+            ),
+            (
+                ReleaseError::Corrupt,
+                "the message or channel state is inconsistent",
+            ),
+            (
+                ReleaseError::Forked,
+                "the message was inherited across fork",
+            ),
+            (
+                ReleaseError::Other,
+                "the native release returned an unexpected status",
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn requeue_errors_are_described() {
+        let cases = [
+            (
+                RequeueError::Exhausted,
+                "the data-queue publication horizon is exhausted",
+            ),
+            (
+                RequeueError::Corrupt,
+                "the message or channel state is inconsistent",
+            ),
+            (
+                RequeueError::Invalid,
+                "the native requeue rejected the token",
+            ),
+            (
+                RequeueError::Forked,
+                "the message was inherited across fork",
+            ),
+            (
+                RequeueError::Other,
+                "the native requeue returned an unexpected status",
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn remove_errors_are_described() {
+        let cases = [
+            (RemoveError::InvalidName, "invalid channel name"),
+            (
+                RemoveError::Timeout,
+                "timed out waiting for the channel namespace lock",
+            ),
+            (
+                RemoveError::Busy,
+                "channel is busy; removal was not attempted",
+            ),
+            (
+                RemoveError::Mismatch,
+                "existing channel identity does not match",
+            ),
+            (
+                RemoveError::VersionMismatch,
+                "existing channel version or ABI is incompatible",
+            ),
+            (
+                RemoveError::Permission,
+                "channel object or sidecar has the wrong owner or mode",
+            ),
+            (RemoveError::Io, "I/O or mapping error"),
+            (
+                RemoveError::Unsupported,
+                "required lock-free 16-byte atomics are unavailable on this platform",
+            ),
+            (RemoveError::NoSpace, "shared-memory backing store is full"),
+            (
+                RemoveError::Corrupt,
+                "channel object is corrupt or failed ownership authentication",
+            ),
+            (RemoveError::NameCollision, "name collision during creation"),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn drain_errors_include_the_native_failure() {
+        let cases: [(DrainError<&str>, &str); 4] = [
+            (
+                DrainError::Receive(TryRecvError::Forked),
+                "receive failed: handle was inherited across fork and is not usable",
+            ),
+            (
+                DrainError::Release(ReleaseError::Other),
+                "release failed: the native release returned an unexpected status",
+            ),
+            (
+                DrainError::Requeue {
+                    error: RequeueError::Invalid,
+                    snapshot: snapshot(),
+                },
+                "requeue failed: the native requeue rejected the token",
+            ),
+            (
+                DrainError::StopRelease {
+                    stop: "halt",
+                    release: ReleaseError::Exhausted,
+                },
+                "release failed after action stop: the free-queue publication horizon is exhausted",
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn public_errors_implement_the_std_error_trait() {
+        fn boxed(error: impl Error + 'static) -> Box<dyn Error> {
+            Box::new(error)
+        }
+
+        let errors = [
+            boxed(ConfigError::MappingTooLarge),
+            boxed(ConnectError::Busy),
+            boxed(TrySendError::NoBuffer),
+            boxed(TryRecvError::Exhausted),
+            boxed(ReleaseError::Other),
+            boxed(RequeueError::Invalid),
+            boxed(RemoveError::Io),
+            boxed(DrainError::<()>::Release(ReleaseError::Forked)),
+        ];
+        assert_eq!(errors.len(), 8);
+        assert!(errors.iter().all(|error| !error.to_string().is_empty()));
+    }
+}
+
+#[cfg(test)]
+mod mapping_tests {
+    use super::{
+        classify_atomic_backend, connect_error, recv_error, release_error, remove_error,
+        requeue_error, send_error, send_status, AtomicBackend, ConnectError, ReleaseError,
+        RemoveError, RequeueError, TryRecvError, TrySendError,
+    };
+    use crate::shm_ffi as ffi;
+
+    #[test]
+    fn atomic_backend_classes_map_exhaustively() {
+        assert_eq!(
+            classify_atomic_backend(ffi::atomic_backend::X86_64_CMPXCHG16B),
+            AtomicBackend::X86_64Cmpxchg16b
+        );
+        assert_eq!(
+            classify_atomic_backend(ffi::atomic_backend::ARM64_LSE),
+            AtomicBackend::Arm64Lse
+        );
+        assert_eq!(
+            classify_atomic_backend(ffi::atomic_backend::ARM64_LLSC_EXPERIMENTAL),
+            AtomicBackend::Arm64LlscExperimental
+        );
+        assert_eq!(
+            classify_atomic_backend(ffi::atomic_backend::UNAVAILABLE),
+            AtomicBackend::Unavailable
+        );
+        assert_eq!(classify_atomic_backend(-1), AtomicBackend::Unavailable);
+    }
+
+    #[test]
+    fn connect_statuses_map_every_variant() {
+        let cases = [
+            (ffi::status::INVALID_NAME, ConnectError::InvalidName),
+            (ffi::status::INVALID_CONFIG, ConnectError::InvalidConfig),
+            (
+                ffi::status::TRUST_NOT_DECLARED,
+                ConnectError::TrustNotDeclared,
+            ),
+            (ffi::status::TIMEOUT, ConnectError::Timeout),
+            (ffi::status::BUSY, ConnectError::Busy),
+            (ffi::status::MISMATCH, ConnectError::Mismatch),
+            (ffi::status::VERSION_MISMATCH, ConnectError::VersionMismatch),
+            (ffi::status::PERMISSION, ConnectError::Permission),
+            (ffi::status::UNSUPPORTED, ConnectError::Unsupported),
+            (ffi::status::NO_SPACE, ConnectError::NoSpace),
+            (ffi::status::CORRUPT, ConnectError::Corrupt),
+            (ffi::status::INVALID, ConnectError::Corrupt),
+            (ffi::status::NAME_COLLISION, ConnectError::NameCollision),
+            (ffi::status::IO, ConnectError::Io),
+            (ffi::status::NOT_FOUND, ConnectError::Io),
+            (-1, ConnectError::Io),
+        ];
+        for (status, expected) in cases {
+            assert_eq!(connect_error(status), expected);
+        }
+    }
+
+    #[test]
+    fn remove_statuses_map_every_variant() {
+        let cases = [
+            (ffi::status::INVALID_NAME, RemoveError::InvalidName),
+            (ffi::status::TIMEOUT, RemoveError::Timeout),
+            (ffi::status::BUSY, RemoveError::Busy),
+            (ffi::status::MISMATCH, RemoveError::Mismatch),
+            (ffi::status::VERSION_MISMATCH, RemoveError::VersionMismatch),
+            (ffi::status::PERMISSION, RemoveError::Permission),
+            (ffi::status::UNSUPPORTED, RemoveError::Unsupported),
+            (ffi::status::NO_SPACE, RemoveError::NoSpace),
+            (ffi::status::CORRUPT, RemoveError::Corrupt),
+            (ffi::status::NAME_COLLISION, RemoveError::NameCollision),
+            (ffi::status::IO, RemoveError::Io),
+            (ffi::status::NOT_FOUND, RemoveError::Io),
+            (-1, RemoveError::Io),
+        ];
+        for (status, expected) in cases {
+            assert_eq!(remove_error(status), expected);
+        }
+    }
+
+    #[test]
+    fn send_statuses_map_every_variant() {
+        let cases = [
+            (ffi::status::NO_BUFFER, TrySendError::NoBuffer),
+            (ffi::status::TOO_LARGE, TrySendError::TooLarge),
+            (ffi::status::EXHAUSTED, TrySendError::Exhausted),
+            (ffi::status::REMOVED, TrySendError::Removed),
+            (ffi::status::FORKED, TrySendError::Forked),
+            (ffi::status::CORRUPT, TrySendError::Corrupt),
+            (ffi::status::INVALID, TrySendError::Corrupt),
+            (-1, TrySendError::Corrupt),
+        ];
+        for (status, expected) in cases {
+            assert_eq!(send_error(status), expected);
+            assert_eq!(send_status(status), Err(expected));
+        }
+        assert_eq!(send_status(ffi::status::OK), Ok(()));
+    }
+
+    #[test]
+    fn recv_statuses_map_every_variant() {
+        let cases = [
+            (ffi::status::EXHAUSTED, TryRecvError::Exhausted),
+            (ffi::status::REMOVED, TryRecvError::Removed),
+            (ffi::status::FORKED, TryRecvError::Forked),
+            (ffi::status::CORRUPT, TryRecvError::Corrupt),
+            (ffi::status::INVALID, TryRecvError::Corrupt),
+            (-1, TryRecvError::Corrupt),
+        ];
+        for (status, expected) in cases {
+            assert_eq!(recv_error(status), expected);
+        }
+    }
+
+    #[test]
+    fn release_and_requeue_statuses_map_every_variant() {
+        let release_cases = [
+            (ffi::status::EXHAUSTED, ReleaseError::Exhausted),
+            (ffi::status::CORRUPT, ReleaseError::Corrupt),
+            (ffi::status::FORKED, ReleaseError::Forked),
+            (ffi::status::INVALID, ReleaseError::Other),
+            (-1, ReleaseError::Other),
+        ];
+        for (status, expected) in release_cases {
+            assert_eq!(release_error(status), Err(expected));
+        }
+        assert_eq!(release_error(ffi::status::OK), Ok(()));
+
+        let requeue_cases = [
+            (ffi::status::EXHAUSTED, RequeueError::Exhausted),
+            (ffi::status::CORRUPT, RequeueError::Corrupt),
+            (ffi::status::INVALID, RequeueError::Invalid),
+            (ffi::status::FORKED, RequeueError::Forked),
+            (-1, RequeueError::Other),
+        ];
+        for (status, expected) in requeue_cases {
+            assert_eq!(requeue_error(status), Err(expected));
+        }
+        assert_eq!(requeue_error(ffi::status::OK), Ok(()));
+    }
+}
+
+#[cfg(test)]
+mod terminal_tests {
+    use std::ops::ControlFlow;
+    use std::ptr;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    use super::RemoveError;
+    use super::{
+        accept_all, backoff_wait, open_reservation, receive_step, Backoff, Channel, Config,
+        ConfigError, Consume, Decision, DispatchStep, Disposition, DrainError, DrainSnapshot,
+        DrainStatus, Message, Peers, ReceiveStep, ReleaseError, RequeueError, RunOutcome,
+        TryRecvError, TrySendError,
+    };
+    use crate::shm_ffi as ffi;
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn config(slots: u64, slot_size: u64) -> Config {
+        Config::new(slots, slot_size)
+            .expect("valid config")
+            .trust_peers(Peers::SameUid)
+    }
+
+    fn name(tag: &str) -> String {
+        let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+        format!("shm-rust-unit-{tag}-{}-{counter}", std::process::id())
+    }
+
+    fn cleanup(name: &str) {
+        let _ = Channel::remove(name);
+    }
+
+    fn recipe(channel: &Channel) -> Consume<'_, fn(&[u8]) -> bool> {
+        Consume {
+            channel,
+            filter: accept_all,
+            take: None,
+            attempt_budget: None,
+            stop: None,
+            deadline: None,
+        }
+    }
+
+    fn outcome<E>() -> RunOutcome<E> {
+        RunOutcome {
+            status: DrainStatus::Completed,
+            attempts: 0,
+            receives: 0,
+            matches: 0,
+            releases: 0,
+            requeues: 0,
+            take_satisfied: false,
+            stop: None,
+        }
+    }
+
+    fn forged<'a>(owner: &'a Channel, source: &Channel) -> Message<'a> {
+        source.try_send(b"x").expect("send");
+        let message = source.try_recv().expect("receive").expect("message");
+        let raw = message.raw;
+        std::mem::forget(message);
+        Message {
+            channel: owner,
+            raw,
+        }
+    }
+
+    fn empty_snapshot() -> DrainSnapshot {
+        DrainSnapshot {
+            attempts: 0,
+            receives: 0,
+            matches: 0,
+            releases: 0,
+            requeues: 0,
+            take_satisfied: false,
+        }
+    }
+
+    fn stop_release(error: &DrainError<&'static str>) -> Option<(&'static str, ReleaseError)> {
+        match error {
+            DrainError::StopRelease { stop, release } => Some((*stop, *release)),
+            _ => None,
+        }
+    }
+
+    fn requeue_failure(error: &DrainError<()>) -> Option<(RequeueError, DrainSnapshot)> {
+        match error {
+            DrainError::Requeue { error, snapshot } => Some((*error, *snapshot)),
+            _ => None,
+        }
+    }
+
+    fn message_bytes<'a>(step: &'a ReceiveStep<'a>) -> Option<&'a [u8]> {
+        match step {
+            ReceiveStep::Message(message) => Some(message),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn backoff_clamps_and_reports_an_elapsed_deadline() {
+        let mut clamped = Backoff {
+            initial: Duration::from_micros(150),
+            maximum: Duration::from_micros(200),
+            current: Duration::from_micros(150),
+            spins: 0,
+        };
+        clamped.advance();
+        assert_eq!(clamped.current, clamped.maximum);
+
+        let mut spins = Backoff::new();
+        assert!(backoff_wait(&mut spins, None).is_none());
+        assert_eq!(spins.spins, 1);
+
+        spins.spins = 64;
+        assert_eq!(
+            backoff_wait(&mut spins, Some(Duration::ZERO)),
+            Some(DrainStatus::TimedOut)
+        );
+
+        spins.spins = 64;
+        let before = spins.current;
+        assert!(backoff_wait(&mut spins, None).is_none());
+        assert_eq!(spins.current, before * 2);
+
+        spins.spins = 64;
+        assert!(backoff_wait(&mut spins, Some(Duration::from_micros(1))).is_none());
+        assert_eq!(spins.current, Duration::from_micros(200));
+    }
+
+    #[test]
+    fn receive_steps_classify_every_outcome() {
+        let channel_name = name("receive-step");
+        cleanup(&channel_name);
+        let channel = Channel::connect(&channel_name, config(2, 8)).expect("connect");
+
+        assert!(matches!(
+            receive_step::<()>(Ok(None)),
+            Ok(ReceiveStep::Empty)
+        ));
+        assert!(matches!(
+            receive_step::<()>(Err(TryRecvError::Removed)),
+            Ok(ReceiveStep::Removed)
+        ));
+        assert!(matches!(
+            receive_step::<()>(Err(TryRecvError::Corrupt)),
+            Err(DrainError::Receive(TryRecvError::Corrupt))
+        ));
+
+        {
+            channel.try_send(b"x").expect("send");
+            let step = receive_step::<()>(channel.try_recv()).expect("message step");
+            assert_eq!(message_bytes(&step), Some(&b"x"[..]));
+            let empty = receive_step::<()>(Ok(None)).expect("empty step");
+            assert_eq!(message_bytes(&empty), None);
+        }
+
+        drop(channel);
+        cleanup(&channel_name);
+    }
+
+    #[test]
+    fn wait_for_work_honors_stop_deadline_and_budget() {
+        let channel_name = name("wait");
+        cleanup(&channel_name);
+        let channel = Channel::connect(&channel_name, config(2, 8)).expect("connect");
+        let current: RunOutcome<()> = outcome();
+        let mut backoff = Backoff::new();
+
+        let stopped_flag = AtomicBool::new(true);
+        let mut stopped = recipe(&channel);
+        stopped.stop = Some(&stopped_flag);
+        assert_eq!(
+            stopped.wait_for_work(&current, true, false, 0, &mut backoff),
+            Some(DrainStatus::Stopped)
+        );
+
+        let mut expired = recipe(&channel);
+        expired.deadline = Some(
+            Instant::now()
+                .checked_sub(Duration::from_secs(1))
+                .expect("clock supports one second back"),
+        );
+        assert_eq!(
+            expired.wait_for_work(&current, true, false, 0, &mut backoff),
+            Some(DrainStatus::TimedOut)
+        );
+
+        let budgeted = recipe(&channel);
+        assert_eq!(
+            budgeted.wait_for_work(&current, true, false, 0, &mut backoff),
+            Some(DrainStatus::AttemptBudget)
+        );
+
+        let nonblocking = recipe(&channel);
+        assert_eq!(
+            nonblocking.wait_for_work(&current, false, false, 0, &mut backoff),
+            Some(DrainStatus::Empty)
+        );
+
+        drop(channel);
+        cleanup(&channel_name);
+    }
+
+    #[test]
+    fn forged_tokens_report_stop_and_requeue_failures() {
+        let channel_name = name("finish");
+        cleanup(&channel_name);
+        let owner = Channel::connect(&channel_name, config(4, 8)).expect("owner");
+        let other = Channel::connect(&channel_name, config(4, 8)).expect("other");
+        let recipe = recipe(&owner);
+
+        let mut stopped_run = outcome::<&'static str>();
+        let stop_error: DrainError<&'static str> = recipe
+            .finish_stop(&mut stopped_run, forged(&owner, &other), "halt")
+            .expect_err("forged release must fail");
+        assert_eq!(
+            stop_release(&stop_error),
+            Some(("halt", ReleaseError::Other))
+        );
+        assert_eq!(
+            stop_release(&DrainError::Release(ReleaseError::Other)),
+            None
+        );
+        assert_eq!(stopped_run.releases, 0);
+        assert_eq!(owner.recycle_failures(), 1);
+
+        let mut requeued_run = outcome::<()>();
+        let requeue_error = recipe
+            .finish_requeue(&mut requeued_run, forged(&owner, &other))
+            .expect_err("forged requeue must fail");
+        assert_eq!(
+            requeue_failure(&requeue_error),
+            Some((RequeueError::Invalid, empty_snapshot()))
+        );
+        assert_eq!(
+            requeue_failure(&DrainError::Release(ReleaseError::Other)),
+            None
+        );
+        assert_eq!(requeued_run.requeues, 0);
+        assert_eq!(owner.recycle_failures(), 2);
+
+        drop(other);
+        drop(owner);
+        cleanup(&channel_name);
+    }
+
+    #[test]
+    fn dispatch_steps_cover_every_decision() {
+        let channel_name = name("dispatch");
+        cleanup(&channel_name);
+        let channel = Channel::connect(&channel_name, config(4, 8)).expect("connect");
+        let mut backoff = Backoff::new();
+        let mut action = |_: &[u8]| Decision::<&str>::Continue;
+
+        let mut continued = outcome::<&str>();
+        channel.try_send(b"a").expect("send");
+        let message = channel.try_recv().expect("receive").expect("message");
+        assert!(matches!(
+            recipe(&channel).dispatch_message(&mut action, &mut continued, message, &mut backoff),
+            Ok(DispatchStep::Continue)
+        ));
+        assert_eq!(continued.receives, 1);
+        assert_eq!(continued.releases, 1);
+
+        let mut rejected = outcome::<&str>();
+        let rejecting = channel.consume().keep_if(|_: &[u8]| false);
+        channel.try_send(b"b").expect("send");
+        let message = channel.try_recv().expect("receive").expect("message");
+        assert!(matches!(
+            rejecting.dispatch_message(&mut action, &mut rejected, message, &mut backoff),
+            Ok(DispatchStep::Continue)
+        ));
+        assert_eq!(rejected.matches, 0);
+        assert_eq!(rejected.releases, 1);
+        drop(rejecting);
+
+        let mut stopping = |_: &[u8]| Decision::Stop("halt");
+        let mut stopped_run = outcome::<&str>();
+        channel.try_send(b"c").expect("send");
+        let message = channel.try_recv().expect("receive").expect("message");
+        assert!(matches!(
+            recipe(&channel).dispatch_message(
+                &mut stopping,
+                &mut stopped_run,
+                message,
+                &mut backoff
+            ),
+            Ok(DispatchStep::Done)
+        ));
+        assert_eq!(stopped_run.status, DrainStatus::Stopped);
+        assert_eq!(stopped_run.stop, Some("halt"));
+
+        let mut requeuing = |_: &[u8]| Decision::<&str>::Requeue;
+        let mut requeued_run = outcome::<&str>();
+        channel.try_send(b"d").expect("send");
+        let message = channel.try_recv().expect("receive").expect("message");
+        assert!(matches!(
+            recipe(&channel).dispatch_message(
+                &mut requeuing,
+                &mut requeued_run,
+                message,
+                &mut backoff
+            ),
+            Ok(DispatchStep::Done)
+        ));
+        assert_eq!(requeued_run.status, DrainStatus::Requeued);
+        assert_eq!(requeued_run.requeues, 1);
+
+        let message = channel.try_recv().expect("receive").expect("message");
+        assert_eq!(&*message, b"d");
+        drop(message);
+
+        drop(channel);
+        cleanup(&channel_name);
+    }
+
+    #[test]
+    fn blocking_terminals_run_every_adapter_arm() {
+        let channel_name = name("blocking-adapters");
+        cleanup(&channel_name);
+        let channel = Channel::connect(&channel_name, config(4, 8)).expect("connect");
+
+        channel.try_send(b"one").expect("send");
+        let continued = channel
+            .consume()
+            .take(1)
+            .for_each(|_: &[u8]| ControlFlow::<()>::Continue(()))
+            .expect("continue");
+        assert_eq!(continued.status, DrainStatus::Completed);
+        assert_eq!(continued.releases, 1);
+
+        channel.try_send(b"two").expect("send");
+        let stopped = channel
+            .consume()
+            .for_each(|_: &[u8]| ControlFlow::Break(9))
+            .expect("break");
+        assert_eq!(stopped.status, DrainStatus::Stopped);
+        assert_eq!(stopped.stop, Some(9));
+
+        channel.try_send(b"three").expect("send");
+        let acked = channel
+            .consume()
+            .take(1)
+            .for_each_disposition(|_: &[u8]| Disposition::Ack)
+            .expect("ack");
+        assert_eq!(acked.status, DrainStatus::Completed);
+        assert_eq!(acked.releases, 1);
+
+        channel.try_send(b"four").expect("send");
+        let stop_ack = channel
+            .consume()
+            .for_each_disposition(|_: &[u8]| Disposition::AckAndStop)
+            .expect("ack and stop");
+        assert_eq!(stop_ack.status, DrainStatus::Stopped);
+        assert_eq!(stop_ack.stop, Some(()));
+        assert_eq!(stop_ack.releases, 1);
+
+        channel.try_send(b"five").expect("send");
+        let requeued = channel
+            .consume()
+            .for_each_disposition(|_: &[u8]| Disposition::Requeue)
+            .expect("requeue");
+        assert_eq!(requeued.status, DrainStatus::Requeued);
+        assert_eq!(requeued.requeues, 1);
+
+        drop(channel);
+        cleanup(&channel_name);
+    }
+
+    #[test]
+    fn invalid_received_descriptors_are_reported_as_corrupt() {
+        let channel_name = name("received-descriptor");
+        cleanup(&channel_name);
+        let channel = Channel::connect(&channel_name, config(2, 8)).expect("connect");
+        let byte = 0u8;
+        let null_data = ffi::mpmc_shm_message {
+            owner: ptr::null_mut(),
+            slot: 0,
+            len: 0,
+            data: ptr::null(),
+        };
+        assert_eq!(
+            channel.received_message(null_data).unwrap_err(),
+            TryRecvError::Corrupt
+        );
+        assert_eq!(channel.recycle_failures(), 1);
+
+        let oversized = ffi::mpmc_shm_message {
+            owner: ptr::null_mut(),
+            slot: 0,
+            len: channel.slot_size() + 1,
+            data: ptr::addr_of!(byte),
+        };
+        assert_eq!(
+            channel.received_message(oversized).unwrap_err(),
+            TryRecvError::Corrupt
+        );
+        assert_eq!(channel.recycle_failures(), 2);
+
+        drop(channel);
+        cleanup(&channel_name);
+    }
+
+    #[test]
+    fn null_reservation_buffers_and_oversized_publishes_are_rejected() {
+        let channel_name = name("reservation");
+        cleanup(&channel_name);
+        let channel = Channel::connect(&channel_name, config(2, 8)).expect("connect");
+
+        let ticket = ffi::mpmc_shm_ticket {
+            owner: ptr::null_mut(),
+            slot: 0,
+        };
+        let rejected_corrupt = {
+            let rejected = open_reservation(&channel, ticket, ptr::null_mut(), 8);
+            matches!(rejected, Err(TrySendError::Corrupt))
+        };
+        assert!(rejected_corrupt);
+
+        let error = channel
+            .send_with(|_slot| (usize::MAX, ()))
+            .expect_err("oversized value");
+        assert_eq!(error, TrySendError::TooLarge);
+        channel.try_send(b"ok").expect("channel stays usable");
+
+        drop(channel);
+        cleanup(&channel_name);
+    }
+
+    #[test]
+    fn recovering_a_live_channel_reports_busy() {
+        let channel_name = name("recover-busy");
+        cleanup(&channel_name);
+        let channel = Channel::connect(&channel_name, config(2, 8)).expect("connect");
+        assert_eq!(Channel::recover(&channel_name), Err(RemoveError::Busy));
+        drop(channel);
+        cleanup(&channel_name);
+    }
+
+    #[test]
+    fn channel_and_message_debug_describe_the_handle() {
+        let channel_name = name("debug");
+        cleanup(&channel_name);
+        let channel = Channel::connect(&channel_name, config(2, 8)).expect("connect");
+        assert_eq!(
+            format!("{channel:?}"),
+            "Channel { capacity: 2, slot_size: 8, .. }"
+        );
+
+        channel.try_send(b"abc").expect("send");
+        let message = channel.try_recv().expect("receive").expect("message");
+        assert_eq!(format!("{message:?}"), "Message { len: 3, .. }");
+        drop(message);
+
+        drop(channel);
+        cleanup(&channel_name);
+    }
+
+    #[test]
+    fn config_accepts_the_exact_boundaries() {
+        assert!(Config::new(2, 1).is_ok());
+        assert!(Config::new(1 << 24, 1).is_ok());
+        assert!(Config::new(2, 1 << 30).is_ok());
+        assert_eq!(Config::new(3, 8).unwrap_err(), ConfigError::InvalidSlots(3));
+        assert_eq!(
+            Config::new(2, 0).unwrap_err(),
+            ConfigError::InvalidSlotSize(0)
+        );
+        assert_eq!(
+            Config::new(1 << 24, 1 << 30).unwrap_err(),
+            ConfigError::MappingTooLarge
+        );
     }
 }
