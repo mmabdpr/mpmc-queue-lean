@@ -641,6 +641,21 @@ jobs:
         if: matrix.name == 'Linux arm64 stable'
         run: tools/package_rust.sh
 
+  rust-coverage:
+    name: Rust branch coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The lane installs the pinned nightly from the dated dist server,
+      # verifies each tarball checksum, and requires 100% line and branch
+      # coverage for the binding crate.
+      - name: Branch coverage
+        run: tools/coverage/rust_branch.sh
+
   csharp:
     name: C# ${{ matrix.name }}
     runs-on: ${{ matrix.os }}

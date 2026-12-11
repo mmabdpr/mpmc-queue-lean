@@ -168,7 +168,7 @@ impl Config {
             return Err(ConfigError::InvalidSlotSize(slot_size));
         }
         let total = mapping_bytes(slots, slot_size).ok_or(ConfigError::MappingTooLarge)?;
-        if total > MAX_MAPPING_BYTES || total > i64::MAX as u64 {
+        if total > MAX_MAPPING_BYTES {
             return Err(ConfigError::MappingTooLarge);
         }
         Ok(Self {
@@ -2694,6 +2694,12 @@ mod terminal_tests {
         assert_eq!(
             nonblocking.wait_for_work(&current, false, false, 0, &mut backoff),
             Some(DrainStatus::Empty)
+        );
+
+        let waiting = recipe(&channel);
+        assert_eq!(
+            waiting.wait_for_work(&current, true, false, 1, &mut backoff),
+            None
         );
 
         drop(channel);
