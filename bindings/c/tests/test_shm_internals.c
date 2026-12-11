@@ -46,9 +46,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+// NOLINTNEXTLINE(misc-include-cleaner): provides flock and LOCK_* directly; the macOS SDK header model does not record it
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+// NOLINTNEXTLINE(misc-include-cleaner): provides ssize_t/off_t/mode_t/uid_t directly; the macOS SDK header model does not record it
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
@@ -74,12 +76,15 @@
 int test_open(const char *path, int flags, ...);
 int test_openat(int dir_fd, const char *path, int flags, ...);
 int test_close(int fd);
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
 ssize_t test_read(int fd, void *buf, size_t count);
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to off_t
 ssize_t test_pread(int fd, void *buf, size_t count, off_t offset);
 ssize_t test_pwrite(int fd, const void *buf, size_t count, off_t offset);
 int test_fstat(int fd, struct stat *metadata);
 int test_fstatat(int dir_fd, const char *path, struct stat *metadata, int flags);
 int test_stat(const char *path, struct stat *metadata);
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to mode_t
 int test_mkdir(const char *path, mode_t mode);
 int test_ftruncate(int fd, off_t length);
 int test_fsync(int fd);
@@ -87,10 +92,12 @@ int test_flock(int fd, int operation);
 void *test_mmap(void *address, size_t length, int protection, int flags,
                 int fd, off_t offset);
 void *test_malloc(size_t size);
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to uid_t
 int test_getpwuid_r(uid_t uid, struct passwd *entry, char *buf, size_t buflen,
                     struct passwd **result);
 long test_sysconf(int name);
 int test_fstatfs(int fd, struct statfs *status);
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK and glibc header models do not map <time.h> to clockid_t
 int test_clock_gettime(clockid_t clock_id, struct timespec *value);
 int test_shm_open(const char *name, int flags, mode_t mode);
 int test_fcntl(int fd, int command, ...);
@@ -163,19 +170,6 @@ static int test_cell_lock_free(void);
 #if defined(__APPLE__)
 #undef sysctlbyname
 #endif
-
-/* Re-include the providers so include-cleaner can attribute the interposer's
- * real libc calls after the macro section is removed. */
-#include <fcntl.h>
-#include <pwd.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <sys/file.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <time.h>
-#include <unistd.h>
 
 /* Fault injection state.  A positive counter makes the next matching calls
  * fail (or return a canned value); zero leaves the real libc call in place. */
@@ -303,12 +297,14 @@ int test_open(const char *path, int flags, ...) {
     return -1;
   }
   mode_t mode = 0;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_CREAT
   if ((flags & O_CREAT) != 0) {
     va_list args;
     va_start(args, flags);
     mode = (mode_t)va_arg(args, int);
     va_end(args);
   }
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to open
   return open(path, flags, mode);
 }
 
@@ -323,6 +319,7 @@ int test_openat(int dir_fd, const char *path, int flags, ...) {
     mode = (mode_t)va_arg(args, int);
     va_end(args);
   }
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to openat
   return openat(dir_fd, path, flags, mode);
 }
 
@@ -428,6 +425,7 @@ int test_flock(int fd, int operation) {
   if (take_fault(FAULT_FLOCK)) {
     return -1;
   }
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/file.h> to flock
   return flock(fd, operation);
 }
 
@@ -503,6 +501,7 @@ int test_clock_gettime(clockid_t clock_id, struct timespec *value) {
     fake_clock_ms += fake_clock_step;
     return 0;
   }
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <time.h> to clock_gettime
   return clock_gettime(clock_id, value);
 }
 
@@ -535,6 +534,7 @@ int test_fcntl(int fd, int command, ...) {
   int argument = 0;
   va_list args;
   va_start(args, command);
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to F_SETFD/F_SETFL/F_DUPFD
   if (command == F_SETFD || command == F_SETFL || command == F_DUPFD) {
     argument = va_arg(args, int);
   }
@@ -543,6 +543,7 @@ int test_fcntl(int fd, int command, ...) {
       take_fault(FAULT_FCNTL)) {
     return -1;
   }
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to fcntl
   return fcntl(fd, command, argument);
 }
 
@@ -645,10 +646,12 @@ static void test_private_metadata(void) {
   struct stat metadata;
   memset(&metadata, 0, sizeof(metadata));
   metadata.st_uid = geteuid();
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/stat.h> to S_IFDIR
   metadata.st_mode = S_IFDIR | 0700;
   CHECK(mpmc_shm_dir_is_private(&metadata) == 1);
   metadata.st_mode = S_IFDIR | 0755;
   CHECK(mpmc_shm_dir_is_private(&metadata) == 0);
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/stat.h> to S_IFREG
   metadata.st_mode = S_IFREG | 0700;
   CHECK(mpmc_shm_dir_is_private(&metadata) == 0);
   metadata.st_mode = S_IFDIR | 0000;
@@ -678,6 +681,7 @@ static void test_private_metadata(void) {
 }
 
 static void test_filesystem_failure(void) {
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_RDONLY
   int descriptor = open("/dev/null", O_RDONLY);
   CHECK(descriptor >= 0);
   if (descriptor < 0) {
@@ -755,6 +759,7 @@ static void test_lock_timeout_outcomes(void) {
   if (descriptor < 0) {
     return;
   }
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/file.h> to LOCK_EX
   CHECK(mpmc_shm_lock_timeout((lock_request){descriptor, LOCK_EX, 0}) == 0);
   arm(FAULT_FLOCK, 1, EWOULDBLOCK);
   CHECK(mpmc_shm_lock_timeout((lock_request){descriptor, LOCK_EX, 0}) ==
@@ -845,6 +850,7 @@ static void test_live_and_recovery_validation(void) {
 }
 
 static void test_recovery_witness_write_failure(void) {
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_RDWR
   int descriptor = open("/dev/zero", O_RDWR);
   CHECK(descriptor >= 0);
   if (descriptor < 0) {
@@ -888,6 +894,7 @@ static void test_fd_helpers(void) {
   CHECK(mpmc_shm_set_cloexec(descriptor) == 1);
   CHECK(mpmc_shm_set_cloexec(-1) == 0);
   arm(FAULT_FCNTL, 1, EBADF);
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to F_GETFD
   fcntl_fail_command = F_GETFD;
   CHECK(mpmc_shm_set_cloexec(descriptor) == 0);
   arm(FAULT_FCNTL, 1, EBADF);
@@ -940,9 +947,11 @@ static void test_home_directory(void) {
 
 static void test_anchor_root_override(void) {
   char out[64] = {0};
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdlib.h> to unsetenv
   unsetenv("MPMC_SHM_TEST_ANCHOR_DIR");
   unsetenv("TEST_TMPDIR");
   CHECK(mpmc_shm_test_anchor_root(out, sizeof(out)) == 0);
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdlib.h> to setenv
   setenv("TEST_TMPDIR", "/tmp/x", 1);
   CHECK(mpmc_shm_test_anchor_root(out, sizeof(out)) == 1);
   CHECK(strcmp(out, "/tmp/x/mpmc-anchor") == 0);
@@ -1034,12 +1043,14 @@ static int open_private_file(const char *dir, const char *name, int mode) {
       sizeof(path)) {
     return -1;
   }
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_CLOEXEC
   return open(path, O_RDWR | O_CREAT | O_CLOEXEC, mode);
 }
 
 static void test_open_sidecar_edges(void) {
   char dir[MPMC_SHM_PATH_MAX];
   CHECK(make_temp_dir(dir, sizeof(dir)) == 1);
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_DIRECTORY
   int dir_fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   CHECK(dir_fd >= 0);
   if (dir_fd < 0) {
@@ -1305,6 +1316,7 @@ static void test_anchor_open_locked_edges(void) {
     CHECK(mpmc_shm_anchor_open_locked(&info, dir_fd, &descriptor) ==
           MPMC_SHM_PERMISSION);
     struct stat variant;
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to AT_SYMLINK_NOFOLLOW
     CHECK(fstatat(dir_fd, "anchor", &variant, AT_SYMLINK_NOFOLLOW) == 0);
     arm(FAULT_FSTATAT, 1, EIO);
     CHECK(mpmc_shm_anchor_open_locked(&info, dir_fd, &descriptor) ==
@@ -1330,6 +1342,7 @@ static void test_anchor_open_locked_edges(void) {
     CHECK(mpmc_shm_anchor_open_locked(&info, dir_fd, &descriptor) ==
           MPMC_SHM_TIMEOUT);
     fake_clock_remaining = 0;
+    // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/file.h> to LOCK_UN
     CHECK(flock(holder, LOCK_UN) == 0);
   }
   if (holder >= 0) {
@@ -1624,6 +1637,7 @@ static void test_validate_shm_fd_edges(void) {
 static void test_open_existing_cloexec_failure(void) {
   char name[64];
   (void)snprintf(name, sizeof(name), "/mpmc-internals-%ld", (long)getpid());
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_EXCL
   int descriptor = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
   CHECK(descriptor >= 0);
   if (descriptor >= 0) {

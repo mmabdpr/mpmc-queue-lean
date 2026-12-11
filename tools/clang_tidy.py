@@ -1931,6 +1931,43 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
         (296, 45, 'no header providing "O_EXCL" is directly included'),
         (387, 10, 'no header providing "ssize_t" is directly included'),
     ),
+    # Unit-test harness that textually includes src/mpmc_shm.c and interposes
+    # libc to fault-inject I/O failures.  Every finding is an LLVM 18 header
+    # model gap: the declaring header is included directly and the same
+    # message reproduces in a minimal file that includes only the canonical
+    # header, so no include change can remove it.  The source carries one
+    # reasoned line-local include-cleaner NOLINT at each site.
+    "bindings/c/tests/test_shm_internals.c": (
+        (50, 1, "included header file.h is not used directly"),
+        (54, 1, "included header types.h is not used directly"),
+        (80, 1, 'no header providing "ssize_t" is directly included'),
+        (82, 53, 'no header providing "off_t" is directly included'),
+        (88, 34, 'no header providing "mode_t" is directly included'),
+        (96, 21, 'no header providing "uid_t" is directly included'),
+        (101, 24, 'no header providing "clockid_t" is directly included'),
+        (301, 16, 'no header providing "O_CREAT" is directly included'),
+        (308, 10, 'no header providing "open" is directly included'),
+        (323, 10, 'no header providing "openat" is directly included'),
+        (429, 10, 'no header providing "flock" is directly included'),
+        (505, 10, 'no header providing "clock_gettime" is directly included'),
+        (538, 18, 'no header providing "F_SETFD" is directly included'),
+        (538, 40, 'no header providing "F_SETFL" is directly included'),
+        (538, 62, 'no header providing "F_DUPFD" is directly included'),
+        (547, 10, 'no header providing "fcntl" is directly included'),
+        (650, 22, 'no header providing "S_IFDIR" is directly included'),
+        (655, 22, 'no header providing "S_IFREG" is directly included'),
+        (685, 38, 'no header providing "O_RDONLY" is directly included'),
+        (763, 58, 'no header providing "LOCK_EX" is directly included'),
+        (854, 38, 'no header providing "O_RDWR" is directly included'),
+        (898, 24, 'no header providing "F_GETFD" is directly included'),
+        (951, 3, 'no header providing "unsetenv" is directly included'),
+        (955, 3, 'no header providing "setenv" is directly included'),
+        (1047, 40, 'no header providing "O_CLOEXEC" is directly included'),
+        (1054, 37, 'no header providing "O_DIRECTORY" is directly included'),
+        (1320, 47, 'no header providing "AT_SYMLINK_NOFOLLOW" is directly included'),
+        (1346, 25, 'no header providing "LOCK_UN" is directly included'),
+        (1641, 54, 'no header providing "O_EXCL" is directly included'),
+    ),
     "bindings/c/tests/test_shm_lifecycle_stress.c": (
         (51, 1, "included header types.h is not used directly"),
         (108, 10, 'no header providing "dirent" is directly included'),
@@ -2090,6 +2127,14 @@ LINUX_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = {
     "bindings/c/tests/test_shm_core.c": (
         (215, 9, 'no header providing "WIFEXITED" is directly included'),
         (215, 36, 'no header providing "WEXITSTATUS" is directly included'),
+    ),
+    # Same harness; only the <sys/vfs.h> superblock probes and the clockid_t
+    # parameter stay unmapped under the glibc model.  Verified against the
+    # reviewed baseline of four neighbouring files with the same toolchain.
+    "bindings/c/tests/test_shm_internals.c": (
+        (99, 33, 'no header providing "statfs" is directly included'),
+        (101, 24, 'no header providing "clockid_t" is directly included'),
+        (483, 12, 'no header providing "fstatfs" is directly included'),
     ),
     "bindings/c/tests/test_shm_requeue.c": (
         (303, 9, 'no header providing "WIFEXITED" is directly included'),
