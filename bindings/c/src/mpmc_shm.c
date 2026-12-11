@@ -2900,8 +2900,8 @@ mpmc_shm_close_read_object_name(const mpmc_shm *channel, int live_fd,
     return 0;
   }
   const mpmc_shm_prefix *prefix = (const mpmc_shm_prefix *)channel->base;
-  if (!mpmc_shm_prefix_valid(prefix, channel->map_bytes) ||
-      prefix->name_len == 0 || prefix->name_len > MPMC_SHM_NAME_MAX) {
+  // prefix_valid already rejects a zero or oversized name_len.
+  if (!mpmc_shm_prefix_valid(prefix, channel->map_bytes)) {
     return 0;
   }
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
@@ -2925,13 +2925,9 @@ static int mpmc_shm_close_mapping_matches(const mpmc_shm *channel,
          memcmp(prefix->generation, channel->generation,
                 sizeof(channel->generation)) == 0 &&
          __atomic_load_n(&header->magic, __ATOMIC_ACQUIRE) == MPMC_SHM_MAGIC &&
-         mpmc_shm_header_prefix_matches(header, prefix) &&
-         memcmp(header->generation, channel->generation,
-                sizeof(channel->generation)) == 0 &&
-         memcmp(header->anchor_nonce, channel->anchor_nonce,
-                sizeof(channel->anchor_nonce)) == 0 &&
-         memcmp(header->live_nonce, channel->live_nonce,
-                sizeof(channel->live_nonce)) == 0;
+         // header_prefix_matches ties the header nonces and generation to the
+         // prefix, which the checks above tie to this handle.
+         mpmc_shm_header_prefix_matches(header, prefix);
 }
 
 static int mpmc_shm_close_object_matches(const mpmc_shm *channel,
@@ -3081,12 +3077,9 @@ mpmc_shm_remove_validate(const void *header_map, uint64_t size,
       (const mpmc_shm_header *)((const uint8_t *)header_map +
                                 MPMC_SHM_HEADER_OFFSET);
 
+  // prefix_valid already enforces version and prefix_bytes.
   if (!mpmc_shm_prefix_valid(prefix, size)) {
     return MPMC_SHM_CORRUPT;
-  }
-  if (prefix->version != MPMC_SHM_PREFIX_VERSION ||
-      prefix->prefix_bytes != MPMC_SHM_PREFIX_BYTES) {
-    return MPMC_SHM_VERSION_MISMATCH;
   }
   mpmc_shm_live_record record;
   if (!mpmc_shm_read_live_record_reader(live.fd, &record) ||

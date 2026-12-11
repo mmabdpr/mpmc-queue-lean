@@ -288,6 +288,8 @@ enum test_fixture_literal {
   TEST_PATTERN_C = 0x33,
   TEST_PATTERN_D = 0x44,
   TEST_PATTERN_E = 0x55,
+  TEST_SHM_SHORT_BYTES = 128,
+  TEST_SHM_HEADER_ONLY_BYTES = 1024,
   TEST_DECIMAL_BASE = 10,
   TEST_DIGITS_MAX = 32
 };
@@ -2176,6 +2178,1655 @@ static void test_path_helpers(void) {
 /* ------------------------------------------------------------------------- */
 
 /* Fill a valid prefix for name with the given nonces and layout. */
+/* ------------------------------------------------------------------------- */
+/* Close, remove, and recover paths                                          */
+/* ------------------------------------------------------------------------- */
+/* Fault-injection cases arrange one fixture, perform exactly one injected
+ * operation, and assert the outcome.  Fixture helpers assert their setup so a
+ * broken fixture cannot masquerade as the behavior under test; the fault
+ * tables are data, not exercised behavior. */
+
+enum close_fixture_literal {
+  TEST_CLOSE_SLOTS = 2,
+  TEST_CLOSE_SLOT_SIZE = 64,
+};
+
+typedef struct close_fixture {
+  char name[TEST_BUFFER_BYTES];
+  char dir[MPMC_SHM_PATH_MAX];
+  char lock_name[MPMC_SHM_NAME_SIDECAR_BYTES];
+  char live_name[MPMC_SHM_NAME_SIDECAR_BYTES];
+  mpmc_shm_config config;
+  mpmc_shm *channel;
+} close_fixture;
+
+static void open_close_fixture(close_fixture *fixture, const char *suffix) {
+  zero_bytes(fixture, sizeof(*fixture));
+  fixture->config.size = (uint32_t)sizeof(fixture->config);
+  fixture->config.peers = MPMC_SHM_PEERS_SAME_UID;
+  fixture->config.slots = TEST_CLOSE_SLOTS;
+  fixture->config.slot_size = TEST_CLOSE_SLOT_SIZE;
+  mpmc_test_format(fixture->name, sizeof(fixture->name), "shm-internals-%ld-%s",
+                   (long)getpid(), suffix);
+  CHECK(make_temp_dir(fixture->dir, sizeof(fixture->dir)) == 1);
+  if (fixture->dir[0] == '\0') {
+    return;
+  }
+  test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", fixture->dir);
+  mpmc_shm_status error = MPMC_SHM_OK;
+  fixture->channel = mpmc_shm_connect(fixture->name, &fixture->config, &error);
+  CHECK(fixture->channel != NULL);
+  if (fixture->channel == NULL) {
+    return;
+  }
+  char dir_out[MPMC_SHM_PATH_MAX];
+  char lock_out[MPMC_SHM_NAME_SIDECAR_BYTES];
+  char live_out[MPMC_SHM_NAME_SIDECAR_BYTES];
+  CHECK(mpmc_shm_test_sidecar_paths(fixture->channel, dir_out, sizeof(dir_out),
+                                    lock_out, sizeof(lock_out), live_out,
+                                    sizeof(live_out)) == MPMC_SHM_OK);
+  CHECK(copy_text(fixture->lock_name, sizeof(fixture->lock_name), lock_out));
+  CHECK(copy_text(fixture->live_name, sizeof(fixture->live_name), live_out));
+}
+
+static void unlink_fixture_sidecar(const char *dir, const char *name) {
+  char path[MPMC_SHM_PATH_MAX];
+  if (join_path(path, sizeof(path), dir, name)) {
+    (void)unlink(path);
+  }
+}
+
+/* Release the handle without last-close cleanup, then remove every persistent
+ * artifact this fixture created.  Tests that exercise the public close path
+ * set channel to NULL themselves. */
+static void close_fixture_destroy(close_fixture *fixture) {
+  if (fixture->channel != NULL) {
+    mpmc_shm_handle_release(fixture->channel);
+    fixture->channel = NULL;
+  }
+  char internal[MPMC_SHM_NAME_SHM_BYTES];
+  if (fixture->name[0] != '\0' &&
+      mpmc_shm_test_internal_name(fixture->name, internal, sizeof(internal)) ==
+          MPMC_SHM_OK) {
+    (void)shm_unlink(internal);
+  }
+  unlink_fixture_sidecar(fixture->dir, "anchor");
+  if (fixture->lock_name[0] != '\0') {
+    unlink_fixture_sidecar(fixture->dir, fixture->lock_name);
+  }
+  if (fixture->live_name[0] != '\0') {
+    unlink_fixture_sidecar(fixture->dir, fixture->live_name);
+  }
+  if (fixture->dir[0] != '\0') {
+    (void)rmdir(fixture->dir);
+  }
+  test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
+}
+
+static void test_close_last_object(void) {
+  reset_faults();
+  close_fixture fixture;
+  open_close_fixture(&fixture, "close-success");
+  if (fixture.channel != NULL) {
+    mpmc_shm_close(fixture.channel);
+    fixture.channel = NULL;
+    mpmc_shm_status error = MPMC_SHM_OK;
+    CHECK(mpmc_shm_remove(fixture.name, &error) == MPMC_SHM_NOT_FOUND);
+    CHECK(error == MPMC_SHM_NOT_FOUND);
+  }
+  close_fixture_destroy(&fixture);
+}
+
+static void test_close_invalid_handles(void) {
+  reset_faults();
+  mpmc_shm_close(NULL);
+  mpmc_shm fake;
+  zero_bytes(&fake, sizeof(fake));
+  fake.magic = 1U;
+  mpmc_shm_close(&fake);
+  fake.magic = MPMC_SHM_HANDLE_MAGIC + 1U;
+  mpmc_shm_close(&fake);
+  close_fixture fixture;
+  open_close_fixture(&fixture, "close-stale");
+  if (fixture.channel != NULL) {
+    fixture.channel->epoch += 1;
+    mpmc_shm_close(fixture.channel);
+    fixture.channel = NULL;
+  }
+  close_fixture_destroy(&fixture);
+}
+
+static void run_close_dir_failure(const char *suffix, int which) {
+  close_fixture fixture;
+  open_close_fixture(&fixture, suffix);
+  if (fixture.channel != NULL) {
+    if (which == 0) {
+      arm(FAULT_OPEN, EACCES);
+    } else if (which == 1) {
+      arm(FAULT_FSTAT, EIO);
+    } else if (which == 2) {
+      CHECK(chmod(fixture.dir, (mode_t)TEST_MODE_DIR_SHARED) == 0);
+    } else if (which == 3) {
+      flip_device_id(&fixture.channel->dir_dev);
+    } else {
+      fixture.channel->dir_ino ^= 1U;
+    }
+    mpmc_shm_close(fixture.channel);
+    fixture.channel = NULL;
+    if (which == 2) {
+      CHECK(chmod(fixture.dir, (mode_t)TEST_MODE_DIR_PRIVATE) == 0);
+    }
+  }
+  close_fixture_destroy(&fixture);
+}
+
+static void test_close_open_dir_edges(void) {
+  reset_faults();
+  run_close_dir_failure("close-dir-open", 0);
+  run_close_dir_failure("close-dir-stat", 1);
+  run_close_dir_failure("close-dir-mode", 2);
+  run_close_dir_failure("close-dir-device", 3);
+  run_close_dir_failure("close-dir-inode", 4);
+}
+
+static void run_close_lock_failure(const char *suffix, int which) {
+  close_fixture fixture;
+  open_close_fixture(&fixture, suffix);
+  if (fixture.channel == NULL) {
+    close_fixture_destroy(&fixture);
+    return;
+  }
+  int holder = -1;
+  if (which == 0) {
+    arm(FAULT_OPENAT, EACCES);
+  } else if (which == 1) {
+    holder = open_private_file(fixture.dir, fixture.lock_name,
+                               TEST_MODE_FILE_PRIVATE);
+    CHECK(holder >= 0);
+    if (holder >= 0) {
+      CHECK(flock(holder, LOCK_EX) == 0);
+    }
+  } else if (which == 2) {
+    unlink_fixture_sidecar(fixture.dir, "anchor");
+  } else {
+    faults.skip[FAULT_FSTATFS] = 3;
+    faults.remaining[FAULT_FSTATFS] = 1;
+    faults.error[FAULT_FSTATFS] = EIO;
+  }
+  mpmc_shm_close(fixture.channel);
+  fixture.channel = NULL;
+  if (holder >= 0) {
+    CHECK(flock(holder, LOCK_UN) == 0);
+    close(holder);
+  }
+  close_fixture_destroy(&fixture);
+}
+
+static void test_close_open_lock_edges(void) {
+  reset_faults();
+  run_close_lock_failure("close-lock-open", 0);
+  run_close_lock_failure("close-lock-timeout", 1);
+  run_close_lock_failure("close-lock-anchor", 2);
+  run_close_lock_failure("close-lock-sidecar", 3);
+}
+
+typedef struct live_identity_fixture {
+  close_fixture fixture;
+  int dir_fd;
+  int live_fd;
+} live_identity_fixture;
+
+static int open_live_identity_fixture(live_identity_fixture *state,
+                                      const char *suffix) {
+  state->dir_fd = -1;
+  state->live_fd = -1;
+  open_close_fixture(&state->fixture, suffix);
+  if (state->fixture.channel == NULL) {
+    return 0;
+  }
+  state->dir_fd = open_anchor_directory(state->fixture.dir);
+  if (state->dir_fd < 0) {
+    return 0;
+  }
+  char live_path[MPMC_SHM_PATH_MAX] = {0};
+  if (!join_path(live_path, sizeof(live_path), state->fixture.dir,
+                 state->fixture.live_name)) {
+    return 0;
+  }
+  state->live_fd = open(live_path, O_RDWR | O_CLOEXEC);
+  return state->live_fd >= 0;
+}
+
+static void destroy_live_identity_fixture(live_identity_fixture *state) {
+  if (state->live_fd >= 0) {
+    close(state->live_fd);
+  }
+  if (state->dir_fd >= 0) {
+    close(state->dir_fd);
+  }
+  close_fixture_destroy(&state->fixture);
+}
+
+static void check_live_identity_device_and_inode(live_identity_fixture *state) {
+  mpmc_shm *channel = state->fixture.channel;
+  CHECK(mpmc_shm_close_live_identity(channel, state->dir_fd, state->live_fd) ==
+        1);
+  flip_device_id(&channel->live_dev);
+  CHECK(mpmc_shm_close_live_identity(channel, state->dir_fd, state->live_fd) ==
+        0);
+  flip_device_id(&channel->live_dev);
+  channel->live_ino ^= 1U;
+  CHECK(mpmc_shm_close_live_identity(channel, state->dir_fd, state->live_fd) ==
+        0);
+  channel->live_ino ^= 1U;
+}
+
+static void check_live_identity_fstat_fault(live_identity_fixture *state) {
+  arm_after(FAULT_FSTAT, EIO);
+  CHECK(mpmc_shm_close_live_identity(state->fixture.channel, state->dir_fd,
+                                     state->live_fd) == 0);
+}
+
+static void check_live_identity_revalidation(live_identity_fixture *state) {
+  unlink_fixture_sidecar(state->fixture.dir, state->fixture.live_name);
+  CHECK(mpmc_shm_close_live_identity(state->fixture.channel, state->dir_fd,
+                                     state->live_fd) == 0);
+}
+
+static void test_close_live_identity_edges(void) {
+  reset_faults();
+  live_identity_fixture state;
+  if (!open_live_identity_fixture(&state, "close-live")) {
+    destroy_live_identity_fixture(&state);
+    return;
+  }
+  check_live_identity_device_and_inode(&state);
+  check_live_identity_fstat_fault(&state);
+  check_live_identity_revalidation(&state);
+  destroy_live_identity_fixture(&state);
+}
+
+static void test_close_read_object_name_edges(void) {
+  reset_faults();
+  close_fixture fixture;
+  open_close_fixture(&fixture, "close-read-name");
+  if (fixture.channel == NULL) {
+    close_fixture_destroy(&fixture);
+    return;
+  }
+  char object_name[MPMC_SHM_NAME_MAX + 1];
+  CHECK(mpmc_shm_close_read_object_name(
+            fixture.channel, fixture.channel->live_fd, object_name) == 1);
+  CHECK(strcmp(object_name, fixture.name) == 0);
+  fixture.channel->live_nonce[0] ^= (uint8_t)1;
+  CHECK(mpmc_shm_close_read_object_name(
+            fixture.channel, fixture.channel->live_fd, object_name) == 0);
+  fixture.channel->live_nonce[0] ^= (uint8_t)1;
+  mpmc_shm_test_corrupt_prefix(fixture.channel);
+  CHECK(mpmc_shm_close_read_object_name(
+            fixture.channel, fixture.channel->live_fd, object_name) == 0);
+  mpmc_shm_prefix *prefix = (mpmc_shm_prefix *)fixture.channel->base;
+  __atomic_store_n(&prefix->magic, MPMC_SHM_PREFIX_MAGIC, __ATOMIC_RELEASE);
+  CHECK(mpmc_shm_close_read_object_name(
+            fixture.channel, fixture.channel->live_fd, object_name) == 1);
+  fixture.channel->anchor_nonce[0] ^= (uint8_t)1;
+  CHECK(mpmc_shm_close_read_object_name(
+            fixture.channel, fixture.channel->live_fd, object_name) == 0);
+  fixture.channel->anchor_nonce[0] ^= (uint8_t)1;
+  CHECK(mpmc_shm_close_read_object_name(
+            fixture.channel, fixture.channel->live_fd, object_name) == 1);
+  close_fixture_destroy(&fixture);
+}
+
+static void check_mapping_handle_mismatches(close_fixture *fixture,
+                                            const char *object_name) {
+  fixture->channel->anchor_nonce[0] ^= (uint8_t)1;
+  CHECK(mpmc_shm_close_object_matches(fixture->channel, object_name) == 0);
+  fixture->channel->anchor_nonce[0] ^= (uint8_t)1;
+  fixture->channel->generation[0] ^= (uint8_t)1;
+  CHECK(mpmc_shm_close_object_matches(fixture->channel, object_name) == 0);
+  fixture->channel->generation[0] ^= (uint8_t)1;
+  fixture->channel->live_nonce[0] ^= (uint8_t)1;
+  CHECK(mpmc_shm_close_object_matches(fixture->channel, object_name) == 0);
+  fixture->channel->live_nonce[0] ^= (uint8_t)1;
+}
+
+static void check_mapping_header_mismatches(close_fixture *fixture,
+                                            const char *object_name) {
+  __atomic_store_n(&fixture->channel->header->magic, 0, __ATOMIC_RELEASE);
+  CHECK(mpmc_shm_close_object_matches(fixture->channel, object_name) == 0);
+  __atomic_store_n(&fixture->channel->header->magic, MPMC_SHM_MAGIC,
+                   __ATOMIC_RELEASE);
+  fixture->channel->header->name[0] ^= (uint8_t)1;
+  CHECK(mpmc_shm_close_object_matches(fixture->channel, object_name) == 0);
+  fixture->channel->header->name[0] ^= (uint8_t)1;
+  fixture->channel->header->generation[0] ^= (uint8_t)1;
+  CHECK(mpmc_shm_close_object_matches(fixture->channel, object_name) == 0);
+  fixture->channel->header->generation[0] ^= (uint8_t)1;
+}
+
+static void check_mapping_header_nonce_mismatches(close_fixture *fixture,
+                                                  const char *object_name) {
+  fixture->channel->header->anchor_nonce[0] ^= (uint8_t)1;
+  CHECK(mpmc_shm_close_object_matches(fixture->channel, object_name) == 0);
+  fixture->channel->header->anchor_nonce[0] ^= (uint8_t)1;
+  fixture->channel->header->live_nonce[0] ^= (uint8_t)1;
+  CHECK(mpmc_shm_close_object_matches(fixture->channel, object_name) == 0);
+  fixture->channel->header->live_nonce[0] ^= (uint8_t)1;
+  CHECK(mpmc_shm_close_object_matches(fixture->channel, object_name) == 1);
+}
+
+static void check_object_field_mismatches(close_fixture *fixture,
+                                          const char *object_name) {
+  flip_device_id(&fixture->channel->shm_dev);
+  CHECK(mpmc_shm_close_object_matches(fixture->channel, object_name) == 0);
+  flip_device_id(&fixture->channel->shm_dev);
+  fixture->channel->shm_ino ^= 1U;
+  CHECK(mpmc_shm_close_object_matches(fixture->channel, object_name) == 0);
+  fixture->channel->shm_ino ^= 1U;
+}
+
+static void inject_object_stat_size(off_t size) {
+  zero_bytes(&faults.stat, sizeof(faults.stat));
+  faults.stat.st_mode = S_IFREG | TEST_MODE_FILE_PRIVATE;
+  faults.stat.st_uid = geteuid();
+  faults.stat.st_size = size;
+  faults.stat_remaining = 1;
+}
+
+static void check_object_fstat_and_size_faults(close_fixture *fixture,
+                                               const char *object_name) {
+  arm_after(FAULT_FSTAT, EIO);
+  CHECK(mpmc_shm_close_object_matches(fixture->channel, object_name) == 0);
+  inject_object_stat_size((off_t)TEST_SHM_SHORT_BYTES);
+  CHECK(mpmc_shm_close_object_matches(fixture->channel, object_name) == 0);
+  inject_object_stat_size((off_t)TEST_SHM_HEADER_ONLY_BYTES);
+  CHECK(mpmc_shm_close_object_matches(fixture->channel, object_name) == 0);
+  faults.stat_remaining = 0;
+}
+
+static void check_object_mapping_faults(close_fixture *fixture,
+                                        const char *object_name) {
+  arm(FAULT_MMAP, ENOMEM);
+  CHECK(mpmc_shm_close_object_matches(fixture->channel, object_name) == 0);
+  check_mapping_handle_mismatches(fixture, object_name);
+  check_mapping_header_mismatches(fixture, object_name);
+  check_mapping_header_nonce_mismatches(fixture, object_name);
+  mpmc_shm_test_corrupt_prefix(fixture->channel);
+  CHECK(mpmc_shm_close_object_matches(fixture->channel, object_name) == 0);
+}
+
+static void test_close_object_matches_edges(void) {
+  reset_faults();
+  close_fixture fixture;
+  open_close_fixture(&fixture, "close-object");
+  if (fixture.channel != NULL) {
+    char object_name[MPMC_SHM_NAME_MAX + 1];
+    CHECK(mpmc_shm_close_read_object_name(
+              fixture.channel, fixture.channel->live_fd, object_name) == 1);
+    CHECK(mpmc_shm_close_object_matches(fixture.channel, object_name) == 1);
+    check_object_field_mismatches(&fixture, object_name);
+    check_object_fstat_and_size_faults(&fixture, object_name);
+    check_object_mapping_faults(&fixture, object_name);
+  }
+  close_fixture_destroy(&fixture);
+}
+
+static void install_size_probe_object(const char *internal, uint64_t size) {
+  CHECK(shm_unlink(internal) == 0);
+  int descriptor = create_exclusive_shm(internal);
+  CHECK(descriptor >= 0);
+  if (descriptor >= 0) {
+    CHECK(ftruncate(descriptor, (off_t)size) == 0);
+    close(descriptor);
+  }
+}
+
+static void run_close_object_size(const char *suffix, uint64_t size) {
+  close_fixture fixture;
+  open_close_fixture(&fixture, suffix);
+  if (fixture.channel == NULL) {
+    close_fixture_destroy(&fixture);
+    return;
+  }
+  char internal[MPMC_SHM_NAME_SHM_BYTES];
+  CHECK(mpmc_shm_test_internal_name(fixture.name, internal, sizeof(internal)) ==
+        MPMC_SHM_OK);
+  if (size == 0) {
+    CHECK(shm_unlink(internal) == 0);
+  } else {
+    install_size_probe_object(internal, size);
+  }
+  char object_name[MPMC_SHM_NAME_MAX + 1];
+  CHECK(copy_text(object_name, sizeof(object_name), fixture.name));
+  CHECK(mpmc_shm_close_object_matches(fixture.channel, object_name) == 0);
+  close_fixture_destroy(&fixture);
+}
+
+static void test_close_object_missing_sizes(void) {
+  reset_faults();
+  run_close_object_size("close-object-absent", 0);
+  run_close_object_size("close-object-short", TEST_SHM_SHORT_BYTES);
+  run_close_object_size("close-object-nosize", TEST_SHM_HEADER_ONLY_BYTES);
+}
+
+typedef struct last_object_fixture {
+  close_fixture fixture;
+  int dir_fd;
+  int live_fd;
+} last_object_fixture;
+
+static int open_last_object_fixture(last_object_fixture *state,
+                                    const char *suffix) {
+  state->dir_fd = -1;
+  state->live_fd = -1;
+  open_close_fixture(&state->fixture, suffix);
+  if (state->fixture.channel == NULL) {
+    return 0;
+  }
+  state->dir_fd = open_anchor_directory(state->fixture.dir);
+  if (state->dir_fd < 0) {
+    return 0;
+  }
+  state->live_fd =
+      mpmc_shm_open_sidecar(state->dir_fd, state->fixture.live_name);
+  return state->live_fd >= 0;
+}
+
+static void destroy_last_object_fixture(last_object_fixture *state) {
+  if (state->live_fd >= 0) {
+    close(state->live_fd);
+  }
+  if (state->dir_fd >= 0) {
+    close(state->dir_fd);
+  }
+  close_fixture_destroy(&state->fixture);
+}
+
+static void check_last_object_identity_skip(last_object_fixture *state) {
+  state->fixture.channel->live_ino ^= 1U;
+  mpmc_shm_close_last_object(state->fixture.channel, state->dir_fd,
+                             state->live_fd);
+  state->fixture.channel->live_ino ^= 1U;
+}
+
+static void check_last_object_fstat_skip(last_object_fixture *state) {
+  if (state->fixture.channel->live_fd >= 0) {
+    close(state->fixture.channel->live_fd);
+    state->fixture.channel->live_fd = -1;
+  }
+  faults.skip[FAULT_FSTAT] = 3;
+  faults.remaining[FAULT_FSTAT] = 1;
+  faults.error[FAULT_FSTAT] = EIO;
+  mpmc_shm_close_last_object(state->fixture.channel, state->dir_fd,
+                             state->live_fd);
+}
+
+static void check_last_object_shm_skip(last_object_fixture *state) {
+  state->fixture.channel->shm_ino ^= 1U;
+  mpmc_shm_close_last_object(state->fixture.channel, state->dir_fd,
+                             state->live_fd);
+  state->fixture.channel->shm_ino ^= 1U;
+  mpmc_shm_close_last_object(state->fixture.channel, state->dir_fd,
+                             state->live_fd);
+}
+
+static void test_close_last_object_edges(void) {
+  reset_faults();
+  last_object_fixture state;
+  if (!open_last_object_fixture(&state, "close-last-edges")) {
+    destroy_last_object_fixture(&state);
+    return;
+  }
+  check_last_object_identity_skip(&state);
+  check_last_object_fstat_skip(&state);
+  check_last_object_shm_skip(&state);
+  destroy_last_object_fixture(&state);
+}
+
+typedef struct last_attempt_fixture {
+  close_fixture fixture;
+  char saved_dir[MPMC_SHM_PATH_MAX];
+  char saved_lock[MPMC_SHM_NAME_SIDECAR_BYTES];
+  char saved_live[MPMC_SHM_NAME_SIDECAR_BYTES];
+} last_attempt_fixture;
+
+static int open_last_attempt_fixture(last_attempt_fixture *state,
+                                     const char *suffix) {
+  open_close_fixture(&state->fixture, suffix);
+  if (state->fixture.channel == NULL) {
+    return 0;
+  }
+  CHECK(copy_text(state->saved_dir, sizeof(state->saved_dir),
+                  state->fixture.channel->dir_path));
+  CHECK(copy_text(state->saved_lock, sizeof(state->saved_lock),
+                  state->fixture.channel->lock_name));
+  CHECK(copy_text(state->saved_live, sizeof(state->saved_live),
+                  state->fixture.channel->live_name));
+  return 1;
+}
+
+static void check_attempt_bad_dir(last_attempt_fixture *state) {
+  CHECK(copy_text(state->fixture.channel->dir_path,
+                  sizeof(state->fixture.channel->dir_path),
+                  "/nonexistent-mpmc-close-dir"));
+  mpmc_shm_last_close_attempt(state->fixture.channel);
+  CHECK(copy_text(state->fixture.channel->dir_path,
+                  sizeof(state->fixture.channel->dir_path), state->saved_dir));
+}
+
+static void check_attempt_bad_lock(last_attempt_fixture *state) {
+  CHECK(copy_text(state->fixture.channel->lock_name,
+                  sizeof(state->fixture.channel->lock_name), "missing/child"));
+  mpmc_shm_last_close_attempt(state->fixture.channel);
+  CHECK(copy_text(state->fixture.channel->lock_name,
+                  sizeof(state->fixture.channel->lock_name),
+                  state->saved_lock));
+}
+
+static void check_attempt_bad_live(last_attempt_fixture *state) {
+  CHECK(copy_text(state->fixture.channel->live_name,
+                  sizeof(state->fixture.channel->live_name), "missing/child"));
+  mpmc_shm_last_close_attempt(state->fixture.channel);
+  CHECK(copy_text(state->fixture.channel->live_name,
+                  sizeof(state->fixture.channel->live_name),
+                  state->saved_live));
+}
+
+static void check_attempt_missing_live_fd(last_attempt_fixture *state) {
+  mpmc_shm_last_close_attempt(state->fixture.channel);
+}
+
+static void test_last_close_attempt_edges(void) {
+  reset_faults();
+  last_attempt_fixture state;
+  if (!open_last_attempt_fixture(&state, "close-attempt")) {
+    close_fixture_destroy(&state.fixture);
+    return;
+  }
+  check_attempt_bad_dir(&state);
+  check_attempt_bad_lock(&state);
+  check_attempt_bad_live(&state);
+  check_attempt_missing_live_fd(&state);
+  state.fixture.channel = NULL;
+  close_fixture_destroy(&state.fixture);
+}
+
+/* ---- remove: public entry points, revalidation, validation, and act ---- */
+
+enum remove_literal {
+  TEST_SHM_MAP_BYTES = 4096,
+  TEST_RECORD_HASH = 0x1234,
+  TEST_SKIP_OPENAT_LIVE = 4,
+  TEST_SKIP_FSTATFS_LIVE = 9,
+  TEST_DEAD_MAGIC = 0xdead,
+};
+
+typedef struct remove_setup {
+  char name[TEST_BUFFER_BYTES];
+  char dir[MPMC_SHM_PATH_MAX];
+  mpmc_shm_anchor_info anchor;
+  mpmc_shm_names names;
+  mpmc_shm_layout layout;
+  int dir_fd;
+  int lock_fd;
+  int live_fd;
+  int shm_fd;
+  uint8_t live_nonce[MPMC_SHM_NONCE_BYTES];
+  uint8_t generation[MPMC_SHM_NONCE_BYTES];
+  uint8_t *map;
+} remove_setup;
+
+static int reset_named_shm(const char *name, uint64_t bytes) {
+  (void)shm_unlink(name);
+  int descriptor = create_exclusive_shm(name);
+  if (descriptor < 0) {
+    return -1;
+  }
+  if (ftruncate(descriptor, (off_t)bytes) != 0) {
+    close(descriptor);
+    (void)shm_unlink(name);
+    return -1;
+  }
+  close(descriptor);
+  return 0;
+}
+
+static int open_remove_setup(remove_setup *setup, const char *suffix) {
+  zero_bytes(setup, sizeof(*setup));
+  setup->dir_fd = -1;
+  setup->lock_fd = -1;
+  setup->live_fd = -1;
+  setup->shm_fd = -1;
+  mpmc_test_format(setup->name, sizeof(setup->name), "shm-internals-%ld-%s",
+                   (long)getpid(), suffix);
+  if (!make_temp_dir(setup->dir, sizeof(setup->dir))) {
+    return 0;
+  }
+  test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", setup->dir);
+  if ((mpmc_shm_status)mpmc_shm_anchor_resolve(&setup->anchor,
+                                               &setup->dir_fd) != MPMC_SHM_OK) {
+    return 0;
+  }
+  if (mpmc_shm_build_names(setup->name, &setup->anchor, &setup->names) !=
+      MPMC_SHM_OK) {
+    return 0;
+  }
+  if (mpmc_shm_compute_layout(TEST_CLOSE_SLOTS, TEST_CLOSE_SLOT_SIZE,
+                              &setup->layout) != MPMC_SHM_OK) {
+    return 0;
+  }
+  setup->lock_fd = mpmc_shm_open_sidecar(setup->dir_fd, setup->names.lock);
+  setup->live_fd = mpmc_shm_open_sidecar(setup->dir_fd, setup->names.live);
+  if (setup->lock_fd < 0 || setup->live_fd < 0) {
+    return 0;
+  }
+  if (reset_named_shm(setup->names.shm, setup->layout.total_bytes) != 0) {
+    return 0;
+  }
+  setup->shm_fd = mpmc_shm_open_existing(setup->names.shm);
+  return setup->shm_fd >= 0;
+}
+
+static void close_remove_setup(remove_setup *setup) {
+  if (setup->map != NULL) {
+    free(setup->map);
+    setup->map = NULL;
+  }
+  if (setup->shm_fd >= 0) {
+    close(setup->shm_fd);
+  }
+  if (setup->live_fd >= 0) {
+    close(setup->live_fd);
+  }
+  if (setup->lock_fd >= 0) {
+    (void)flock(setup->lock_fd, LOCK_UN);
+    close(setup->lock_fd);
+  }
+  if (setup->dir_fd >= 0) {
+    close(setup->dir_fd);
+  }
+  (void)shm_unlink(setup->names.shm);
+  unlink_fixture_sidecar(setup->dir, setup->names.lock);
+  unlink_fixture_sidecar(setup->dir, setup->names.live);
+  unlink_fixture_sidecar(setup->dir, "anchor");
+  if (setup->dir[0] != '\0') {
+    (void)rmdir(setup->dir);
+  }
+  test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
+}
+
+static void refresh_remove_object(remove_setup *setup) {
+  if (setup->shm_fd >= 0) {
+    close(setup->shm_fd);
+  }
+  setup->shm_fd = -1;
+  if (reset_named_shm(setup->names.shm, setup->layout.total_bytes) != 0) {
+    return;
+  }
+  setup->shm_fd = mpmc_shm_open_existing(setup->names.shm);
+}
+
+static void check_header_removed(const char *internal) {
+  int descriptor = mpmc_shm_open_existing(internal);
+  CHECK(descriptor >= 0);
+  if (descriptor < 0) {
+    return;
+  }
+  void *header_map =
+      mmap(NULL, MPMC_SHM_HEADER_BYTES, PROT_READ, MAP_SHARED, descriptor, 0);
+  CHECK(header_map != MAP_FAILED);
+  if (header_map != MAP_FAILED) {
+    const mpmc_shm_header *header =
+        (const mpmc_shm_header *)((const uint8_t *)header_map +
+                                  MPMC_SHM_HEADER_OFFSET);
+    CHECK(__atomic_load_n(&header->removed, __ATOMIC_ACQUIRE) != 0U);
+    (void)munmap(header_map, MPMC_SHM_HEADER_BYTES);
+  }
+  close(descriptor);
+}
+
+static void run_remove_size_case(const char *suffix, uint64_t bytes) {
+  remove_setup setup;
+  CHECK(open_remove_setup(&setup, suffix));
+  if (setup.shm_fd < 0) {
+    close_remove_setup(&setup);
+    return;
+  }
+  /* macOS rounds POSIX shm objects to whole pages, so a real short object
+   * cannot be created there.  Inject the size into the one fstat that
+   * validate_shm_fd performs; the object itself stays real and openable. */
+  int shm_fd = -1;
+  uint64_t size = 0;
+  zero_bytes(&faults.stat, sizeof(faults.stat));
+  faults.stat.st_mode = S_IFREG | TEST_MODE_FILE_PRIVATE;
+  faults.stat.st_uid = geteuid();
+  faults.stat.st_size = (off_t)bytes;
+  faults.stat_remaining = 1;
+  CHECK(mpmc_shm_remove_open_shm(setup.names.shm, &shm_fd, &size) ==
+        MPMC_SHM_CORRUPT);
+  CHECK(shm_fd == -1);
+  close_remove_setup(&setup);
+}
+
+static void check_named_object_absent(const char *name) {
+  int present = mpmc_shm_open_existing(name);
+  CHECK(present < 0);
+  if (present >= 0) {
+    close(present);
+  }
+}
+
+static void remove_without_holder_attempt(close_fixture *fixture,
+                                          char *internal,
+                                          mpmc_shm_status *error) {
+  CHECK(mpmc_shm_test_internal_name(fixture->name, internal,
+                                    MPMC_SHM_NAME_SHM_BYTES) == MPMC_SHM_OK);
+  CHECK(close(fixture->channel->live_fd) == 0);
+  fixture->channel->live_fd = -1;
+  CHECK(mpmc_shm_remove(fixture->name, error) == MPMC_SHM_OK);
+  CHECK(*error == MPMC_SHM_OK);
+}
+
+static void check_remove_without_holder(void) {
+  close_fixture fixture;
+  char internal[MPMC_SHM_NAME_SHM_BYTES];
+  mpmc_shm_status error = MPMC_SHM_OK;
+  open_close_fixture(&fixture, "remove-noholder");
+  if (fixture.channel != NULL) {
+    remove_without_holder_attempt(&fixture, internal, &error);
+    check_named_object_absent(internal);
+  }
+  close_fixture_destroy(&fixture);
+}
+
+static void finish_holder_removal(close_fixture *fixture,
+                                  const char *internal) {
+  mpmc_shm_status error = MPMC_SHM_OK;
+  check_header_removed(internal);
+  mpmc_shm_close(fixture->channel);
+  fixture->channel = NULL;
+  CHECK(mpmc_shm_remove(fixture->name, &error) == MPMC_SHM_NOT_FOUND);
+  CHECK(error == MPMC_SHM_NOT_FOUND);
+}
+
+static void check_remove_with_holder(void) {
+  close_fixture fixture;
+  char internal[MPMC_SHM_NAME_SHM_BYTES];
+  mpmc_shm_status error = MPMC_SHM_OK;
+  open_close_fixture(&fixture, "remove-holder");
+  if (fixture.channel != NULL) {
+    CHECK(mpmc_shm_test_internal_name(fixture.name, internal,
+                                      sizeof(internal)) == MPMC_SHM_OK);
+    CHECK(mpmc_shm_remove(fixture.name, &error) == MPMC_SHM_OK);
+    CHECK(error == MPMC_SHM_OK);
+    finish_holder_removal(&fixture, internal);
+  }
+  close_fixture_destroy(&fixture);
+}
+
+static void check_remove_fault_cases(void) {
+  close_fixture fixture;
+  mpmc_shm_status error = MPMC_SHM_OK;
+  open_close_fixture(&fixture, "remove-faults");
+  if (fixture.channel != NULL) {
+    arm(FAULT_SHM_OPEN, EACCES);
+    CHECK(mpmc_shm_remove(fixture.name, &error) == MPMC_SHM_PERMISSION);
+    CHECK(error == MPMC_SHM_PERMISSION);
+    arm(FAULT_MMAP, ENOMEM);
+    CHECK(mpmc_shm_remove(fixture.name, &error) == MPMC_SHM_IO);
+    CHECK(error == MPMC_SHM_IO);
+  }
+  close_fixture_destroy(&fixture);
+}
+
+static void test_remove_public_paths(void) {
+  reset_faults();
+  check_remove_without_holder();
+  check_remove_with_holder();
+  check_remove_fault_cases();
+  run_remove_size_case("remove-short", TEST_SHM_SHORT_BYTES);
+  run_remove_size_case("remove-header-only", TEST_SHM_HEADER_ONLY_BYTES);
+}
+
+static remove_fds remove_setup_fds(const remove_setup *setup) {
+  remove_fds fds = {setup->shm_fd, setup->live_fd, setup->lock_fd,
+                    setup->dir_fd};
+  return fds;
+}
+
+static void check_revalidate_anchor(remove_setup *setup) {
+  remove_fds fds = remove_setup_fds(setup);
+  setup->anchor.dir_ino ^= 1U;
+  CHECK(mpmc_shm_remove_revalidate(&setup->anchor, fds, &setup->names) == 0);
+  setup->anchor.dir_ino ^= 1U;
+  CHECK(mpmc_shm_remove_revalidate(&setup->anchor, fds, &setup->names) == 1);
+}
+
+static void check_revalidate_lock_sidecar(remove_setup *setup) {
+  unlink_fixture_sidecar(setup->dir, setup->names.lock);
+  remove_fds fds = remove_setup_fds(setup);
+  CHECK(mpmc_shm_remove_revalidate(&setup->anchor, fds, &setup->names) == 0);
+  close(setup->lock_fd);
+  setup->lock_fd = mpmc_shm_open_sidecar(setup->dir_fd, setup->names.lock);
+  CHECK(setup->lock_fd >= 0);
+  fds = remove_setup_fds(setup);
+  CHECK(mpmc_shm_remove_revalidate(&setup->anchor, fds, &setup->names) == 1);
+}
+
+static void check_revalidate_live_sidecar(remove_setup *setup) {
+  unlink_fixture_sidecar(setup->dir, setup->names.live);
+  remove_fds fds = remove_setup_fds(setup);
+  CHECK(mpmc_shm_remove_revalidate(&setup->anchor, fds, &setup->names) == 0);
+  close(setup->live_fd);
+  setup->live_fd = mpmc_shm_open_sidecar(setup->dir_fd, setup->names.live);
+  CHECK(setup->live_fd >= 0);
+  fds = remove_setup_fds(setup);
+  CHECK(mpmc_shm_remove_revalidate(&setup->anchor, fds, &setup->names) == 1);
+}
+
+static void check_revalidate_shm_object(remove_setup *setup) {
+  (void)shm_unlink(setup->names.shm);
+  remove_fds fds = remove_setup_fds(setup);
+  CHECK(mpmc_shm_remove_revalidate(&setup->anchor, fds, &setup->names) == 0);
+}
+
+static void test_remove_revalidate_edges(void) {
+  reset_faults();
+  remove_setup setup;
+  CHECK(open_remove_setup(&setup, "remove-revalidate"));
+  if (setup.shm_fd < 0) {
+    close_remove_setup(&setup);
+    return;
+  }
+  remove_fds fds = remove_setup_fds(&setup);
+  CHECK(mpmc_shm_remove_revalidate(&setup.anchor, fds, &setup.names) == 1);
+  check_revalidate_anchor(&setup);
+  check_revalidate_lock_sidecar(&setup);
+  check_revalidate_live_sidecar(&setup);
+  check_revalidate_shm_object(&setup);
+  close_remove_setup(&setup);
+}
+
+typedef struct validate_fixture {
+  remove_setup setup;
+  sidecar_fds live;
+  remove_flags flags;
+  mpmc_shm_nonce expected;
+  mpmc_shm_header *header;
+} validate_fixture;
+
+static int open_validate_fixture(validate_fixture *state, const char *suffix) {
+  CHECK(open_remove_setup(&state->setup, suffix));
+  if (state->setup.shm_fd < 0) {
+    close_remove_setup(&state->setup);
+    return 0;
+  }
+  remove_setup *setup = &state->setup;
+  fill_bytes(TEST_PATTERN_A, setup->live_nonce, sizeof(setup->live_nonce));
+  fill_bytes(TEST_PATTERN_B, setup->generation, sizeof(setup->generation));
+  CHECK(mpmc_shm_write_live_record(
+            setup->live_fd, setup->live_nonce,
+            (live_record_fields){MPMC_SHM_LIVE_CREATING,
+                                 setup->names.public_hash}) == 1);
+  setup->map = calloc(1, (size_t)setup->layout.total_bytes);
+  CHECK(setup->map != NULL);
+  if (setup->map == NULL) {
+    close_remove_setup(setup);
+    return 0;
+  }
+  mpmc_shm_write_prefix((mpmc_shm_prefix *)setup->map, setup->name,
+                        setup->anchor.nonce, setup->live_nonce,
+                        setup->generation, &setup->layout);
+  state->header = (mpmc_shm_header *)(setup->map + MPMC_SHM_HEADER_OFFSET);
+  mpmc_shm_write_header(state->header, setup->name, setup->anchor.nonce,
+                        setup->live_nonce, setup->generation, &setup->layout);
+  __atomic_store_n(&state->header->magic, MPMC_SHM_MAGIC, __ATOMIC_RELEASE);
+  state->live.fd = setup->live_fd;
+  state->live.dir_fd = setup->dir_fd;
+  state->flags = (remove_flags){0, 0};
+  copy_bytes(&state->expected, sizeof(state->expected), setup->generation);
+  return 1;
+}
+
+static mpmc_shm_status validate_call(validate_fixture *state, const char *name,
+                                     const mpmc_shm_nonce *expected) {
+  remove_setup *setup = &state->setup;
+  return mpmc_shm_remove_validate(setup->map, setup->layout.total_bytes,
+                                  state->live, &setup->names, name,
+                                  &setup->anchor, expected, &state->flags);
+}
+
+static void validate_ready(validate_fixture *state) {
+  CHECK(validate_call(state, state->setup.name, NULL) == MPMC_SHM_OK);
+  CHECK(state->flags.ready_compatible == 1);
+  CHECK(state->flags.version_incompatible == 0);
+}
+
+static void validate_version_mismatch(validate_fixture *state) {
+  state->header->version += 1U;
+  CHECK(validate_call(state, state->setup.name, &state->expected) ==
+        MPMC_SHM_VERSION_MISMATCH);
+  CHECK(state->flags.version_incompatible == 1);
+  state->header->version -= 1U;
+}
+
+static void validate_abi_mismatch(validate_fixture *state) {
+  state->header->abi += 1U;
+  CHECK(validate_call(state, state->setup.name, &state->expected) ==
+        MPMC_SHM_VERSION_MISMATCH);
+  state->header->abi -= 1U;
+}
+
+static void validate_kernel_abi_mismatch(validate_fixture *state) {
+  state->header->kernel_abi += 1U;
+  CHECK(validate_call(state, state->setup.name, &state->expected) ==
+        MPMC_SHM_VERSION_MISMATCH);
+  state->header->kernel_abi -= 1U;
+}
+
+static void validate_kernel_abi64_mismatch(validate_fixture *state) {
+  state->header->kernel_abi64 += 1U;
+  CHECK(validate_call(state, state->setup.name, &state->expected) ==
+        MPMC_SHM_VERSION_MISMATCH);
+  state->header->kernel_abi64 -= 1U;
+}
+
+static void validate_mode_flags_mismatch(validate_fixture *state) {
+  state->header->mode_flags = 1U;
+  CHECK(validate_call(state, state->setup.name, &state->expected) ==
+        MPMC_SHM_VERSION_MISMATCH);
+  state->header->mode_flags = 0U;
+}
+
+static void validate_atomic_abi_mismatch(validate_fixture *state) {
+  state->header->atomic_abi = 0U;
+  CHECK(validate_call(state, state->setup.name, &state->expected) ==
+        MPMC_SHM_VERSION_MISMATCH);
+  state->header->atomic_abi = mpmc_shm_atomic_abi();
+}
+
+static void validate_expected_nonce(validate_fixture *state) {
+  CHECK(validate_call(state, state->setup.name, &state->expected) ==
+        MPMC_SHM_OK);
+  state->expected.lo ^= 1U;
+  CHECK(validate_call(state, state->setup.name, &state->expected) ==
+        MPMC_SHM_MISMATCH);
+  state->expected.lo ^= 1U;
+}
+
+static void validate_header_generation(validate_fixture *state) {
+  state->header->generation[0] ^= 1U;
+  CHECK(validate_call(state, state->setup.name, NULL) == MPMC_SHM_CORRUPT);
+  state->header->generation[0] ^= 1U;
+}
+
+static void validate_header_magic(validate_fixture *state) {
+  state->header->magic = TEST_DEAD_MAGIC;
+  CHECK(validate_call(state, state->setup.name, NULL) == MPMC_SHM_CORRUPT);
+  state->header->magic = 0U;
+  CHECK(validate_call(state, state->setup.name, NULL) == MPMC_SHM_OK);
+  CHECK(validate_call(state, state->setup.name, &state->expected) ==
+        MPMC_SHM_BUSY);
+  __atomic_store_n(&state->header->magic, MPMC_SHM_MAGIC, __ATOMIC_RELEASE);
+}
+
+static void validate_live_record(validate_fixture *state) {
+  remove_setup *setup = &state->setup;
+  uint8_t zero = 0U;
+  CHECK(pwrite(setup->live_fd, &zero, sizeof(zero), 0) == 1);
+  CHECK(validate_call(state, setup->name, NULL) == MPMC_SHM_MISMATCH);
+  CHECK(mpmc_shm_write_live_record(
+            setup->live_fd, setup->live_nonce,
+            (live_record_fields){MPMC_SHM_LIVE_CREATING,
+                                 setup->names.public_hash}) == 1);
+  CHECK(mpmc_shm_write_live_record(
+            setup->live_fd, setup->live_nonce,
+            (live_record_fields){MPMC_SHM_LIVE_CREATING,
+                                 setup->names.public_hash + 1U}) == 1);
+  CHECK(validate_call(state, setup->name, NULL) == MPMC_SHM_MISMATCH);
+  CHECK(mpmc_shm_write_live_record(
+            setup->live_fd, setup->live_nonce,
+            (live_record_fields){MPMC_SHM_LIVE_CREATING,
+                                 setup->names.public_hash}) == 1);
+}
+
+static void validate_live_revalidation(validate_fixture *state) {
+  remove_setup *setup = &state->setup;
+  unlink_fixture_sidecar(setup->dir, setup->names.live);
+  CHECK(validate_call(state, setup->name, NULL) == MPMC_SHM_MISMATCH);
+  close(setup->live_fd);
+  setup->live_fd = mpmc_shm_open_sidecar(setup->dir_fd, setup->names.live);
+  CHECK(setup->live_fd >= 0);
+  state->live.fd = setup->live_fd;
+  CHECK(mpmc_shm_write_live_record(
+            setup->live_fd, setup->live_nonce,
+            (live_record_fields){MPMC_SHM_LIVE_CREATING,
+                                 setup->names.public_hash}) == 1);
+}
+
+static void validate_name_mismatch(validate_fixture *state) {
+  char other[TEST_BUFFER_BYTES];
+  CHECK(copy_text(other, sizeof(other), state->setup.name));
+  CHECK(copy_text(other + strlen(other), sizeof(other) - strlen(other), "x"));
+  CHECK(validate_call(state, other, NULL) == MPMC_SHM_MISMATCH);
+}
+
+static void validate_prefix_magic(validate_fixture *state) {
+  mpmc_shm_prefix *prefix = (mpmc_shm_prefix *)state->setup.map;
+  __atomic_store_n(&prefix->magic, 0U, __ATOMIC_RELEASE);
+  CHECK(validate_call(state, state->setup.name, NULL) == MPMC_SHM_CORRUPT);
+}
+
+static void test_remove_validate_edges(void) {
+  reset_faults();
+  validate_fixture state;
+  if (!open_validate_fixture(&state, "remove-validate")) {
+    return;
+  }
+  validate_ready(&state);
+  validate_version_mismatch(&state);
+  validate_abi_mismatch(&state);
+  validate_kernel_abi_mismatch(&state);
+  validate_kernel_abi64_mismatch(&state);
+  validate_mode_flags_mismatch(&state);
+  validate_atomic_abi_mismatch(&state);
+  validate_expected_nonce(&state);
+  validate_header_generation(&state);
+  validate_header_magic(&state);
+  validate_live_record(&state);
+  validate_live_revalidation(&state);
+  validate_name_mismatch(&state);
+  validate_prefix_magic(&state);
+  close_remove_setup(&state.setup);
+}
+
+typedef struct act_fixture {
+  remove_setup setup;
+  mpmc_shm_header header;
+} act_fixture;
+
+static remove_fds act_fds(const remove_setup *setup) {
+  remove_fds fds = {setup->shm_fd, setup->live_fd, setup->lock_fd,
+                    setup->dir_fd};
+  return fds;
+}
+
+static int open_act_fixture(act_fixture *state, const char *suffix) {
+  CHECK(open_remove_setup(&state->setup, suffix));
+  if (state->setup.shm_fd < 0) {
+    close_remove_setup(&state->setup);
+    return 0;
+  }
+  zero_bytes(&state->header, sizeof(state->header));
+  return 1;
+}
+
+static mpmc_shm_status act_call(act_fixture *state, remove_flags flags) {
+  return mpmc_shm_remove_act(&state->header, act_fds(&state->setup),
+                             &state->setup.anchor, &state->setup.names, flags);
+}
+
+static void check_act_flock_error(act_fixture *state) {
+  arm(FAULT_FLOCK, EIO);
+  CHECK(act_call(state, (remove_flags){1, 0}) == MPMC_SHM_IO);
+}
+
+static void check_act_bad_names(act_fixture *state) {
+  mpmc_shm_names bad_names;
+  copy_bytes(&bad_names, sizeof(bad_names), &state->setup.names);
+  CHECK(copy_text(bad_names.shm, sizeof(bad_names.shm), "invalid"));
+  CHECK(mpmc_shm_remove_act(&state->header, act_fds(&state->setup),
+                            &state->setup.anchor, &bad_names,
+                            (remove_flags){1, 0}) == MPMC_SHM_MISMATCH);
+}
+
+static void check_act_holder(act_fixture *state) {
+  CHECK(flock(state->setup.live_fd, LOCK_UN) == 0);
+  int holder = open_private_file(state->setup.dir, state->setup.names.live,
+                                 TEST_MODE_FILE_PRIVATE);
+  CHECK(holder >= 0);
+  if (holder < 0) {
+    return;
+  }
+  CHECK(flock(holder, LOCK_EX) == 0);
+  CHECK(act_call(state, (remove_flags){1, 0}) == MPMC_SHM_OK);
+  CHECK(state->header.removed == 1U);
+  state->header.removed = 0U;
+  CHECK(act_call(state, (remove_flags){0, 1}) == MPMC_SHM_VERSION_MISMATCH);
+  CHECK(act_call(state, (remove_flags){0, 0}) == MPMC_SHM_BUSY);
+  CHECK(flock(holder, LOCK_UN) == 0);
+  close(holder);
+}
+
+static void check_act_no_holder(act_fixture *state) {
+  CHECK(act_call(state, (remove_flags){1, 0}) == MPMC_SHM_OK);
+  CHECK(state->header.removed == 1U);
+  int present = mpmc_shm_open_existing(state->setup.names.shm);
+  CHECK(present < 0);
+  if (present >= 0) {
+    close(present);
+  }
+}
+
+static void check_act_not_ready(act_fixture *state) {
+  refresh_remove_object(&state->setup);
+  CHECK(state->setup.shm_fd >= 0);
+  state->header.removed = 0U;
+  CHECK(act_call(state, (remove_flags){0, 0}) == MPMC_SHM_OK);
+  CHECK(state->header.removed == 0U);
+}
+
+static void check_act_unlink_faults(act_fixture *state) {
+  refresh_remove_object(&state->setup);
+  CHECK(state->setup.shm_fd >= 0);
+  arm(FAULT_SHM_UNLINK, EIO);
+  CHECK(act_call(state, (remove_flags){1, 0}) == MPMC_SHM_IO);
+  arm(FAULT_SHM_UNLINK, ENOENT);
+  CHECK(act_call(state, (remove_flags){1, 0}) == MPMC_SHM_OK);
+}
+
+static void check_act_final_unlink(act_fixture *state) {
+  refresh_remove_object(&state->setup);
+  CHECK(state->setup.shm_fd >= 0);
+  CHECK(act_call(state, (remove_flags){1, 0}) == MPMC_SHM_OK);
+  int present = mpmc_shm_open_existing(state->setup.names.shm);
+  CHECK(present < 0);
+  if (present >= 0) {
+    close(present);
+  }
+}
+
+static void test_remove_act_edges(void) {
+  reset_faults();
+  act_fixture state;
+  if (!open_act_fixture(&state, "remove-act")) {
+    return;
+  }
+  check_act_flock_error(&state);
+  check_act_bad_names(&state);
+  check_act_holder(&state);
+  check_act_no_holder(&state);
+  check_act_not_ready(&state);
+  check_act_unlink_faults(&state);
+  check_act_final_unlink(&state);
+  close_remove_setup(&state.setup);
+}
+
+/* ---- recover: descriptor validation, locks, witness objects, public path ---- */
+
+static int create_preprefix_fixture(close_fixture *fixture,
+                                    const char *suffix) {
+  open_close_fixture(fixture, suffix);
+  if (fixture->channel == NULL) {
+    return 0;
+  }
+  mpmc_shm_test_corrupt_prefix(fixture->channel);
+  mpmc_shm_close(fixture->channel);
+  fixture->channel = NULL;
+  return 1;
+}
+
+static void write_prefix_magic(int descriptor) {
+  void *header_map = mmap(NULL, sizeof(uint64_t), PROT_READ | PROT_WRITE,
+                          MAP_SHARED, descriptor, 0);
+  CHECK(header_map != MAP_FAILED);
+  if (header_map != MAP_FAILED) {
+    uint64_t magic = MPMC_SHM_PREFIX_MAGIC;
+    copy_bytes(header_map, sizeof(magic), &magic);
+    (void)munmap(header_map, sizeof(magic));
+  }
+}
+
+static void check_recover_fd_fstat_faults(int descriptor) {
+  arm(FAULT_FSTAT, EIO);
+  CHECK(mpmc_shm_recover_validate_fd(descriptor) == MPMC_SHM_IO);
+  zero_bytes(&faults.stat, sizeof(faults.stat));
+  faults.stat.st_size = -1;
+  faults.stat_remaining = 1;
+  CHECK(mpmc_shm_recover_validate_fd(descriptor) == MPMC_SHM_IO);
+  faults.stat_remaining = 0;
+}
+
+static void check_recover_fd_sizes(int descriptor) {
+  CHECK(mpmc_shm_recover_validate_fd(descriptor) == MPMC_SHM_MISMATCH);
+  CHECK(ftruncate(descriptor, (off_t)(MPMC_SHM_RECOVERY_OFFSET +
+                                      sizeof(mpmc_shm_recovery_witness))) == 0);
+  CHECK(mpmc_shm_recover_validate_fd(descriptor) == MPMC_SHM_OK);
+}
+
+static void check_recover_fd_directory(void) {
+  char dir[MPMC_SHM_PATH_MAX];
+  CHECK(make_temp_dir(dir, sizeof(dir)) == 1);
+  int dir_fd = open_anchor_directory(dir);
+  CHECK(dir_fd >= 0);
+  if (dir_fd >= 0) {
+    CHECK(mpmc_shm_recover_validate_fd(dir_fd) == MPMC_SHM_PERMISSION);
+    close(dir_fd);
+  }
+  (void)rmdir(dir);
+}
+
+static void check_recover_fd_metadata_faults(int descriptor) {
+  zero_bytes(&faults.stat, sizeof(faults.stat));
+  faults.stat.st_mode = S_IFREG | TEST_MODE_FILE_PRIVATE;
+  faults.stat.st_uid = geteuid() + 1;
+  faults.stat.st_size = (off_t)TEST_SHM_MAP_BYTES;
+  faults.stat_remaining = 1;
+  CHECK(mpmc_shm_recover_validate_fd(descriptor) == MPMC_SHM_PERMISSION);
+  faults.stat.st_uid = geteuid();
+  faults.stat.st_mode = S_IFREG | TEST_MODE_FILE_SHARED;
+  faults.stat_remaining = 1;
+  CHECK(mpmc_shm_recover_validate_fd(descriptor) == MPMC_SHM_PERMISSION);
+  faults.stat_remaining = 0;
+}
+
+static void test_recover_validate_fd_edges(void) {
+  reset_faults();
+  int descriptor = make_temp_file();
+  CHECK(descriptor >= 0);
+  if (descriptor < 0) {
+    return;
+  }
+  check_recover_fd_fstat_faults(descriptor);
+  check_recover_fd_sizes(descriptor);
+  check_recover_fd_directory();
+  check_recover_fd_metadata_faults(descriptor);
+  close(descriptor);
+}
+
+static void check_recover_lock_outcomes(int first, int second) {
+  CHECK(mpmc_shm_recover_lock_live(first) == MPMC_SHM_OK);
+  CHECK(flock(first, LOCK_UN) == 0);
+  CHECK(flock(second, LOCK_EX) == 0);
+  CHECK(mpmc_shm_recover_lock_live(first) == MPMC_SHM_BUSY);
+  CHECK(flock(second, LOCK_UN) == 0);
+  arm(FAULT_FLOCK, EIO);
+  CHECK(mpmc_shm_recover_lock_live(first) == MPMC_SHM_IO);
+}
+
+static void check_recover_record_outcomes(int first) {
+  mpmc_shm_names names;
+  zero_bytes(&names, sizeof(names));
+  names.public_hash = TEST_RECORD_HASH;
+  uint8_t nonce[MPMC_SHM_NONCE_BYTES];
+  fill_bytes(TEST_PATTERN_C, nonce, sizeof(nonce));
+  mpmc_shm_live_record record;
+  zero_bytes(&record, sizeof(record));
+  CHECK(mpmc_shm_write_live_record(
+            first, nonce,
+            (live_record_fields){MPMC_SHM_LIVE_CREATING, names.public_hash}) ==
+        1);
+  CHECK(mpmc_shm_recover_record_valid(first, &names, &record) == 1);
+  CHECK(ftruncate(first, 0) == 0);
+  CHECK(mpmc_shm_recover_record_valid(first, &names, &record) == 0);
+  CHECK(mpmc_shm_write_live_record(
+            first, nonce,
+            (live_record_fields){MPMC_SHM_LIVE_CREATING,
+                                 names.public_hash + 1U}) == 1);
+  CHECK(mpmc_shm_recover_record_valid(first, &names, &record) == 0);
+  CHECK(mpmc_shm_write_live_record(
+            first, nonce,
+            (live_record_fields){MPMC_SHM_LIVE_COMMITTED, names.public_hash}) ==
+        1);
+  CHECK(mpmc_shm_recover_record_valid(first, &names, &record) == 0);
+}
+
+static void test_recover_lock_and_record_edges(void) {
+  reset_faults();
+  char dir[MPMC_SHM_PATH_MAX];
+  CHECK(make_temp_dir(dir, sizeof(dir)) == 1);
+  int first = open_private_file(dir, "recover-live", TEST_MODE_FILE_PRIVATE);
+  int second = open_private_file(dir, "recover-live", TEST_MODE_FILE_PRIVATE);
+  CHECK(first >= 0);
+  CHECK(second >= 0);
+  if (first >= 0 && second >= 0) {
+    check_recover_lock_outcomes(first, second);
+    check_recover_record_outcomes(first);
+  }
+  if (second >= 0) {
+    close(second);
+  }
+  if (first >= 0) {
+    close(first);
+  }
+  unlink_fixture_sidecar(dir, "recover-live");
+  (void)rmdir(dir);
+}
+
+typedef struct recover_object_fixture {
+  remove_setup setup;
+  mpmc_shm_live_record record;
+} recover_object_fixture;
+
+static int open_recover_object_fixture(recover_object_fixture *state,
+                                       const char *suffix) {
+  CHECK(open_remove_setup(&state->setup, suffix));
+  if (state->setup.shm_fd < 0) {
+    close_remove_setup(&state->setup);
+    return 0;
+  }
+  zero_bytes(&state->record, sizeof(state->record));
+  fill_bytes(TEST_PATTERN_A, state->setup.live_nonce,
+             sizeof(state->setup.live_nonce));
+  copy_bytes(state->record.nonce, sizeof(state->record.nonce),
+             state->setup.live_nonce);
+  return 1;
+}
+
+static void prepare_recover_object(recover_object_fixture *state) {
+  refresh_remove_object(&state->setup);
+  CHECK(state->setup.shm_fd >= 0);
+  CHECK(mpmc_shm_write_recovery_witness(
+            state->setup.shm_fd, state->setup.live_nonce,
+            state->setup.anchor.nonce, state->setup.names.public_hash) == 1);
+}
+
+static void check_recover_object_success(recover_object_fixture *state) {
+  prepare_recover_object(state);
+  CHECK(mpmc_shm_recover_object(state->setup.shm_fd, &state->record,
+                                &state->setup.anchor,
+                                &state->setup.names) == MPMC_SHM_OK);
+  int present = mpmc_shm_open_existing(state->setup.names.shm);
+  CHECK(present < 0);
+  if (present >= 0) {
+    close(present);
+  }
+}
+
+static void check_recover_object_mismatches(recover_object_fixture *state) {
+  prepare_recover_object(state);
+  state->record.nonce[0] ^= 1U;
+  CHECK(mpmc_shm_recover_object(state->setup.shm_fd, &state->record,
+                                &state->setup.anchor,
+                                &state->setup.names) == MPMC_SHM_MISMATCH);
+  state->record.nonce[0] ^= 1U;
+  mpmc_shm_anchor_info bad_anchor;
+  copy_bytes(&bad_anchor, sizeof(bad_anchor), &state->setup.anchor);
+  bad_anchor.nonce[0] ^= 1U;
+  CHECK(mpmc_shm_recover_object(state->setup.shm_fd, &state->record,
+                                &bad_anchor,
+                                &state->setup.names) == MPMC_SHM_MISMATCH);
+  mpmc_shm_names bad_names;
+  copy_bytes(&bad_names, sizeof(bad_names), &state->setup.names);
+  bad_names.public_hash ^= 1U;
+  CHECK(mpmc_shm_recover_object(state->setup.shm_fd, &state->record,
+                                &state->setup.anchor,
+                                &bad_names) == MPMC_SHM_MISMATCH);
+}
+
+static void check_recover_object_still_named(recover_object_fixture *state) {
+  prepare_recover_object(state);
+  (void)shm_unlink(state->setup.names.shm);
+  CHECK(mpmc_shm_recover_object(state->setup.shm_fd, &state->record,
+                                &state->setup.anchor,
+                                &state->setup.names) == MPMC_SHM_MISMATCH);
+}
+
+static void check_recover_object_prefix(recover_object_fixture *state) {
+  prepare_recover_object(state);
+  write_prefix_magic(state->setup.shm_fd);
+  CHECK(mpmc_shm_recover_object(state->setup.shm_fd, &state->record,
+                                &state->setup.anchor,
+                                &state->setup.names) == MPMC_SHM_CORRUPT);
+}
+
+static void check_recover_object_unlink_faults(recover_object_fixture *state) {
+  prepare_recover_object(state);
+  arm(FAULT_SHM_UNLINK, EIO);
+  CHECK(mpmc_shm_recover_object(state->setup.shm_fd, &state->record,
+                                &state->setup.anchor,
+                                &state->setup.names) == MPMC_SHM_IO);
+  int present = mpmc_shm_open_existing(state->setup.names.shm);
+  CHECK(present >= 0);
+  if (present >= 0) {
+    close(present);
+  }
+  arm(FAULT_SHM_UNLINK, ENOENT);
+  CHECK(mpmc_shm_recover_object(state->setup.shm_fd, &state->record,
+                                &state->setup.anchor,
+                                &state->setup.names) == MPMC_SHM_OK);
+}
+
+static void check_recover_object_mmap_fault(recover_object_fixture *state) {
+  prepare_recover_object(state);
+  arm(FAULT_MMAP, ENOMEM);
+  CHECK(mpmc_shm_recover_object(state->setup.shm_fd, &state->record,
+                                &state->setup.anchor,
+                                &state->setup.names) == MPMC_SHM_IO);
+}
+
+static void test_recover_object_edges(void) {
+  reset_faults();
+  recover_object_fixture state;
+  if (!open_recover_object_fixture(&state, "recover-object")) {
+    return;
+  }
+  check_recover_object_success(&state);
+  check_recover_object_mismatches(&state);
+  check_recover_object_still_named(&state);
+  check_recover_object_prefix(&state);
+  check_recover_object_unlink_faults(&state);
+  check_recover_object_mmap_fault(&state);
+  close_remove_setup(&state.setup);
+}
+
+static void run_recover_success_case(void) {
+  close_fixture fixture;
+  char internal[MPMC_SHM_NAME_SHM_BYTES];
+  mpmc_shm_status error = MPMC_SHM_OK;
+  if (!create_preprefix_fixture(&fixture, "recover-success")) {
+    close_fixture_destroy(&fixture);
+    return;
+  }
+  CHECK(mpmc_shm_test_internal_name(fixture.name, internal, sizeof(internal)) ==
+        MPMC_SHM_OK);
+  CHECK(mpmc_shm_recover(fixture.name, &error) == MPMC_SHM_OK);
+  CHECK(error == MPMC_SHM_OK);
+  int present = mpmc_shm_open_existing(internal);
+  CHECK(present < 0);
+  if (present >= 0) {
+    close(present);
+  }
+  close_fixture_destroy(&fixture);
+}
+
+static void run_recover_missing_case(void) {
+  close_fixture fixture;
+  char internal[MPMC_SHM_NAME_SHM_BYTES];
+  mpmc_shm_status error = MPMC_SHM_OK;
+  if (!create_preprefix_fixture(&fixture, "recover-missing")) {
+    close_fixture_destroy(&fixture);
+    return;
+  }
+  CHECK(mpmc_shm_test_internal_name(fixture.name, internal, sizeof(internal)) ==
+        MPMC_SHM_OK);
+  (void)shm_unlink(internal);
+  CHECK(mpmc_shm_recover(fixture.name, &error) == MPMC_SHM_NOT_FOUND);
+  CHECK(error == MPMC_SHM_NOT_FOUND);
+  close_fixture_destroy(&fixture);
+}
+
+static void run_recover_open_permission_case(void) {
+  close_fixture fixture;
+  mpmc_shm_status error = MPMC_SHM_OK;
+  if (!create_preprefix_fixture(&fixture, "recover-permission")) {
+    close_fixture_destroy(&fixture);
+    return;
+  }
+  arm(FAULT_SHM_OPEN, EACCES);
+  CHECK(mpmc_shm_recover(fixture.name, &error) == MPMC_SHM_PERMISSION);
+  CHECK(error == MPMC_SHM_PERMISSION);
+  close_fixture_destroy(&fixture);
+}
+
+static void run_recover_short_object_case(void) {
+  close_fixture fixture;
+  char internal[MPMC_SHM_NAME_SHM_BYTES];
+  mpmc_shm_status error = MPMC_SHM_OK;
+  if (!create_preprefix_fixture(&fixture, "recover-short")) {
+    close_fixture_destroy(&fixture);
+    return;
+  }
+  CHECK(mpmc_shm_test_internal_name(fixture.name, internal, sizeof(internal)) ==
+        MPMC_SHM_OK);
+  CHECK(reset_named_shm(internal, TEST_SHM_HEADER_ONLY_BYTES) == 0);
+  CHECK(mpmc_shm_recover(fixture.name, &error) == MPMC_SHM_MISMATCH);
+  CHECK(error == MPMC_SHM_MISMATCH);
+  close_fixture_destroy(&fixture);
+}
+
+static void run_recover_record_state_case(void) {
+  close_fixture fixture;
+  mpmc_shm_status error = MPMC_SHM_OK;
+  if (!create_preprefix_fixture(&fixture, "recover-state")) {
+    close_fixture_destroy(&fixture);
+    return;
+  }
+  int live_fd =
+      open_private_file(fixture.dir, fixture.live_name, TEST_MODE_FILE_PRIVATE);
+  CHECK(live_fd >= 0);
+  if (live_fd >= 0) {
+    mpmc_shm_live_record record;
+    zero_bytes(&record, sizeof(record));
+    CHECK(mpmc_shm_read_live_record(live_fd, &record) == 1);
+    CHECK(mpmc_shm_write_live_record(
+              live_fd, record.nonce,
+              (live_record_fields){MPMC_SHM_LIVE_COMMITTED,
+                                   record.name_hash}) == 1);
+    close(live_fd);
+  }
+  CHECK(mpmc_shm_recover(fixture.name, &error) == MPMC_SHM_MISMATCH);
+  CHECK(error == MPMC_SHM_MISMATCH);
+  close_fixture_destroy(&fixture);
+}
+
+static void run_recover_anchor_revalidate_case(void) {
+  close_fixture fixture;
+  mpmc_shm_status error = MPMC_SHM_OK;
+  if (!create_preprefix_fixture(&fixture, "recover-anchor")) {
+    close_fixture_destroy(&fixture);
+    return;
+  }
+  /* open_namespace_lock revalidates the anchor too.  Skip that stat and fail
+   * the caller's second revalidation. */
+#if defined(__APPLE__)
+  faults.skip[FAULT_STAT] = 1;
+#else
+  faults.skip[FAULT_STAT] = 2;
+#endif
+  faults.remaining[FAULT_STAT] = 1;
+  faults.error[FAULT_STAT] = EIO;
+  CHECK(mpmc_shm_recover(fixture.name, &error) == MPMC_SHM_MISMATCH);
+  CHECK(error == MPMC_SHM_MISMATCH);
+  faults.skip[FAULT_STAT] = 0;
+  faults.remaining[FAULT_STAT] = 0;
+  close_fixture_destroy(&fixture);
+}
+
+static void run_recover_build_names_case(void) {
+  close_fixture fixture;
+  mpmc_shm_status error = MPMC_SHM_OK;
+  if (!create_preprefix_fixture(&fixture, "recover-build")) {
+    close_fixture_destroy(&fixture);
+    return;
+  }
+#if defined(__APPLE__)
+  arm(FAULT_SYSCONF, EIO);
+#else
+  arm_after(FAULT_OPEN, ENOENT);
+#endif
+  CHECK(mpmc_shm_recover(fixture.name, &error) == MPMC_SHM_UNSUPPORTED);
+  CHECK(error == MPMC_SHM_UNSUPPORTED);
+  close_fixture_destroy(&fixture);
+}
+
+static void run_recover_open_live_case(void) {
+  close_fixture fixture;
+  mpmc_shm_status error = MPMC_SHM_OK;
+  if (!create_preprefix_fixture(&fixture, "recover-live-open")) {
+    close_fixture_destroy(&fixture);
+    return;
+  }
+  faults.skip[FAULT_OPENAT] = TEST_SKIP_OPENAT_LIVE;
+  faults.remaining[FAULT_OPENAT] = 1;
+  faults.error[FAULT_OPENAT] = ENOENT;
+  CHECK(mpmc_shm_recover(fixture.name, &error) == MPMC_SHM_NOT_FOUND);
+  CHECK(error == MPMC_SHM_NOT_FOUND);
+  faults.skip[FAULT_OPENAT] = 0;
+  faults.remaining[FAULT_OPENAT] = 0;
+  close_fixture_destroy(&fixture);
+}
+
+static void run_recover_lock_busy_case(void) {
+  close_fixture fixture;
+  mpmc_shm_status error = MPMC_SHM_OK;
+  if (!create_preprefix_fixture(&fixture, "recover-busy")) {
+    close_fixture_destroy(&fixture);
+    return;
+  }
+  int holder =
+      open_private_file(fixture.dir, fixture.live_name, TEST_MODE_FILE_PRIVATE);
+  CHECK(holder >= 0);
+  if (holder >= 0) {
+    CHECK(flock(holder, LOCK_EX) == 0);
+    CHECK(mpmc_shm_recover(fixture.name, &error) == MPMC_SHM_BUSY);
+    CHECK(error == MPMC_SHM_BUSY);
+    CHECK(flock(holder, LOCK_UN) == 0);
+    close(holder);
+  }
+  close_fixture_destroy(&fixture);
+}
+
+static void run_recover_live_revalidate_case(void) {
+  close_fixture fixture;
+  mpmc_shm_status error = MPMC_SHM_OK;
+  if (!create_preprefix_fixture(&fixture, "recover-revalidate")) {
+    close_fixture_destroy(&fixture);
+    return;
+  }
+  faults.skip[FAULT_FSTATFS] = TEST_SKIP_FSTATFS_LIVE;
+  faults.remaining[FAULT_FSTATFS] = 1;
+  faults.error[FAULT_FSTATFS] = EIO;
+  CHECK(mpmc_shm_recover(fixture.name, &error) == MPMC_SHM_MISMATCH);
+  CHECK(error == MPMC_SHM_MISMATCH);
+  faults.skip[FAULT_FSTATFS] = 0;
+  faults.remaining[FAULT_FSTATFS] = 0;
+  close_fixture_destroy(&fixture);
+}
+
+static void run_recover_anchor_resolve_case(void) {
+  close_fixture fixture;
+  mpmc_shm_status error = MPMC_SHM_OK;
+  if (!create_preprefix_fixture(&fixture, "recover-resolve")) {
+    close_fixture_destroy(&fixture);
+    return;
+  }
+  test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", "relative");
+  CHECK(mpmc_shm_recover(fixture.name, &error) == MPMC_SHM_IO);
+  CHECK(error == MPMC_SHM_IO);
+  test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", fixture.dir);
+  close_fixture_destroy(&fixture);
+}
+
+static void test_recover_public_paths(void) {
+  reset_faults();
+  mpmc_shm_status error = MPMC_SHM_OK;
+  CHECK(mpmc_shm_recover("bad/name", &error) == MPMC_SHM_INVALID_NAME);
+  CHECK(error == MPMC_SHM_INVALID_NAME);
+  run_recover_success_case();
+  run_recover_missing_case();
+  run_recover_open_permission_case();
+  run_recover_short_object_case();
+  run_recover_record_state_case();
+  run_recover_anchor_revalidate_case();
+  run_recover_build_names_case();
+  run_recover_open_live_case();
+  run_recover_lock_busy_case();
+  run_recover_live_revalidate_case();
+  run_recover_anchor_resolve_case();
+}
+
 static void fill_valid_prefix(mpmc_shm_prefix *prefix, const char *name,
                               const uint8_t anchor_nonce[MPMC_SHM_NONCE_BYTES],
                               const uint8_t live_nonce[MPMC_SHM_NONCE_BYTES],
@@ -3789,6 +5440,24 @@ int main(void) {
   test_validate_shm_fd_edges();
   test_open_existing_cloexec_failure();
   test_format_failure_edges();
+  test_close_last_object();
+  test_close_invalid_handles();
+  test_close_open_dir_edges();
+  test_close_open_lock_edges();
+  test_close_live_identity_edges();
+  test_close_read_object_name_edges();
+  test_close_object_matches_edges();
+  test_close_object_missing_sizes();
+  test_close_last_object_edges();
+  test_last_close_attempt_edges();
+  test_remove_public_paths();
+  test_remove_revalidate_edges();
+  test_remove_validate_edges();
+  test_remove_act_edges();
+  test_recover_validate_fd_edges();
+  test_recover_lock_and_record_edges();
+  test_recover_object_edges();
+  test_recover_public_paths();
   test_prefix_validation_edges();
   test_prefix_identity_and_header_matching();
   test_queue_validation_edges();
