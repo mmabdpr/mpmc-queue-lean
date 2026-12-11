@@ -123,22 +123,23 @@ below. Unit rows are the preferred baseline. Process rows report cross-process
 tests separately; the Rust unit row excludes `cross_process` tests, while the C
 and C# process rows are isolated test selections.
 
-| Area         | Scope                                  | Command                    | Lines               | Branches           |
-| ------------ | -------------------------------------- | -------------------------- | ------------------- | ------------------ |
-| C unit       | `bindings/c/include`, `bindings/c/src` | `tools/coverage.sh c`      | 75.53% (2151/2848)  | 57.08% (818/1433)  |
-| C process    | `shm_process` only                     | `tools/coverage.sh c`      | 48.86% (1289/2638)  | 28.72% (386/1344)  |
-| C++ unit     | `bindings/cpp/include`                 | `tools/coverage.sh cpp`    | 82.71% (1263/1527)  | 72.04% (389/540)   |
-| Rust unit    | `bindings/rust/src`                    | `tools/coverage.sh rust`   | 100.00% (1594/1594) | not emitted        |
-| Rust process | `cross_process` tests only             | `tools/coverage.sh rust`   | 11.86% (189/1594)   | not emitted        |
-| C# unit      | `bindings/csharp/Mpmc.Lean`            | `tools/coverage.sh csharp` | 77.82% (1133/1456)  | 64.47% (381/591)   |
-| C# process   | `ProcessTests` only                    | `tools/coverage.sh csharp` | 16.35% (238/1456)   | 12.18% (72/591)    |
-| Python       | `tools/*.py`                           | `tools/coverage.sh python` | 59.99% (5595/9326)  | 51.19% (1720/3360) |
-| Lean         | `Mpmc/**`, `verification/**`           | `tools/coverage.sh lean`   | not measured        | not measured       |
-| Shell        | 18 tracked `tools/**/*.sh` scripts     | `tools/coverage.sh shell`  | per-script policy   | per-script policy  |
+| Area         | Scope                                  | Command                    | Lines                | Branches           |
+| ------------ | -------------------------------------- | -------------------------- | -------------------- | ------------------ |
+| C unit       | `bindings/c/include`, `bindings/c/src` | `tools/coverage.sh c`      | 75.53% (2151/2848)   | 57.08% (818/1433)  |
+| C process    | `shm_process` only                     | `tools/coverage.sh c`      | 48.86% (1289/2638)   | 28.72% (386/1344)  |
+| C++ unit     | `bindings/cpp/include`                 | `tools/coverage.sh cpp`    | 82.71% (1263/1527)   | 72.04% (389/540)   |
+| Rust unit    | `bindings/rust/src`                    | `tools/coverage.sh rust`   | 100.00% (1594/1594)  | not emitted        |
+| Rust process | `cross_process` tests only             | `tools/coverage.sh rust`   | 11.86% (189/1594)    | not emitted        |
+| C# unit      | `bindings/csharp/Mpmc.Lean`            | `tools/coverage.sh csharp` | 77.82% (1133/1456)   | 64.47% (381/591)   |
+| C# process   | `ProcessTests` only                    | `tools/coverage.sh csharp` | 16.35% (238/1456)    | 12.18% (72/591)    |
+| Python       | `tools/*.py`                           | `tools/coverage.sh python` | 82.49% (11491/13930) | 86.48% (2987/3454) |
+| Lean         | `Mpmc/**`, `verification/**`           | `tools/coverage.sh lean`   | not measured         | not measured       |
+| Shell        | 19 tracked `tools/**/*.sh` scripts     | `tools/coverage.sh shell`  | per-script policy    | per-script policy  |
 
 The C rows were remeasured after the suppression and generated-code policy
-landed, and the Rust rows after the in-crate unit tests landed. The remaining
-rows are the preceding full-run snapshot and move on the next
+landed, and the Rust rows after the in-crate unit tests landed. The Python row
+was remeasured after the release-helper fixtures landed. The remaining rows are
+the preceding full-run snapshot and move on the next
 `tools/coverage.sh all`.
 
 The C process test contributes no line or branch that the unit suite does not
@@ -228,7 +229,7 @@ and `src/shm.rs`.
 | `tools/document_reference.py`      | 100.00% (128/128)  | 96.43% (27/28)   |
 | `tools/package_rust_cargo.py`      | 0.00% (0/21)       | 0.00% (0/6)      |
 | `tools/parse_nats_varz.py`         | 70.83% (51/72)     | 63.64% (14/22)   |
-| `tools/release.py`                 | 0.00% (0/265)      | 0.00% (0/74)     |
+| `tools/release.py`                 | 100.00% (499/499)  | 100.00% (88/88)  |
 | `tools/summarize_large_compare.py` | 59.92% (453/756)   | 46.36% (153/330) |
 
 ## Exclusions
@@ -330,7 +331,7 @@ has exactly one disposition:
 - **Integration**: an end-to-end build, install, pack, or release driver run by the named workflow.
 - **Benchmark**: an opt-in measurement driver with no correctness claim.
 
-The 18 tracked scripts are enumerated below. `tools/coverage.sh shell` prints
+The 19 tracked scripts are enumerated below. `tools/coverage.sh shell` prints
 this table and fails if the tracked `tools/*.sh` and `tools/**/*.sh` paths no
 longer match the listed rows, so a new script cannot arrive without a
 disposition. There is no blanket `tools/*.sh` exclusion and no shell threshold.
@@ -343,6 +344,7 @@ disposition. There is no blanket `tools/*.sh` exclusion and no shell threshold.
 | `tools/check_shm_atomics.sh`     | Gate runner     | `python3 tools/check_ci_guards.py atomics` in the Linux and macOS workflows.             |
 | `tools/clang_format.sh`          | Gate runner     | Pinned `clang-format` check in the Quality workflow.                                     |
 | `tools/coverage.sh`              | Gate runner     | `tools/coverage.sh selftest` self-checks it; every measured lane runs it.                |
+| `tools/coverage/rust_branch.sh`  | Gate runner     | Rust branch coverage lane in CI; enforces 100% line and branch coverage.                 |
 | `tools/install.sh`               | Integration     | Install step in the Linux, macOS, and release workflows.                                 |
 | `tools/pack_csharp.sh`           | Integration     | Invoked by `tools/package_smoke.sh` and the C# package lane.                             |
 | `tools/package_rust.sh`          | Integration     | Packaging step in the Linux, macOS, and release workflows.                               |

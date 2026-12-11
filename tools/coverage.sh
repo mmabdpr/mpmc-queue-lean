@@ -556,6 +556,7 @@ EOF
     run "$python_bin" "$root/tools/bench_large_compare.py" --selftest
     run "$python_bin" "$root/tools/coverage_summary.py" --selftest
     run "$python_bin" "$root/tools/coverage_summary.py" --suppressions-selftest
+    run "$python_bin" "$root/tools/release.py" --selftest
     run "$root/tools/test_bench_summary.sh"
   )
   "$coverage_bin" combine --rcfile="$rc"
@@ -586,6 +587,7 @@ tools/bench_shm.sh|benchmark|manual shared-memory benchmark driver; preregistere
 tools/check_shm_atomics.sh|gate runner|executed by python3 tools/check_ci_guards.py atomics in CI
 tools/clang_format.sh|gate runner|executed by the pinned clang-format step in the Quality workflow
 tools/coverage.sh|gate runner|self-checks with tools/coverage.sh selftest and runs every measured lane
+tools/coverage/rust_branch.sh|gate runner|executed by the Rust branch coverage lane in CI
 tools/install.sh|integration|exercised by the install steps in the Linux, macOS, and release workflows
 tools/pack_csharp.sh|integration|invoked by tools/package_smoke.sh and the C# package lane
 tools/package_rust.sh|integration|exercised by the Linux, macOS, and release workflows
