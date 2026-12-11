@@ -104,11 +104,11 @@ cc_library(
 cc_library(
     name = "shm_internals_source",
     testonly = True,
-    textual_hdrs = ["src/mpmc_shm.c"],
     hdrs = _HDRS,
     defines = ["MPMC_SHM_TESTING=1"],
     includes = ["include"],
     linkopts = LINKOPTS,
+    textual_hdrs = ["src/mpmc_shm.c"],
     deps = ["//bindings/c/test_support:hooks"],
 )
 
