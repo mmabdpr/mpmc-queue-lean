@@ -69,35 +69,41 @@ static int check_message(const test_message *message, uint64_t sequence) {
 
 static int check_forked_operations(mpmc_shm *inherited,
                                    mpmc_shm_ticket *inherited_ticket) {
-  if (mpmc_shm_send(inherited, "x", 1) != MPMC_SHM_FORKED) {
+  mpmc_shm_message msg;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+  memset(&msg, 0, sizeof(msg));
+  mpmc_shm_message fake;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+  memset(&fake, 0, sizeof(fake));
+  fake.owner = inherited;
+  fake.slot = 0;
+
+  const mpmc_shm_status sent = mpmc_shm_send(inherited, "x", 1);
+  const mpmc_shm_status received = mpmc_shm_try_recv(inherited, &msg);
+  const mpmc_shm_status published =
+      mpmc_shm_publish(inherited, inherited_ticket, 0);
+  const mpmc_shm_status cancelled =
+      mpmc_shm_cancel(inherited, inherited_ticket);
+  const mpmc_shm_status released = mpmc_shm_release(inherited, &fake);
+  const mpmc_shm_status requeued = mpmc_shm_requeue(inherited, &fake);
+
+  if (sent != MPMC_SHM_FORKED) {
     return 1;
   }
-  {
-    mpmc_shm_message msg;
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
-    memset(&msg, 0, sizeof(msg));
-    if (mpmc_shm_try_recv(inherited, &msg) != MPMC_SHM_FORKED) {
-      return 1;
-    }
-  }
-  if (mpmc_shm_publish(inherited, inherited_ticket, 0) != MPMC_SHM_FORKED) {
+  if (received != MPMC_SHM_FORKED) {
     return 1;
   }
-  if (mpmc_shm_cancel(inherited, inherited_ticket) != MPMC_SHM_FORKED) {
+  if (published != MPMC_SHM_FORKED) {
     return 1;
   }
-  {
-    mpmc_shm_message fake;
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
-    memset(&fake, 0, sizeof(fake));
-    fake.owner = inherited;
-    fake.slot = 0;
-    if (mpmc_shm_release(inherited, &fake) != MPMC_SHM_FORKED) {
-      return 1;
-    }
-    if (mpmc_shm_requeue(inherited, &fake) != MPMC_SHM_FORKED) {
-      return 1;
-    }
+  if (cancelled != MPMC_SHM_FORKED) {
+    return 1;
+  }
+  if (released != MPMC_SHM_FORKED) {
+    return 1;
+  }
+  if (requeued != MPMC_SHM_FORKED) {
+    return 1;
   }
   return 0;
 }
@@ -231,21 +237,26 @@ static int check_child_exit(pid_t pid) {
 
 static void run_producer_handshake(mpmc_shm *parent, int ready_fd) {
   int ready = read_ready(ready_fd);
-  CHECK(ready);
+  int produced = 0;
   if (ready) {
-    CHECK(parent_produce(parent) == 0);
+    produced = parent_produce(parent);
   }
+  CHECK(ready);
+  CHECK(produced == 0);
 }
 
 // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
 static void finish_process(mpmc_shm *parent, mpmc_shm_ticket *ticket,
                            const char *name, pid_t pid) {
-  CHECK(check_child_exit(pid) == 0);
+  const int child_exited = check_child_exit(pid);
   /* The child's forked publish/cancel attempts must leave the parent's
    * reservation intact. */
-  CHECK(mpmc_shm_cancel(parent, ticket) == MPMC_SHM_OK);
+  const mpmc_shm_status cancelled = mpmc_shm_cancel(parent, ticket);
   mpmc_shm_close(parent);
-  CHECK(mpmc_shm_remove(name, NULL) == MPMC_SHM_NOT_FOUND);
+  const mpmc_shm_status removed = mpmc_shm_remove(name, NULL);
+  CHECK(child_exited == 0);
+  CHECK(cancelled == MPMC_SHM_OK);
+  CHECK(removed == MPMC_SHM_NOT_FOUND);
 }
 
 int main(void) {

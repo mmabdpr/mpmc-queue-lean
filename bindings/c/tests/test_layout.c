@@ -100,32 +100,40 @@ static int check_init_geometry_rejections(void) {
   mpmc_queue *queue = (mpmc_queue *)scratch;
   const uint64_t max_capacity = MPMC_MAX_CAPACITY;
   const uint64_t too_high_limit = (UINT64_C(1) << MPMC_LIMIT_SHIFT) - 3U;
-  if (mpmc_init_in_place(NULL, (mpmc_init_geometry){4, 3, GEOMETRY_LIMIT}) !=
-      0) {
+  const int null_rejected =
+      mpmc_init_in_place(NULL, (mpmc_init_geometry){4, 3, GEOMETRY_LIMIT});
+  const int zero_mask_rejected =
+      mpmc_init_in_place(queue, (mpmc_init_geometry){1, 0, GEOMETRY_LIMIT});
+  const int high_capacity_rejected = mpmc_init_in_place(
+      queue,
+      (mpmc_init_geometry){max_capacity + 1U, max_capacity, GEOMETRY_LIMIT});
+  const int unaligned_capacity_rejected =
+      mpmc_init_in_place(queue, (mpmc_init_geometry){3, 2, GEOMETRY_LIMIT});
+  const int short_capacity_rejected =
+      mpmc_init_in_place(queue, (mpmc_init_geometry){4, 2, GEOMETRY_LIMIT});
+  const int zero_limit_rejected =
+      mpmc_init_in_place(queue, (mpmc_init_geometry){4, 3, 0});
+  const int high_limit_rejected =
+      mpmc_init_in_place(queue, (mpmc_init_geometry){4, 3, too_high_limit});
+  if (null_rejected != 0) {
     return 1;
   }
-  if (mpmc_init_in_place(queue, (mpmc_init_geometry){1, 0, GEOMETRY_LIMIT}) !=
-      0) {
+  if (zero_mask_rejected != 0) {
     return 1;
   }
-  if (mpmc_init_in_place(queue,
-                         (mpmc_init_geometry){max_capacity + 1U, max_capacity,
-                                              GEOMETRY_LIMIT}) != 0) {
+  if (high_capacity_rejected != 0) {
     return 1;
   }
-  if (mpmc_init_in_place(queue, (mpmc_init_geometry){3, 2, GEOMETRY_LIMIT}) !=
-      0) {
+  if (unaligned_capacity_rejected != 0) {
     return 1;
   }
-  if (mpmc_init_in_place(queue, (mpmc_init_geometry){4, 2, GEOMETRY_LIMIT}) !=
-      0) {
+  if (short_capacity_rejected != 0) {
     return 1;
   }
-  if (mpmc_init_in_place(queue, (mpmc_init_geometry){4, 3, 0}) != 0) {
+  if (zero_limit_rejected != 0) {
     return 1;
   }
-  if (mpmc_init_in_place(queue, (mpmc_init_geometry){4, 3, too_high_limit}) !=
-      0) {
+  if (high_limit_rejected != 0) {
     return 1;
   }
   return 0;

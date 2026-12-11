@@ -209,22 +209,28 @@ static void run_size_handshake(mpmc_shm *parent, uint8_t *buffer,
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to ssize_t
   ssize_t got = read(ready_pipe[0], &ready, 1);
   close(ready_pipe[0]);
-  CHECK(got == 1 && ready == 1);
-  if (got == 1 && ready == 1) {
-    CHECK(parent_produce(parent, buffer,
-                         (produce_spec){test->slot_size, test->count}) == 0);
+  const int handshake_ok = got == 1 && ready == 1;
+  int produced = 0;
+  if (handshake_ok) {
+    produced = parent_produce(parent, buffer,
+                              (produce_spec){test->slot_size, test->count});
   }
+  CHECK(handshake_ok);
+  CHECK(produced == 0);
 }
 
 // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
 static void finish_size_case(pid_t pid, mpmc_shm *parent, uint8_t *buffer,
                              const char *name) {
   int child_status = 0;
-  CHECK(waitpid(pid, &child_status, 0) == pid);
-  CHECK(WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0);
+  const pid_t waited = waitpid(pid, &child_status, 0);
+  const int child_ok =
+      WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0;
   free(buffer);
   mpmc_shm_close(parent);
   (void)mpmc_shm_remove(name, NULL);
+  CHECK(waited == pid);
+  CHECK(child_ok);
 }
 
 static void run_case(const size_case *test) {

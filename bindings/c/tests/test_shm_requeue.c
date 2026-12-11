@@ -58,10 +58,15 @@ static void receive_text(mpmc_shm *channel, const char *expected) {
   mpmc_shm_message message;
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&message, 0, sizeof(message));
-  CHECK_STATUS(mpmc_shm_try_recv(channel, &message), MPMC_SHM_OK);
-  CHECK(message.len == strlen(expected));
-  CHECK(message.len == 0 || memcmp(message.data, expected, message.len) == 0);
-  CHECK_STATUS(mpmc_shm_release(channel, &message), MPMC_SHM_OK);
+  const mpmc_shm_status received = mpmc_shm_try_recv(channel, &message);
+  const int length_ok = message.len == strlen(expected);
+  const int payload_ok =
+      message.len == 0 || memcmp(message.data, expected, message.len) == 0;
+  const mpmc_shm_status released = mpmc_shm_release(channel, &message);
+  CHECK_STATUS(received, MPMC_SHM_OK);
+  CHECK(length_ok);
+  CHECK(payload_ok);
+  CHECK_STATUS(released, MPMC_SHM_OK);
 }
 
 static void requeue_alpha(mpmc_shm *channel, uint64_t *original_slot,
@@ -72,24 +77,34 @@ static void requeue_alpha(mpmc_shm *channel, uint64_t *original_slot,
   mpmc_shm_message alpha;
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&alpha, 0, sizeof(alpha));
-  CHECK_STATUS(mpmc_shm_try_recv(channel, &alpha), MPMC_SHM_OK);
-  CHECK(alpha.len == 5);
+  const mpmc_shm_status received = mpmc_shm_try_recv(channel, &alpha);
+  const int length_ok = alpha.len == 5;
   *original_slot = alpha.slot;
   *original = alpha.data;
-  CHECK(memcmp(alpha.data, "alpha", 5) == 0);
-  CHECK_STATUS(mpmc_shm_requeue(channel, &alpha), MPMC_SHM_OK);
-  CHECK(alpha.owner == NULL);
-  CHECK(alpha.data == NULL);
+  const int payload_ok = memcmp(alpha.data, "alpha", 5) == 0;
+  const mpmc_shm_status requeued = mpmc_shm_requeue(channel, &alpha);
+  const int owner_cleared = alpha.owner == NULL;
+  const int data_cleared = alpha.data == NULL;
+  CHECK_STATUS(received, MPMC_SHM_OK);
+  CHECK(length_ok);
+  CHECK(payload_ok);
+  CHECK_STATUS(requeued, MPMC_SHM_OK);
+  CHECK(owner_cleared);
+  CHECK(data_cleared);
 }
 
 static void check_beta_first(mpmc_shm *channel) {
   mpmc_shm_message beta;
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&beta, 0, sizeof(beta));
-  CHECK_STATUS(mpmc_shm_try_recv(channel, &beta), MPMC_SHM_OK);
-  CHECK(beta.len == 4);
-  CHECK(memcmp(beta.data, "beta", 4) == 0);
-  CHECK_STATUS(mpmc_shm_release(channel, &beta), MPMC_SHM_OK);
+  const mpmc_shm_status received = mpmc_shm_try_recv(channel, &beta);
+  const int length_ok = beta.len == 4;
+  const int payload_ok = memcmp(beta.data, "beta", 4) == 0;
+  const mpmc_shm_status released = mpmc_shm_release(channel, &beta);
+  CHECK_STATUS(received, MPMC_SHM_OK);
+  CHECK(length_ok);
+  CHECK(payload_ok);
+  CHECK_STATUS(released, MPMC_SHM_OK);
 }
 
 static void check_alpha_after_requeue(mpmc_shm *channel, uint64_t original_slot,
@@ -97,12 +112,18 @@ static void check_alpha_after_requeue(mpmc_shm *channel, uint64_t original_slot,
   mpmc_shm_message again;
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&again, 0, sizeof(again));
-  CHECK_STATUS(mpmc_shm_try_recv(channel, &again), MPMC_SHM_OK);
-  CHECK(again.len == 5);
-  CHECK(again.slot == original_slot);
-  CHECK(again.data == original);
-  CHECK(memcmp(again.data, "alpha", 5) == 0);
-  CHECK_STATUS(mpmc_shm_release(channel, &again), MPMC_SHM_OK);
+  const mpmc_shm_status received = mpmc_shm_try_recv(channel, &again);
+  const int length_ok = again.len == 5;
+  const int slot_ok = again.slot == original_slot;
+  const int data_ok = again.data == original;
+  const int payload_ok = memcmp(again.data, "alpha", 5) == 0;
+  const mpmc_shm_status released = mpmc_shm_release(channel, &again);
+  CHECK_STATUS(received, MPMC_SHM_OK);
+  CHECK(length_ok);
+  CHECK(slot_ok);
+  CHECK(data_ok);
+  CHECK(payload_ok);
+  CHECK_STATUS(released, MPMC_SHM_OK);
 }
 
 static void check_empty_requeue(mpmc_shm *channel) {
@@ -110,14 +131,20 @@ static void check_empty_requeue(mpmc_shm *channel) {
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&empty, 0, sizeof(empty));
   send_text(channel, "");
-  CHECK_STATUS(mpmc_shm_try_recv(channel, &empty), MPMC_SHM_OK);
-  CHECK(empty.len == 0);
-  CHECK_STATUS(mpmc_shm_requeue(channel, &empty), MPMC_SHM_OK);
+  const mpmc_shm_status received = mpmc_shm_try_recv(channel, &empty);
+  const int received_length_ok = empty.len == 0;
+  const mpmc_shm_status requeued = mpmc_shm_requeue(channel, &empty);
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&empty, 0, sizeof(empty));
-  CHECK_STATUS(mpmc_shm_try_recv(channel, &empty), MPMC_SHM_OK);
-  CHECK(empty.len == 0);
-  CHECK_STATUS(mpmc_shm_release(channel, &empty), MPMC_SHM_OK);
+  const mpmc_shm_status received_again = mpmc_shm_try_recv(channel, &empty);
+  const int requeued_length_ok = empty.len == 0;
+  const mpmc_shm_status released = mpmc_shm_release(channel, &empty);
+  CHECK_STATUS(received, MPMC_SHM_OK);
+  CHECK(received_length_ok);
+  CHECK_STATUS(requeued, MPMC_SHM_OK);
+  CHECK_STATUS(received_again, MPMC_SHM_OK);
+  CHECK(requeued_length_ok);
+  CHECK_STATUS(released, MPMC_SHM_OK);
 }
 
 static void test_requeue_order_and_payload(void) {
@@ -151,31 +178,45 @@ static void check_wrong_owner_rejected(mpmc_shm *channel, mpmc_shm *other) {
   mpmc_shm_message message;
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&message, 0, sizeof(message));
-  CHECK_STATUS(mpmc_shm_try_recv(channel, &message), MPMC_SHM_OK);
-  CHECK_STATUS(mpmc_shm_requeue(other, &message), MPMC_SHM_INVALID);
+  const mpmc_shm_status received = mpmc_shm_try_recv(channel, &message);
+  const mpmc_shm_status rejected = mpmc_shm_requeue(other, &message);
   /* A rejected disposition leaves the legitimate token intact. */
-  CHECK(message.owner == channel);
-  CHECK(message.len == 5);
-  CHECK(memcmp(message.data, "owned", 5) == 0);
-  CHECK_STATUS(mpmc_shm_requeue(channel, &message), MPMC_SHM_OK);
+  const int owner_ok = message.owner == channel;
+  const int length_ok = message.len == 5;
+  const int payload_ok = memcmp(message.data, "owned", 5) == 0;
+  const mpmc_shm_status requeued = mpmc_shm_requeue(channel, &message);
+  CHECK_STATUS(received, MPMC_SHM_OK);
+  CHECK_STATUS(rejected, MPMC_SHM_INVALID);
+  CHECK(owner_ok);
+  CHECK(length_ok);
+  CHECK(payload_ok);
+  CHECK_STATUS(requeued, MPMC_SHM_OK);
 }
 
 static void check_retired_requeue(mpmc_shm *channel, const char *name) {
   /* Requeue is a disposition, not a new send: retirement does not revoke an
    * already-issued read token. */
-  CHECK_STATUS(mpmc_shm_remove(name, NULL), MPMC_SHM_OK);
+  const mpmc_shm_status removed = mpmc_shm_remove(name, NULL);
   mpmc_shm_message message;
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&message, 0, sizeof(message));
-  CHECK_STATUS(mpmc_shm_try_recv(channel, &message), MPMC_SHM_OK);
-  CHECK(memcmp(message.data, "owned", 5) == 0);
-  CHECK_STATUS(mpmc_shm_requeue(channel, &message), MPMC_SHM_OK);
+  const mpmc_shm_status received = mpmc_shm_try_recv(channel, &message);
+  const int first_payload_ok = memcmp(message.data, "owned", 5) == 0;
+  const mpmc_shm_status requeued = mpmc_shm_requeue(channel, &message);
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&message, 0, sizeof(message));
-  CHECK_STATUS(mpmc_shm_try_recv(channel, &message), MPMC_SHM_OK);
-  CHECK(memcmp(message.data, "owned", 5) == 0);
-  CHECK_STATUS(mpmc_shm_release(channel, &message), MPMC_SHM_OK);
-  CHECK_STATUS(mpmc_shm_try_recv(channel, &message), MPMC_SHM_REMOVED);
+  const mpmc_shm_status received_again = mpmc_shm_try_recv(channel, &message);
+  const int second_payload_ok = memcmp(message.data, "owned", 5) == 0;
+  const mpmc_shm_status released = mpmc_shm_release(channel, &message);
+  const mpmc_shm_status received_removed = mpmc_shm_try_recv(channel, &message);
+  CHECK_STATUS(removed, MPMC_SHM_OK);
+  CHECK_STATUS(received, MPMC_SHM_OK);
+  CHECK(first_payload_ok);
+  CHECK_STATUS(requeued, MPMC_SHM_OK);
+  CHECK_STATUS(received_again, MPMC_SHM_OK);
+  CHECK(second_payload_ok);
+  CHECK_STATUS(released, MPMC_SHM_OK);
+  CHECK_STATUS(received_removed, MPMC_SHM_REMOVED);
 }
 
 static void test_requeue_wrong_owner_and_retired(void) {
@@ -214,10 +255,11 @@ static void check_stale_generation_remove(const char *name,
                                           mpmc_shm *replacement,
                                           mpmc_shm_status *err) {
   /* A stale supervisor must not retire the replacement. */
-  CHECK_STATUS(mpmc_shm_remove_if_generation(name, old_generation, err),
-               MPMC_SHM_MISMATCH);
+  const mpmc_shm_status stale =
+      mpmc_shm_remove_if_generation(name, old_generation, err);
   send_text(replacement, "alive");
   receive_text(replacement, "alive");
+  CHECK_STATUS(stale, MPMC_SHM_MISMATCH);
 }
 
 static void check_abi_mismatch_remove(const char *name,
@@ -226,11 +268,12 @@ static void check_abi_mismatch_remove(const char *name,
   /* A matching but ABI-incompatible object fails closed and remains named. */
   const uint32_t saved_abi = mpmc_shm_kernel_abi();
   mpmc_shm_test_set_kernel_abi(channel, saved_abi ^ UINT32_C(1));
-  CHECK_STATUS(mpmc_shm_remove_if_generation(name, generation, err),
-               MPMC_SHM_VERSION_MISMATCH);
+  const mpmc_shm_status mismatch =
+      mpmc_shm_remove_if_generation(name, generation, err);
   mpmc_shm_test_set_kernel_abi(channel, saved_abi);
   send_text(channel, "still-alive");
   receive_text(channel, "still-alive");
+  CHECK_STATUS(mismatch, MPMC_SHM_VERSION_MISMATCH);
 }
 
 static void test_generation_fenced_remove(void) {
@@ -343,6 +386,7 @@ static void test_crash_after_requeue(void) {
 
 static uint64_t count_free_slots(mpmc_shm *channel, uint64_t limit) {
   mpmc_shm_ticket tickets[TICKET_COUNT];
+  mpmc_shm_status cancelled[TICKET_COUNT];
   uint64_t count = 0;
   if (limit > sizeof(tickets) / sizeof(tickets[0])) {
     return 0;
@@ -360,7 +404,10 @@ static uint64_t count_free_slots(mpmc_shm *channel, uint64_t limit) {
     tickets[count++] = ticket;
   }
   for (uint64_t i = 0; i < count; ++i) {
-    CHECK_STATUS(mpmc_shm_cancel(channel, &tickets[i]), MPMC_SHM_OK);
+    cancelled[i] = mpmc_shm_cancel(channel, &tickets[i]);
+  }
+  for (uint64_t i = 0; i < count; ++i) {
+    CHECK_STATUS(cancelled[i], MPMC_SHM_OK);
   }
   return count;
 }
@@ -377,18 +424,23 @@ static void check_exhausted_requeue(const char *name,
   mpmc_shm_message message;
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&message, 0, sizeof(message));
-  CHECK_STATUS(mpmc_shm_try_recv(channel, &message), MPMC_SHM_OK);
+  const mpmc_shm_status received = mpmc_shm_try_recv(channel, &message);
   mpmc_shm_test_exhaust_data_queue(channel);
-  CHECK_STATUS(mpmc_shm_requeue(channel, &message), MPMC_SHM_EXHAUSTED);
-  CHECK(message.owner == NULL);
-  CHECK_STATUS(mpmc_shm_requeue(channel, &message), MPMC_SHM_INVALID);
+  const mpmc_shm_status exhausted = mpmc_shm_requeue(channel, &message);
+  const int owner_cleared = message.owner == NULL;
+  const mpmc_shm_status repeated = mpmc_shm_requeue(channel, &message);
   /* The accepted EXHAUSTED path abandons the slot; it must not be recycled
    * or released a second time.  Restore the production horizons before
    * counting free slots. */
   mpmc_shm_test_restore_limits(channel);
-  CHECK(count_free_slots(channel, 4) == 3);
+  const uint64_t free_slots = count_free_slots(channel, 4);
   mpmc_shm_close(channel);
   cleanup_name(name);
+  CHECK_STATUS(received, MPMC_SHM_OK);
+  CHECK_STATUS(exhausted, MPMC_SHM_EXHAUSTED);
+  CHECK(owner_cleared);
+  CHECK_STATUS(repeated, MPMC_SHM_INVALID);
+  CHECK(free_slots == 3);
 }
 
 static void check_corrupt_requeue(const char *name,
@@ -403,14 +455,19 @@ static void check_corrupt_requeue(const char *name,
   mpmc_shm_message message;
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&message, 0, sizeof(message));
-  CHECK_STATUS(mpmc_shm_try_recv(channel, &message), MPMC_SHM_OK);
+  const mpmc_shm_status received = mpmc_shm_try_recv(channel, &message);
   message.len = SLOT_BYTES + 1U; /* defensive corruption after a real receive */
-  CHECK_STATUS(mpmc_shm_requeue(channel, &message), MPMC_SHM_CORRUPT);
-  CHECK(message.owner == NULL);
-  CHECK_STATUS(mpmc_shm_requeue(channel, &message), MPMC_SHM_INVALID);
-  CHECK(count_free_slots(channel, 4) == 3);
+  const mpmc_shm_status corrupted = mpmc_shm_requeue(channel, &message);
+  const int owner_cleared = message.owner == NULL;
+  const mpmc_shm_status repeated = mpmc_shm_requeue(channel, &message);
+  const uint64_t free_slots = count_free_slots(channel, 4);
   mpmc_shm_close(channel);
   cleanup_name(name);
+  CHECK_STATUS(received, MPMC_SHM_OK);
+  CHECK_STATUS(corrupted, MPMC_SHM_CORRUPT);
+  CHECK(owner_cleared);
+  CHECK_STATUS(repeated, MPMC_SHM_INVALID);
+  CHECK(free_slots == 3);
 }
 
 static void test_requeue_accepted_failures(void) {

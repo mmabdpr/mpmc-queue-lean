@@ -1919,9 +1919,9 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
         (95, 7, 'no header providing "_Exit" is directly included'),
     ),
     "bindings/c/tests/test_mixed.c": (
-        (51, 5, 'no header providing "abort" is directly included'),
-        (108, 60, 'no header providing "pthread_t" is directly included'),
-        (154, 7, 'no header providing "_Exit" is directly included'),
+        (57, 5, 'no header providing "abort" is directly included'),
+        (114, 60, 'no header providing "pthread_t" is directly included'),
+        (160, 7, 'no header providing "_Exit" is directly included'),
     ),
     "bindings/c/tests/test_shm_core.c": (
         (38, 1, "included header types.h is not used directly"),
@@ -1970,33 +1970,33 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
         (2099, 44, 'no header providing "O_EXCL" is directly included'),
     ),
     "bindings/c/tests/test_shm_lifecycle_stress.c": (
-        (50, 1, "included header types.h is not used directly"),
-        (107, 10, 'no header providing "dirent" is directly included'),
-        (211, 5, 'no header providing "pid_t" is directly included'),
-        (285, 46, 'no header providing "O_RDWR" is directly included'),
-        (346, 16, 'no header providing "SIGPIPE" is directly included'),
+        (56, 1, "included header types.h is not used directly"),
+        (113, 10, 'no header providing "dirent" is directly included'),
+        (219, 5, 'no header providing "pid_t" is directly included'),
+        (293, 46, 'no header providing "O_RDWR" is directly included'),
+        (354, 16, 'no header providing "SIGPIPE" is directly included'),
     ),
     "bindings/c/tests/test_shm_process.c": (
         (38, 1, "included header types.h is not used directly"),
-        (218, 3, 'no header providing "ssize_t" is directly included'),
-        (224, 29, 'no header providing "pid_t" is directly included'),
+        (224, 3, 'no header providing "ssize_t" is directly included'),
+        (230, 29, 'no header providing "pid_t" is directly included'),
     ),
     "bindings/c/tests/test_shm_requeue.c": (
         (35, 1, "included header types.h is not used directly"),
-        (299, 40, 'no header providing "pid_t" is directly included'),
+        (342, 40, 'no header providing "pid_t" is directly included'),
     ),
     "bindings/c/tests/test_shm_sizes.c": (
         (38, 1, "included header types.h is not used directly"),
         (210, 3, 'no header providing "ssize_t" is directly included'),
-        (220, 30, 'no header providing "pid_t" is directly included'),
+        (223, 30, 'no header providing "pid_t" is directly included'),
     ),
     "bindings/c/tests/test_stress.c": (
-        (72, 5, 'no header providing "abort" is directly included'),
-        (136, 3, 'no header providing "clock_gettime" is directly included'),
-        (136, 17, 'no header providing "CLOCK_MONOTONIC" is directly included'),
-        (161, 42, 'no header providing "pthread_t" is directly included'),
-        (234, 35, 'no header providing "size_t" is directly included'),
-        (292, 7, 'no header providing "_Exit" is directly included'),
+        (78, 5, 'no header providing "abort" is directly included'),
+        (142, 3, 'no header providing "clock_gettime" is directly included'),
+        (142, 17, 'no header providing "CLOCK_MONOTONIC" is directly included'),
+        (167, 42, 'no header providing "pthread_t" is directly included'),
+        (240, 35, 'no header providing "size_t" is directly included'),
+        (298, 7, 'no header providing "_Exit" is directly included'),
     ),
     "bindings/cpp/include/mpmc/shm_fluent.hpp": (
         (295, 24, 'no header providing "UINT64_C" is directly included'),
@@ -2123,7 +2123,7 @@ LINUX_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = {
         (83, 3, 'no header providing "pthread_t" is directly included'),
     ),
     "bindings/c/tests/test_mixed.c": (
-        (108, 60, 'no header providing "pthread_t" is directly included'),
+        (114, 60, 'no header providing "pthread_t" is directly included'),
     ),
     "bindings/c/tests/test_shm_core.c": (
         (214, 9, 'no header providing "WIFEXITED" is directly included'),
@@ -2136,12 +2136,12 @@ LINUX_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = {
         (135, 24, 'no header providing "clockid_t" is directly included'),
     ),
     "bindings/c/tests/test_shm_requeue.c": (
-        (303, 9, 'no header providing "WIFEXITED" is directly included'),
-        (305, 9, 'no header providing "WEXITSTATUS" is directly included'),
+        (346, 9, 'no header providing "WIFEXITED" is directly included'),
+        (348, 9, 'no header providing "WEXITSTATUS" is directly included'),
     ),
     "bindings/c/tests/test_stress.c": (
-        (136, 17, 'no header providing "CLOCK_MONOTONIC" is directly included'),
-        (161, 42, 'no header providing "pthread_t" is directly included'),
+        (142, 17, 'no header providing "CLOCK_MONOTONIC" is directly included'),
+        (167, 42, 'no header providing "pthread_t" is directly included'),
     ),
     "bindings/cpp/include/mpmc/shm_fluent.hpp": (
         (295, 24, 'no header providing "UINT64_C" is directly included'),
