@@ -26,10 +26,17 @@ tools/coverage.sh csharp
 tools/coverage.sh python
 ```
 
-Run every measured language and print the Lean and shell policies:
+Run every measured language and print the Lean policy and the shell
+per-script dispositions:
 
 ```sh
 tools/coverage.sh all
+```
+
+Print and verify the shell dispositions alone:
+
+```sh
+tools/coverage.sh shell
 ```
 
 Prove that the threshold gate rejects uncovered lines and branches:
@@ -127,7 +134,7 @@ and C# process rows are isolated test selections.
 | C# process   | `ProcessTests` only                    | `tools/coverage.sh csharp` | 16.35% (238/1456)   | 12.18% (72/591)    |
 | Python       | `tools/*.py`                           | `tools/coverage.sh python` | 59.99% (5595/9326)  | 51.19% (1720/3360) |
 | Lean         | `Mpmc/**`, `verification/**`           | `tools/coverage.sh lean`   | not measured        | not measured       |
-| Shell        | `tools/*.sh`                           | `tools/coverage.sh shell`  | not measured        | not measured       |
+| Shell        | 18 tracked `tools/**/*.sh` scripts     | `tools/coverage.sh shell`  | per-script policy   | per-script policy  |
 
 The C rows were remeasured after the suppression and generated-code policy
 landed, and the Rust rows after the in-crate unit tests landed. The remaining
@@ -241,14 +248,16 @@ and `src/shm.rs`.
 | `tests/consumer`                                                                                   | Installed consumer | Exercises installed packages as a consumer; covered by package smoke tests, not unit coverage.     |
 | `verification/cbmc`                                                                                | Proof harnesses    | CBMC proof inputs; they are not linked into product tests.                                         |
 | `Mpmc`, `scripts/CheckAxioms.lean`                                                                 | Proof and model    | Lean proof modules, reference model, and axiom checker; see the Lean policy below.                 |
-| `tools/*.sh`                                                                                       | Shell operations   | Operational entry points without a unit-test harness; see the shell policy below.                  |
 | `**/bin`, `**/obj`, `bindings/rust/target`                                                         | Build output       | Compiler and test build artifacts.                                                                 |
+
+Shell scripts are not excluded by pattern: each tracked `tools/**/*.sh` file
+has one exact disposition in Shell tooling policy.
 
 No vendored first-party source is counted. `bench/comparators` and
 `bench/reference` contain comparison and reference stubs, not shipped library
 code.
 
-## Lean and shell policy
+## Lean policy
 
 Lean 4.36.0 has no line or branch instrumentation, so this baseline does not
 invent a percentage for `Mpmc/**` or `verification/**`. `tools/coverage.sh lean`
@@ -309,12 +318,44 @@ entry points besides the test target; each is a one-line wrapper, and CI runs
 the `mpmc-codegen` and `mpmc-kernel-trace` binaries and diff-checks their
 output. `Mpmc.lean` contains imports only.
 
-The tracked `tools/*.sh` files are operational entry points without a unit-test
-harness; executing them to sample lines would run install, packaging, and
-release paths. `bashcov` 4.0.3 requires Ruby 3.2 or newer (this host has
-2.6.10), and `kcov` is not installed on macOS. The follow-up is to extract
-testable shell functions, add a bats suite, and run `bashcov` or `kcov` on a
-host that provides one.
+## Shell tooling policy
+
+Shell line and branch coverage is not collected. `bashcov` 4.0.3 requires Ruby
+3.2 or newer (this host has 2.6.10), `kcov` is not installed on macOS, and
+sampling install, packaging, and benchmark paths would mutate the host or
+require an opt-in benchmark run. Every tracked `tools/**/*.sh` script instead
+has exactly one disposition:
+
+- **Executable test**: the file is itself a test, and its exit status is the assertion.
+- **Gate runner**: a deterministic checker executed by the named CI or quality step.
+- **Integration**: an end-to-end build, install, pack, or release driver run by the named workflow.
+- **Benchmark**: an opt-in measurement driver with no correctness claim.
+
+The 18 tracked scripts are enumerated below. `tools/coverage.sh shell` prints
+this table and fails if the tracked `tools/*.sh` and `tools/**/*.sh` paths no
+longer match the listed rows, so a new script cannot arrive without a
+disposition. There is no blanket `tools/*.sh` exclusion and no shell threshold.
+
+| Script                           | Disposition     | Executable check or exact reason                                                         |
+| -------------------------------- | --------------- | ---------------------------------------------------------------------------------------- |
+| `tools/bench_csharp.sh`          | Benchmark       | Manual driver for the C# `SafeHandle` lease; no correctness gate.                        |
+| `tools/bench_large_objects.sh`   | Benchmark       | Manual large-object driver; `LARGE=1` rows are opt-in and not in CI.                     |
+| `tools/bench_shm.sh`             | Benchmark       | Manual shared-memory driver; preregistered runs are opt-in.                              |
+| `tools/check_shm_atomics.sh`     | Gate runner     | `python3 tools/check_ci_guards.py atomics` in the Linux and macOS workflows.             |
+| `tools/clang_format.sh`          | Gate runner     | Pinned `clang-format` check in the Quality workflow.                                     |
+| `tools/coverage.sh`              | Gate runner     | `tools/coverage.sh selftest` self-checks it; every measured lane runs it.                |
+| `tools/install.sh`               | Integration     | Install step in the Linux, macOS, and release workflows.                                 |
+| `tools/pack_csharp.sh`           | Integration     | Invoked by `tools/package_smoke.sh` and the C# package lane.                             |
+| `tools/package_rust.sh`          | Integration     | Packaging step in the Linux, macOS, and release workflows.                               |
+| `tools/package_smoke.sh`         | Executable test | Packaging integration test in the Linux and macOS workflows.                             |
+| `tools/quality.sh`               | Gate runner     | The Quality workflow runs it directly.                                                   |
+| `tools/quality/install_tools.sh` | Gate runner     | The Quality workflow setup step runs it directly.                                        |
+| `tools/test_bench_summary.sh`    | Executable test | Fixture assertions in `tools/coverage.sh python` and CI.                                 |
+| `tools/test_csharp.sh`           | Executable test | Bazel NUnit suite in the Linux and macOS workflows.                                      |
+| `tools/test_csharp_negative.sh`  | Executable test | Negative-fixture builds run by `tools/test_csharp.sh` and `tools/test_csharp_static.sh`. |
+| `tools/test_csharp_publish.sh`   | Executable test | Publish trim and SingleFile analyzer test run by `tools/test_csharp_static.sh`.          |
+| `tools/test_csharp_static.sh`    | Executable test | Formatting, negative fixture, and publish checks in CI.                                  |
+| `tools/verify_cbmc.sh`           | Gate runner     | CBMC proof runner in the CI verification lane.                                           |
 
 ## Tool versions
 
@@ -355,5 +396,6 @@ system-wide packages. C, C++, and Rust use the same LLVM tools, so a mismatched
   line or branch fails those thresholds.
 - Lean and shell remain policy exceptions: no line or branch percentage is
   reported. Lean executable definitions are covered by `mpmc-lean-tests`
-  runtime assertions, and shell has a documented follow-up; neither is counted
-  as 100% or hidden behind a synthetic number.
+  runtime assertions. Shell scripts have an exact per-script disposition above
+  instead of a blanket exclusion; neither is counted as 100% or hidden behind
+  a synthetic number.
