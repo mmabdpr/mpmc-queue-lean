@@ -56,15 +56,25 @@ manifest or the working tree.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
+import functools
+import io
+import json
 import re
+import runpy
 import shlex
 import subprocess
 import sys
+import tempfile
 import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from unittest import mock
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MANIFEST = ROOT / "tools/quality/analyzer-set.toml"
@@ -892,8 +902,8 @@ def _quality_effective_lines(text: str) -> tuple[str, ...]:
             continue
         joined = f"{pending}{content}".strip()
         pending = ""
-        if joined:
-            lines.append(joined)
+        # ``content`` is non-empty after filtering, so ``joined`` is too.
+        lines.append(joined)
     if pending.strip():
         lines.append(pending.strip())
     return tuple(lines)
@@ -1543,6 +1553,137 @@ def _expect_error(expectation: FixtureExpectation, failures: list[str]) -> None:
         )
 
 
+def _expect_value(
+    failures: list[str], label: str, actual: object, expected: object
+) -> None:
+    """Record a failure when a self-test observation differs from its value."""
+    if actual != expected:
+        failures.append(f"{label} produced {actual!r}, expected {expected!r}")
+
+
+def _expect_error_text(
+    failures: list[str], label: str, errors: list[str], needle: str
+) -> None:
+    """Record a failure when no reported error contains the expected text."""
+    if not any(needle in error for error in errors):
+        failures.append(
+            f"{label} produced {errors!r}, expected an error containing {needle!r}"
+        )
+
+
+def _raise_manifest_error(message: str) -> None:
+    """Raise one manifest error from a self-test probe."""
+    raise ManifestError(message)
+
+
+def _expect_raises(
+    failures: list[str],
+    label: str,
+    action: Callable[[], object],
+    needle: str,
+) -> None:
+    """Require ``action`` to raise a ManifestError containing ``needle``."""
+    try:
+        action()
+    except ManifestError as error:
+        if needle not in str(error):
+            failures.append(f"{label} produced {error!s}, expected {needle!r}")
+    else:
+        failures.append(f"{label} was accepted")
+
+
+def _report_failures(failures: list[str]) -> int:
+    """Print self-test failures or the success summary and return the status."""
+    if failures:
+        for failure in failures:
+            print(f"analyzer-set selftest: {failure}", file=sys.stderr)  # noqa: T201 - CLI output
+        return 1
+    print(  # noqa: T201 - CLI output
+        "analyzer-set selftest: ok (mapping, duplicate languages and selectors, "
+        "empty and unknown tools, unreasoned exclusions, omitted and excluded "
+        "gate bindings, exact CodeQL language/build-mode cells and matrix keys, "
+        "adjacent-# and quoted matrix scalars, exact include-item key sets, fixed "
+        "quality lane registry both "
+        "directions, probe-excluded exact audit command forms, masked and "
+        "renamed audit rejection, disabled errexit, wrapped and shadowed audit "
+        "lanes, unknown command rejection, coordinated lane "
+        "removal, script lanes, selector collisions, directory-prefix mapping)"
+    )
+    return 0
+
+
+def _selftest_toml(value: object) -> str:
+    """Encode one fixture value as inline TOML; JSON strings are valid TOML."""
+    if isinstance(value, dict):
+        fields = ", ".join(
+            f"{key} = {_selftest_toml(item)}" for key, item in value.items()
+        )
+        return "{ " + fields + " }"
+    if isinstance(value, list):
+        return "[" + ", ".join(_selftest_toml(item) for item in value) + "]"
+    if isinstance(value, int):
+        return str(value)
+    return json.dumps(value)
+
+
+def _selftest_manifest_toml(manifest: dict[str, Any]) -> str:
+    """Render the fixture manifest as TOML for the command-line tests."""
+    return (
+        f"schema_version = {_selftest_toml(manifest['schema_version'])}\n"
+        f"language = {_selftest_toml(manifest['language'])}\n"
+        f"exclusion = {_selftest_toml(manifest['exclusion'])}\n"
+    )
+
+
+def _quiet_main(argv: list[str]) -> int:
+    """Run the checker command line while discarding its output."""
+    with (
+        contextlib.redirect_stdout(io.StringIO()),
+        contextlib.redirect_stderr(io.StringIO()),
+    ):
+        return main(argv)
+
+
+def _selftest_reporting_probes(failures: list[str]) -> None:
+    """Prove the self-test reporters record mismatches instead of hiding them."""
+    reported: list[str] = []
+    _expect_value(reported, "value probe", "actual", "expected")
+    _expect_error_text(reported, "error probe", ["unexpected"], "missing")
+    _expect_raises(reported, "accepted probe", lambda: None, "missing")
+    _expect_raises(
+        reported,
+        "raised probe",
+        lambda: _raise_manifest_error("raised"),
+        "missing",
+    )
+    _expect_error(
+        FixtureExpectation("expectation probe", {}, [], "missing"),
+        reported,
+    )
+    with contextlib.redirect_stderr(io.StringIO()):
+        status = _report_failures(["reported probe"])
+    _expect_value(failures, "reporting probe count", len(reported), 5)
+    _expect_value(failures, "failure report status", status, 1)
+    _expect_error_text(
+        failures,
+        "failure report output",
+        reported,
+        "value probe produced 'actual'",
+    )
+
+
+def _codeql_workflow(include_lines: str) -> str:
+    """Wrap matrix include lines in the minimal CodeQL job skeleton."""
+    return (
+        "jobs:\n"
+        "  analyze:\n"
+        "    strategy:\n"
+        "      matrix:\n"
+        "        include:\n"
+        f"{include_lines}"
+    )
+
+
 def _selftest_gate_guards(
     base: dict[str, Any],
     tracked: list[str],
@@ -1603,6 +1744,34 @@ def _selftest_gate_guards(
             "configured CodeQL language 'python' has build-mode 'autobuild', "
             "expected 'none'",
             replace(gates, codeql_cells=mutated_cells),
+        ),
+        failures,
+    )
+    _expect_error(
+        FixtureExpectation(
+            "incomplete CodeQL cell",
+            base,
+            tracked,
+            "configured CodeQL matrix has a cell without language or build-mode",
+            replace(
+                gates,
+                codeql_cells=(*gates.codeql_cells, CodeQLCell("", "")),
+            ),
+        ),
+        failures,
+    )
+    missing_class = copy.deepcopy(base)
+    missing_class["language"] = [
+        language
+        for language in missing_class["language"]
+        if language["name"] != "python"
+    ]
+    _expect_error(
+        FixtureExpectation(
+            "missing CodeQL language class",
+            missing_class,
+            tracked,
+            "requires missing language class 'python'",
         ),
         failures,
     )
@@ -1726,10 +1895,7 @@ def _selftest_codeql_parsers(failures: list[str]) -> None:
         CodeQLCell("python", "none"),
         CodeQLCell("actions", "none"),
     )
-    if matrix_cells != expected_cells:
-        failures.append(
-            f"matrix parsing returned {matrix_cells!r}, expected {expected_cells!r}"
-        )
+    _expect_value(failures, "CodeQL matrix parsing", matrix_cells, expected_cells)
     _selftest_codeql_scalars(failures)
     foreign_cells = _parse_codeql_cells(
         "jobs:\n"
@@ -1740,10 +1906,7 @@ def _selftest_codeql_parsers(failures: list[str]) -> None:
         "          - language: python\n"
         "            build-mode: none\n"
     )
-    if foreign_cells:
-        failures.append(
-            f"a matrix outside jobs.analyze was accepted: {foreign_cells!r}"
-        )
+    _expect_value(failures, "a matrix outside jobs.analyze", foreign_cells, ())
     for label, workflow_text, needle in (
         (
             "an unsupported matrix key before include",
@@ -1815,73 +1978,276 @@ def _selftest_codeql_parsers(failures: list[str]) -> None:
             "include value is not a list item",
         ),
     ):
-        try:
-            _parse_codeql_cells(workflow_text)
-        except ManifestError as error:
-            if needle not in str(error):
-                failures.append(f"{label} produced {error!s}, expected {needle!r}")
-        else:
-            failures.append(f"{label} was accepted")
+        _expect_raises(
+            failures,
+            label,
+            functools.partial(_parse_codeql_cells, workflow_text),
+            needle,
+        )
 
 
 def _selftest_codeql_scalars(failures: list[str]) -> None:
     """Prove matrix scalars follow YAML comment and quote rules."""
     adjacent_cells = _parse_codeql_cells(
-        "jobs:\n"
-        "  analyze:\n"
-        "    strategy:\n"
-        "      matrix:\n"
-        "        include:\n"
-        "          - language: python#not-a-comment\n"
-        "            build-mode: none\n"
-    )
-    if adjacent_cells != (CodeQLCell("python#not-a-comment", "none"),):
-        failures.append(
-            f"adjacent-# matrix value parsed as {adjacent_cells!r}, expected "
-            "the literal YAML scalar 'python#not-a-comment'"
+        _codeql_workflow(
+            "          - language: python#not-a-comment\n            build-mode: none\n"
         )
+    )
+    _expect_value(
+        failures,
+        "adjacent-# matrix value",
+        adjacent_cells,
+        (CodeQLCell("python#not-a-comment", "none"),),
+    )
     adjacent_errors = _codeql_set_errors(
         replace(_selftest_gates(), codeql_cells=adjacent_cells)
     )
-    if not any(
-        "unexpected: 'python#not-a-comment'" in error for error in adjacent_errors
-    ):
-        failures.append(
-            f"an adjacent-# language produced {adjacent_errors!r}, expected an "
-            "unexpected-language error"
-        )
+    _expect_error_text(
+        failures,
+        "an adjacent-# language",
+        adjacent_errors,
+        "unexpected: 'python#not-a-comment'",
+    )
     adjacent_mode_cells = _parse_codeql_cells(
+        _codeql_workflow(
+            "          - language: python\n            build-mode: none#not-a-comment\n"
+        )
+    )
+    adjacent_mode_errors = _codeql_set_errors(
+        replace(_selftest_gates(), codeql_cells=adjacent_mode_cells)
+    )
+    _expect_error_text(
+        failures,
+        "an adjacent-# build-mode",
+        adjacent_mode_errors,
+        "build-mode 'none#not-a-comment'",
+    )
+    quoted_cells = _parse_codeql_cells(
+        _codeql_workflow(
+            '          - language: "c-cpp" # trailing note\n'
+            "            build-mode: 'manual'\n"
+        )
+    )
+    _expect_value(
+        failures,
+        "quoted matrix scalars",
+        quoted_cells,
+        (CodeQLCell("c-cpp", "manual"),),
+    )
+    escaped_quote_cells = _parse_codeql_cells(
+        _codeql_workflow(
+            '          - language: "py\\"thon"\n            build-mode: none\n'
+        )
+    )
+    _expect_value(
+        failures,
+        "escaped double-quoted matrix value",
+        escaped_quote_cells,
+        (CodeQLCell('py"thon', "none"),),
+    )
+    escaped_slash_cells = _parse_codeql_cells(
+        _codeql_workflow(
+            '          - language: "back\\\\slash"\n            build-mode: none\n'
+        )
+    )
+    _expect_value(
+        failures,
+        "escaped backslash matrix value",
+        escaped_slash_cells,
+        (CodeQLCell("back\\slash", "none"),),
+    )
+    doubled_quote_cells = _parse_codeql_cells(
+        _codeql_workflow(
+            "          - language: 'c''-c'\n            build-mode: none\n"
+        )
+    )
+    _expect_value(
+        failures,
+        "doubled single-quoted matrix value",
+        doubled_quote_cells,
+        (CodeQLCell("c'-c", "none"),),
+    )
+    for label, include_lines, needle in (
+        (
+            "a trailing character after a single-quoted scalar",
+            "          - language: 'c-cpp'x\n            build-mode: none\n",
+            "unsupported YAML quoting",
+        ),
+        (
+            "a trailing plain token after a single-quoted scalar",
+            ("          - language: 'c-cpp' trailing\n            build-mode: none\n"),
+            "unsupported YAML scalar",
+        ),
+        (
+            "a trailing character after a double-quoted scalar",
+            '          - language: "c-cpp"x\n            build-mode: none\n',
+            "unsupported YAML quoting",
+        ),
+        (
+            "a trailing plain token after a double-quoted scalar",
+            ('          - language: "c-cpp" trailing\n            build-mode: none\n'),
+            "unsupported YAML scalar",
+        ),
+        (
+            "an unterminated single-quoted scalar",
+            "          - language: 'c-cpp\n            build-mode: none\n",
+            "unterminated single-quoted",
+        ),
+        (
+            "an unterminated double-quoted scalar",
+            '          - language: "c-cpp\n            build-mode: none\n',
+            "unterminated double-quoted",
+        ),
+        (
+            "an unsupported double-quoted escape",
+            '          - language: "c\\tcpp"\n            build-mode: none\n',
+            "unsupported YAML escape",
+        ),
+        (
+            "a missing scalar value",
+            "          - language:\n            build-mode: none\n",
+            "has no value",
+        ),
+        (
+            "an unsupported flow scalar",
+            "          - language: [python]\n            build-mode: none\n",
+            "uses an unsupported YAML value",
+        ),
+        (
+            "a malformed include item",
+            "          - not-a-key-value\n",
+            "malformed CodeQL matrix include item",
+        ),
+    ):
+        _expect_raises(
+            failures,
+            label,
+            functools.partial(_parse_codeql_cells, _codeql_workflow(include_lines)),
+            needle,
+        )
+
+
+def _selftest_codeql_structure(failures: list[str]) -> None:
+    """Exercise CodeQL job discovery, matrix shape, and include-list edges."""
+    _expect_value(
+        failures,
+        "a workflow without jobs",
+        _parse_codeql_cells("name: none\n"),
+        (),
+    )
+    _expect_value(
+        failures,
+        "jobs without an analyze job",
+        _parse_codeql_cells("jobs:\n  build:\n"),
+        (),
+    )
+    _expect_value(
+        failures,
+        "an analyze job without a strategy",
+        _parse_codeql_cells("jobs:\n  analyze:\n    steps:\n"),
+        (),
+    )
+    _expect_value(
+        failures,
+        "a strategy without a matrix",
+        _parse_codeql_cells(
+            "jobs:\n  analyze:\n    strategy:\n      fail-fast: false\n"
+        ),
+        (),
+    )
+    _expect_value(
+        failures,
+        "a matrix block without an include list",
+        _parse_codeql_cells(
+            "jobs:\n  analyze:\n    strategy:\n      matrix:\nother:\n"
+        ),
+        (),
+    )
+    dedented_cells = _parse_codeql_cells(
         "jobs:\n"
         "  analyze:\n"
         "    strategy:\n"
         "      matrix:\n"
         "        include:\n"
         "          - language: python\n"
-        "            build-mode: none#not-a-comment\n"
+        "            build-mode: none\n"
+        "\n"
+        "other:\n"
     )
-    adjacent_mode_errors = _codeql_set_errors(
-        replace(_selftest_gates(), codeql_cells=adjacent_mode_cells)
+    _expect_value(
+        failures,
+        "matrix followed by a blank line and a dedented key",
+        dedented_cells,
+        (CodeQLCell("python", "none"),),
     )
-    if not any(
-        "build-mode 'none#not-a-comment'" in error for error in adjacent_mode_errors
-    ):
-        failures.append(
-            f"an adjacent-# build-mode produced {adjacent_mode_errors!r}, "
-            "expected a build-mode error"
-        )
-    quoted_cells = _parse_codeql_cells(
+    stray_cells = _parse_codeql_cells(
         "jobs:\n"
         "  analyze:\n"
         "    strategy:\n"
         "      matrix:\n"
         "        include:\n"
-        '          - language: "c-cpp" # trailing note\n'
-        "            build-mode: 'manual'\n"
+        "          - language: python\n"
+        "            build-mode: none\n"
+        "       stray: value\n"
+        "other:\n"
     )
-    if quoted_cells != (CodeQLCell("c-cpp", "manual"),):
-        failures.append(
-            f"quoted matrix scalars parsed as {quoted_cells!r}, expected one "
-            "c-cpp/manual cell"
+    _expect_value(
+        failures,
+        "a line at an intermediate matrix indent",
+        stray_cells,
+        (CodeQLCell("python", "none"),),
+    )
+    _expect_value(
+        failures,
+        "a matrix block with a leading blank line",
+        _parse_codeql_cells(
+            "jobs:\n  analyze:\n    strategy:\n      matrix:\n"
+            "\n        include:\n          - language: python\n"
+            "            build-mode: none\n"
+        ),
+        (CodeQLCell("python", "none"),),
+    )
+    for label, workflow_text, needle in (
+        (
+            "a matrix entry without a key separator",
+            "jobs:\n  analyze:\n    strategy:\n      matrix:\n        failfast\n",
+            "malformed CodeQL matrix entry",
+        ),
+        (
+            "a matrix entry without a space after the key separator",
+            ("jobs:\n  analyze:\n    strategy:\n      matrix:\n        include:[]\n"),
+            "a mapping value needs a space after the key separator",
+        ),
+        (
+            "a list item at the matrix mapping indent",
+            (
+                "jobs:\n  analyze:\n    strategy:\n      matrix:\n"
+                "        - language: python\n"
+            ),
+            "the CodeQL matrix must be a mapping with one include list",
+        ),
+        (
+            "a repeated include key",
+            (
+                "jobs:\n  analyze:\n    strategy:\n      matrix:\n"
+                "        include:\n          - language: python\n"
+                "            build-mode: none\n"
+                "        include:\n          - language: python\n"
+                "            build-mode: none\n"
+            ),
+            "repeats the include key",
+        ),
+        (
+            "an include item missing build-mode",
+            _codeql_workflow("          - language: python\n"),
+            "missing keys: 'build-mode'",
+        ),
+    ):
+        _expect_raises(
+            failures,
+            label,
+            functools.partial(_parse_codeql_cells, workflow_text),
+            needle,
         )
 
 
@@ -1891,11 +2257,12 @@ def _selftest_quality_parsers(failures: list[str]) -> None:
         "# python3 tools/commented.py\npython3 tools/check_docs.py\n"
         "  python3 tools/check_docs.py --selftest\n"
     )
-    if parsed_scripts != ("check_docs",):
-        failures.append(
-            f"quality script parsing returned {parsed_scripts!r}, expected "
-            "('check_docs',)"
-        )
+    _expect_value(
+        failures,
+        "quality script parsing",
+        parsed_scripts,
+        ("check_docs",),
+    )
     parsed_invocations = _parse_quality_invocations(
         "required=(\n"
         "  actionlint\n"
@@ -1929,11 +2296,12 @@ def _selftest_quality_parsers(failures: list[str]) -> None:
     analyzer_invocations = tuple(
         lane for lane in parsed_invocations if lane not in QUALITY_PLUMBING_COMMANDS
     )
-    if analyzer_invocations != expected_invocations:
-        failures.append(
-            f"quality invocation parsing returned {analyzer_invocations!r}, "
-            f"expected {expected_invocations!r}"
-        )
+    _expect_value(
+        failures,
+        "quality invocation parsing",
+        analyzer_invocations,
+        expected_invocations,
+    )
     npm_lane = (
         "  cd tools/quality\n"
         "  npm audit --audit-level=low --package-lock-only --ignore-scripts "
@@ -1972,19 +2340,19 @@ def _selftest_quality_parsers(failures: list[str]) -> None:
         "shellcheck -x tests/run.sh\n"
     )
     audit_errors = _quality_audit_lane_errors(audit_script)
-    if audit_errors:
-        failures.append(f"valid audit fixture was rejected: {audit_errors}")
+    _expect_value(failures, "valid audit fixture", audit_errors, [])
     audit_invocations = tuple(
         lane
         for lane in _parse_quality_invocations(audit_script)
         if lane not in QUALITY_PLUMBING_COMMANDS
     )
     expected_audit_invocations = ("npm audit", "pip-audit", "shellcheck")
-    if audit_invocations != expected_audit_invocations:
-        failures.append(
-            f"probe-aware invocation parsing returned {audit_invocations!r}, "
-            f"expected {expected_audit_invocations!r}"
-        )
+    _expect_value(
+        failures,
+        "probe-aware invocation parsing",
+        audit_invocations,
+        expected_audit_invocations,
+    )
     mutations = (
         (
             "removed real npm audit lane",
@@ -2068,23 +2436,58 @@ def _selftest_quality_parsers(failures: list[str]) -> None:
             audit_script.replace("set -euo pipefail\n", ""),
             "must enable errexit",
         ),
+        (
+            "npm audit outside its subshell",
+            audit_script.replace(f"(\n{npm_lane})\n", npm_lane),
+            "must run in a plain (...) subshell",
+        ),
+        (
+            "npm audit not run from tools/quality",
+            audit_script.replace("  cd tools/quality\n", "  cd tools\n"),
+            "does not run from tools/quality",
+        ),
+        (
+            "untokenizable npm audit lane",
+            audit_script.replace("--no-fund", '--no-fund "'),
+            "is not a tokenizable shell command",
+        ),
+        (
+            "errexit only inside a conditional",
+            audit_script.replace("set -euo pipefail\n", "if true; then\nset -e\nfi\n"),
+            "must enable errexit",
+        ),
     )
     for label, mutated, needle in mutations:
-        errors = _quality_audit_lane_errors(mutated)
-        if not any(needle in error for error in errors):
-            failures.append(
-                f"{label} produced {errors!r}, expected an error containing {needle!r}"
-            )
-    try:
-        _quality_effective_lines("audit_selftest=x\nnpm audit\n")
-    except ManifestError as error:
-        if "end marker" not in str(error):
-            failures.append(
-                f"unterminated probe region produced {error!s}, expected an "
-                "end-marker error"
-            )
-    else:
-        failures.append("unterminated probe region was accepted")
+        _expect_error_text(
+            failures,
+            label,
+            _quality_audit_lane_errors(mutated),
+            needle,
+        )
+    _expect_raises(
+        failures,
+        "unterminated probe region",
+        lambda: _quality_effective_lines("audit_selftest=x\nnpm audit\n"),
+        "end marker",
+    )
+    _expect_raises(
+        failures,
+        "probe token outside its region",
+        lambda: _quality_effective_lines("npm audit audit_selftest\n"),
+        "outside its excluded region",
+    )
+    _expect_value(
+        failures,
+        "unterminated shell continuation",
+        _quality_effective_lines("set -e \\\n"),
+        ("set -e",),
+    )
+    _expect_raises(
+        failures,
+        "unmatched shell closer",
+        lambda: _quality_block_depth((")",), 1),
+        "cannot be followed",
+    )
 
 
 def _selftest_selector_parsers(failures: list[str]) -> None:
@@ -2110,12 +2513,12 @@ def _selftest_selector_parsers(failures: list[str]) -> None:
         ".github/actions/new/action.yml",
         ".github/workflows/new.yml",
     ):
-        selected = _selected_language(action_path, languages)
-        if selected != "workflows":
-            failures.append(
-                f"prefix mapping returned {selected!r} for {action_path!r}, "
-                "expected 'workflows'"
-            )
+        _expect_value(
+            failures,
+            f"prefix mapping for {action_path}",
+            _selected_language(action_path, languages),
+            "workflows",
+        )
     malformed_prefix = copy.deepcopy(_selftest_fixture()[0])
     malformed_prefix["language"].append(
         {
@@ -2128,14 +2531,12 @@ def _selftest_selector_parsers(failures: list[str]) -> None:
     prefix_errors = validate(
         malformed_prefix, _selftest_fixture()[1], _selftest_gates()
     )
-    if not any(
-        "is not a repository-relative directory prefix" in error
-        for error in prefix_errors
-    ):
-        failures.append(
-            f"malformed prefix fixture produced {prefix_errors!r}, expected a "
-            "directory-prefix error"
-        )
+    _expect_error_text(
+        failures,
+        "malformed prefix fixture",
+        prefix_errors,
+        "is not a repository-relative directory prefix",
+    )
     selector_errors: list[str] = []
     selectors = _parse_languages(
         [
@@ -2169,8 +2570,7 @@ def _selftest_selector_parsers(failures: list[str]) -> None:
         ],
         selector_errors,
     )
-    if selector_errors:
-        failures.append(f"selector fixture was rejected: {selector_errors!r}")
+    _expect_value(failures, "selector fixture", selector_errors, [])
     for path, expected in {
         "BUILD": "starlark",
         "WORKSPACE": "starlark",
@@ -2186,12 +2586,12 @@ def _selftest_selector_parsers(failures: list[str]) -> None:
         "pkg/Cargo.toml": "cargo",
         "pyproject.toml": "toml",
     }.items():
-        selected = _selected_language(path, selectors)
-        if selected != expected:
-            failures.append(
-                f"selector mapping returned {selected!r} for {path!r}, "
-                f"expected {expected!r}"
-            )
+        _expect_value(
+            failures,
+            f"selector mapping for {path}",
+            _selected_language(path, selectors),
+            expected,
+        )
     for label, fixture, needle in (
         (
             "overlapping same-priority prefixes",
@@ -2232,16 +2632,506 @@ def _selftest_selector_parsers(failures: list[str]) -> None:
     ):
         overlap_errors: list[str] = []
         _parse_languages(fixture, overlap_errors)
-        if not any(needle in error for error in overlap_errors):
-            failures.append(
-                f"{label} produced {overlap_errors!r}, expected an error "
-                f"containing {needle!r}"
+        _expect_error_text(failures, label, overlap_errors, needle)
+
+
+def _selftest_manifest_errors(failures: list[str]) -> None:
+    """Exercise manifest structure, selector, and exclusion violations."""
+    base, tracked = _selftest_fixture()
+    gates = _selftest_gates()
+    _expect_error_text(
+        failures,
+        "a non-table manifest root",
+        validate([], tracked, gates),
+        "manifest root must be a table",
+    )
+    unknown_keys = copy.deepcopy(base)
+    unknown_keys["mystery"] = True
+    _expect_error(
+        FixtureExpectation(
+            "unknown top-level keys",
+            unknown_keys,
+            tracked,
+            "manifest has unknown keys",
+            gates,
+        ),
+        failures,
+    )
+    wrong_version = copy.deepcopy(base)
+    wrong_version["schema_version"] = 2
+    _expect_error(
+        FixtureExpectation(
+            "wrong schema version",
+            wrong_version,
+            tracked,
+            "schema_version must be 1",
+            gates,
+        ),
+        failures,
+    )
+    no_language: dict[str, Any] = {"schema_version": 1}
+    _expect_error(
+        FixtureExpectation(
+            "missing language array",
+            no_language,
+            tracked,
+            "manifest has no language array",
+            gates,
+        ),
+        failures,
+    )
+    non_list_language = copy.deepcopy(base)
+    non_list_language["language"] = "nope"
+    _expect_error(
+        FixtureExpectation(
+            "language array is not a list",
+            non_list_language,
+            tracked,
+            "language must be an array of tables",
+            gates,
+        ),
+        failures,
+    )
+    empty_language: dict[str, Any] = {"schema_version": 1, "language": []}
+    _expect_error(
+        FixtureExpectation(
+            "empty language array",
+            empty_language,
+            tracked,
+            "manifest has no language entries",
+            gates,
+        ),
+        failures,
+    )
+    non_table_language: dict[str, Any] = {
+        "schema_version": 1,
+        "language": [42],
+    }
+    _expect_error(
+        FixtureExpectation(
+            "language entry is not a table",
+            non_table_language,
+            tracked,
+            "language[0] must be a table",
+            gates,
+        ),
+        failures,
+    )
+    for label, entry, needle in (
+        (
+            "language entry without a name",
+            {"kind": "code", "extensions": [".zzz"], "tools": ["typos"]},
+            "has no name",
+        ),
+        (
+            "language entry with unknown keys",
+            {
+                "name": "odd",
+                "kind": "code",
+                "extensions": [".zzz"],
+                "tools": ["typos"],
+                "mystery": 1,
+            },
+            "has unknown keys",
+        ),
+        (
+            "language entry with an unknown kind",
+            {
+                "name": "odd",
+                "kind": "binary",
+                "extensions": [".zzz"],
+                "tools": ["typos"],
+            },
+            "has unknown kind",
+        ),
+        (
+            "language entry whose tools are not a list",
+            {"name": "odd", "kind": "code", "extensions": [".zzz"], "tools": "typos"},
+            "tools must be a list of strings",
+        ),
+        (
+            "language entry whose tools contain an empty string",
+            {
+                "name": "odd",
+                "kind": "code",
+                "extensions": [".zzz"],
+                "tools": ["typos", ""],
+            },
+            "must contain only non-empty strings",
+        ),
+        (
+            "language entry without selectors",
+            {"name": "odd", "kind": "code", "tools": ["typos"]},
+            "has no extensions, names, paths, or prefixes",
+        ),
+        (
+            "language entry with an invalid extension",
+            {"name": "odd", "kind": "code", "extensions": ["txt"], "tools": ["typos"]},
+            "has invalid extension",
+        ),
+        (
+            "language entry with a non-basename selector",
+            {
+                "name": "odd",
+                "kind": "code",
+                "names": ["dir/LICENSE"],
+                "tools": ["typos"],
+            },
+            "is not a basename",
+        ),
+        (
+            "language entry with an absolute path selector",
+            {
+                "name": "odd",
+                "kind": "code",
+                "paths": ["LICENSE"],
+                "tools": ["typos"],
+            },
+            "is not repository-relative",
+        ),
+    ):
+        manifest = copy.deepcopy(base)
+        manifest["language"].append(entry)
+        _expect_error(
+            FixtureExpectation(label, manifest, tracked, needle, gates),
+            failures,
+        )
+    non_list_exclusion = copy.deepcopy(base)
+    non_list_exclusion["exclusion"] = "because"
+    _expect_error(
+        FixtureExpectation(
+            "exclusion array is not a list",
+            non_list_exclusion,
+            tracked,
+            "exclusion must be an array of tables",
+            gates,
+        ),
+        failures,
+    )
+    non_table_exclusion = copy.deepcopy(base)
+    non_table_exclusion["exclusion"] = [42]
+    _expect_error(
+        FixtureExpectation(
+            "exclusion entry is not a table",
+            non_table_exclusion,
+            tracked,
+            "exclusion[0] must be a table",
+            gates,
+        ),
+        failures,
+    )
+    for exclusion_label, exclusion_entry, exclusion_needle in (
+        (
+            "exclusion entry with unknown keys",
+            {"name": "extra", "reason": "because", "mystery": 1},
+            "has unknown keys",
+        ),
+        (
+            "exclusion entry without a name",
+            {"reason": "because"},
+            "has no name",
+        ),
+        (
+            "duplicate exclusion name",
+            {"name": "cppcheck", "reason": "again"},
+            "duplicate exclusion name",
+        ),
+    ):
+        manifest = copy.deepcopy(base)
+        manifest["exclusion"].append(exclusion_entry)
+        _expect_error(
+            FixtureExpectation(
+                exclusion_label, manifest, tracked, exclusion_needle, gates
+            ),
+            failures,
+        )
+    no_exclusion = copy.deepcopy(base)
+    del no_exclusion["exclusion"]
+    _expect_value(
+        failures,
+        "an absent exclusion array",
+        validate(no_exclusion, tracked, gates),
+        [],
+    )
+
+
+def _fake_git(stdout: bytes, returncode: int = 0, stderr: bytes = b"") -> mock.Mock:
+    """Return a completed-process stand-in for the git inventory."""
+    return mock.Mock(returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+def _selftest_tracked_files(failures: list[str]) -> None:
+    """Exercise the git inventory success and fail-closed paths."""
+    with mock.patch.object(subprocess, "run", return_value=_fake_git(b"a\0b\0")):
+        _expect_value(failures, "git inventory", tracked_files(), ["a", "b"])
+    with mock.patch.object(subprocess, "run", side_effect=OSError("boom")):
+        _expect_raises(
+            failures,
+            "a git inventory runtime error",
+            tracked_files,
+            "cannot run git ls-files",
+        )
+    with mock.patch.object(
+        subprocess,
+        "run",
+        return_value=_fake_git(b"", returncode=3, stderr=b"fatal\n"),
+    ):
+        _expect_raises(
+            failures,
+            "a failing git inventory",
+            tracked_files,
+            "git ls-files failed (3): fatal",
+        )
+    with mock.patch.object(
+        subprocess,
+        "run",
+        return_value=_fake_git(b"\xff\0"),
+    ):
+        _expect_raises(
+            failures,
+            "a non-UTF-8 git inventory",
+            tracked_files,
+            "non-UTF-8 path",
+        )
+    with mock.patch.object(subprocess, "run", return_value=_fake_git(b"\0\0")):
+        _expect_raises(
+            failures,
+            "an empty git inventory",
+            tracked_files,
+            "returned no tracked files",
+        )
+
+
+def _selftest_gate_sources() -> tuple[str, str]:
+    """Return a valid CodeQL workflow and quality script for gate fixtures."""
+    workflow = (
+        "name: CodeQL\n"
+        "jobs:\n"
+        "  analyze:\n"
+        "    strategy:\n"
+        "      matrix:\n"
+        "        include:\n"
+        "          - language: c-cpp\n"
+        "            build-mode: manual\n"
+        "          - language: csharp\n"
+        "            build-mode: manual\n"
+        "          - language: python\n"
+        "            build-mode: none\n"
+        "          - language: actions\n"
+        "            build-mode: none\n"
+    )
+    quality = (
+        "set -euo pipefail\n"
+        "required=(\n"
+        "  # blocking tools\n"
+        "  npm\n"
+        "  pip-audit\n"
+        ")\n"
+        "python3 tools/check_docs.py\n"
+        "(\n"
+        "  cd tools/quality\n"
+        "  npm audit --audit-level=low --package-lock-only --ignore-scripts "
+        "--no-fund\n"
+        ")\n"
+        "pip-audit --require-hashes --disable-pip --strict "
+        "--progress-spinner off \\\n"
+        "  -r tools/quality/requirements.txt\n"
+    )
+    return workflow, quality
+
+
+def _selftest_configured_gates(failures: list[str]) -> None:
+    """Exercise configured gate discovery from files and its failures."""
+    workflow, quality = _selftest_gate_sources()
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        workflow_path = root / "codeql.yml"
+        quality_path = root / "quality.sh"
+        workflow_path.write_text(workflow, encoding="utf-8")
+        quality_path.write_text(quality, encoding="utf-8")
+        gates = configured_gates(workflow_path, quality_path)
+        _expect_value(
+            failures,
+            "configured CodeQL languages",
+            gates.codeql_languages,
+            ("c-cpp", "csharp", "python", "actions"),
+        )
+        _expect_value(
+            failures,
+            "configured quality tools",
+            gates.quality_tools,
+            ("npm", "pip-audit"),
+        )
+        _expect_value(
+            failures,
+            "configured quality scripts",
+            gates.quality_scripts,
+            ("check_docs",),
+        )
+        no_jobs = root / "no-jobs.yml"
+        no_jobs.write_text("name: empty\n", encoding="utf-8")
+        _expect_raises(
+            failures,
+            "a workflow without matrix cells",
+            lambda: configured_gates(no_jobs, quality_path),
+            "declares no matrix cells",
+        )
+        no_block = root / "no-block.sh"
+        no_block.write_text("set -euo pipefail\n", encoding="utf-8")
+        _expect_raises(
+            failures,
+            "a quality script without a required block",
+            lambda: configured_gates(workflow_path, no_block),
+            "no required-tool block",
+        )
+        empty_block = root / "empty-block.sh"
+        empty_block.write_text("required=(\n)\n", encoding="utf-8")
+        _expect_raises(
+            failures,
+            "a quality script with an empty required block",
+            lambda: configured_gates(workflow_path, empty_block),
+            "requires no tools",
+        )
+        no_scripts = root / "no-scripts.sh"
+        no_scripts.write_text(
+            quality.replace("python3 tools/check_docs.py\n", ""),
+            encoding="utf-8",
+        )
+        _expect_raises(
+            failures,
+            "a quality script without Python checker lanes",
+            lambda: configured_gates(workflow_path, no_scripts),
+            "runs no Python checker lanes",
+        )
+        bad_audit = root / "bad-audit.sh"
+        bad_audit.write_text(
+            quality.replace("--audit-level=low", "--audit-level=high"),
+            encoding="utf-8",
+        )
+        _expect_raises(
+            failures,
+            "a quality script with a weakened audit lane",
+            lambda: configured_gates(workflow_path, bad_audit),
+            "must be exactly",
+        )
+        _expect_raises(
+            failures,
+            "a missing CodeQL workflow",
+            lambda: configured_gates(root / "missing.yml", quality_path),
+            "cannot read the CodeQL workflow",
+        )
+        _expect_raises(
+            failures,
+            "a missing quality script",
+            lambda: configured_gates(workflow_path, root / "missing.sh"),
+            "cannot read the quality lanes",
+        )
+
+
+def _selftest_binding_helpers(failures: list[str]) -> None:
+    """Exercise direct analyzer-binding helper edges and alias guards."""
+    _expect_error_text(
+        failures,
+        "an unknown analyzer tool",
+        _bound_quality_tool_errors("mystery-tool", "probe lane", [], set()),
+        "maps to unknown analyzer tool",
+    )
+    _expect_error_text(
+        failures,
+        "an excluded analyzer tool",
+        _bound_quality_tool_errors("ruff", "probe lane", [], {"ruff"}),
+        "is excluded as 'ruff'",
+    )
+    _expect_error_text(
+        failures,
+        "an unbound analyzer tool",
+        _bound_quality_tool_errors("ruff", "probe lane", [], set()),
+        "is not bound to a manifest language class",
+    )
+    aliases = QUALITY_TOOL_ALIASES
+    try:
+        aliases["actionlint"] = "mystery-lane"
+        lane_errors = _quality_lane_errors([], set())
+    finally:
+        del aliases["actionlint"]
+    _expect_error_text(
+        failures,
+        "an aliased quality lane mapping to an unknown tool",
+        lane_errors,
+        "maps to unknown analyzer tool 'mystery-lane'",
+    )
+
+
+def _selftest_main(failures: list[str]) -> None:
+    """Exercise the command-line paths without touching the real manifest."""
+    base, tracked = _selftest_fixture()
+    saved = {
+        name: globals()[name]
+        for name in ("configured_gates", "selftest", "tracked_files")
+    }
+    try:
+        globals()["configured_gates"] = _selftest_gates
+        globals()["selftest"] = lambda: 0
+        globals()["tracked_files"] = lambda: list(tracked)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            valid = root / "valid.toml"
+            valid.write_text(_selftest_manifest_toml(base), encoding="utf-8")
+            _expect_value(
+                failures,
+                "a valid manifest command",
+                _quiet_main(["--manifest", str(valid)]),
+                0,
             )
+            malformed = root / "malformed.toml"
+            malformed.write_text("not = toml [\n", encoding="utf-8")
+            _expect_value(
+                failures,
+                "a malformed TOML command",
+                _quiet_main(["--manifest", str(malformed)]),
+                1,
+            )
+            _expect_value(
+                failures,
+                "a missing manifest command",
+                _quiet_main(["--manifest", str(root / "missing.toml")]),
+                1,
+            )
+            invalid = copy.deepcopy(base)
+            invalid["language"][0]["tools"] = []
+            invalid_path = root / "invalid.toml"
+            invalid_path.write_text(_selftest_manifest_toml(invalid), encoding="utf-8")
+            _expect_value(
+                failures,
+                "an invalid manifest command",
+                _quiet_main(["--manifest", str(invalid_path)]),
+                1,
+            )
+            _expect_value(
+                failures,
+                "the self-test command switch",
+                _quiet_main(["--selftest"]),
+                0,
+            )
+            globals()["tracked_files"] = lambda: _raise_manifest_error("inventory")
+            _expect_value(
+                failures,
+                "an unreadable inventory command",
+                _quiet_main(["--manifest", str(valid)]),
+                1,
+            )
+    finally:
+        globals().update(saved)
+    runpy.run_path(
+        str(Path(__file__)),
+        run_name="check_analyzer_set_import_probe",
+    )
 
 
 def _selftest_parsers(failures: list[str]) -> None:
     """Exercise every configured-source and selector parser fixture."""
     _selftest_codeql_parsers(failures)
+    _selftest_codeql_structure(failures)
     _selftest_quality_parsers(failures)
     _selftest_selector_parsers(failures)
 
@@ -2253,10 +3143,13 @@ def selftest() -> int:
     failures: list[str] = []
 
     valid_errors = validate(base, tracked, gates)
-    if valid_errors:
-        failures.append(f"valid fixture rejected: {valid_errors}")
+    _expect_value(failures, "valid fixture", valid_errors, [])
 
     _selftest_gate_guards(base, tracked, gates, failures)
+    _selftest_manifest_errors(failures)
+    _selftest_tracked_files(failures)
+    _selftest_configured_gates(failures)
+    _selftest_binding_helpers(failures)
 
     _expect_error(
         FixtureExpectation(
@@ -2445,23 +3338,10 @@ def selftest() -> int:
     )
 
     _selftest_parsers(failures)
+    _selftest_reporting_probes(failures)
+    _selftest_main(failures)
 
-    if failures:
-        for failure in failures:
-            print(f"analyzer-set selftest: {failure}", file=sys.stderr)  # noqa: T201 - CLI output
-        return 1
-    print(  # noqa: T201 - CLI output
-        "analyzer-set selftest: ok (mapping, duplicate languages and selectors, "
-        "empty and unknown tools, unreasoned exclusions, omitted and excluded "
-        "gate bindings, exact CodeQL language/build-mode cells and matrix keys, "
-        "adjacent-# and quoted matrix scalars, exact include-item key sets, fixed "
-        "quality lane registry both "
-        "directions, probe-excluded exact audit command forms, masked and "
-        "renamed audit rejection, disabled errexit, wrapped and shadowed audit "
-        "lanes, unknown command rejection, coordinated lane "
-        "removal, script lanes, selector collisions, directory-prefix mapping)"
-    )
-    return 0
+    return _report_failures(failures)
 
 
 def main(argv: list[str] | None = None) -> int:
