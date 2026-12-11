@@ -767,9 +767,7 @@ public sealed class ShmChannel : IDisposable
         {
             throw new InvalidOperationException("unexpected native receive status Invalid");
         }
-        ShmReceiveStatus status = nativeStatus == (int)ShmStatus.Ok
-            ? ShmReceiveStatus.Ok
-            : MapReceiveStatus(nativeStatus);
+        ShmReceiveStatus status = MapReceiveStatus(nativeStatus);
         return new ShmReceiveResult(status, ShmCleanupOutcome.NotAttempted, ShmStatus.Ok);
     }
 

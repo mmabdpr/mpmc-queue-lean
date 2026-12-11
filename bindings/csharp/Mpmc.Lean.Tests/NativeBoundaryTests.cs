@@ -103,6 +103,28 @@ public sealed class NativeBoundaryTests
             });
     }
 
+    /// <summary>Verifies Linux host facts select the shared-object file name.</summary>
+    [Test]
+    public void LinuxHostFactsSelectTheSharedObjectName()
+    {
+        string? original = Environment.GetEnvironmentVariable("MPMC_LIBRARY_PATH");
+        try
+        {
+            Environment.SetEnvironmentVariable("MPMC_LIBRARY_PATH", null);
+            NativeLibraryLoader.ResetForTesting();
+            NativeLibraryLoader.TestHostFacts = (false, true, Architecture.X64, "linux-x64");
+            DllNotFoundException error = Assert.Throws<DllNotFoundException>(
+                () => _ = NativeLibraryLoader.Handle)!;
+            StringAssert.Contains("libmpmc.so", error.Message);
+        }
+        finally
+        {
+            NativeLibraryLoader.TestHostFacts = null;
+            Environment.SetEnvironmentVariable("MPMC_LIBRARY_PATH", original);
+            ReloadRealLibrary();
+        }
+    }
+
     /// <summary>Verifies candidate construction includes the assembly directory only when present.</summary>
     [Test]
     public void CandidateConstructionHandlesAnAbsentAssemblyDirectory()
@@ -348,6 +370,8 @@ public sealed class NativeBoundaryTests
         using ManualResetEventSlim validating = new();
         using ManualResetEventSlim secondReady = new();
         using ManualResetEventSlim release = new();
+        using ManualResetEventSlim secondGate = new();
+        int beforeCalls = 0;
         NativeMethods.TestHooks.ShmKernelAbi = () =>
         {
             validating.Set();
@@ -359,7 +383,15 @@ public sealed class NativeBoundaryTests
         try
         {
             ShmNative.ResetForTesting();
-            ShmNative.TestBeforeValidationLock = secondReady.Set;
+            ShmNative.TestBeforeValidationLock = () =>
+            {
+                if (Interlocked.Increment(ref beforeCalls) == 1)
+                {
+                    return;
+                }
+                secondReady.Set();
+                _ = secondGate.Wait(TimeSpan.FromSeconds(20));
+            };
             Exception? failure = null;
             Thread first = new(() =>
             {
@@ -389,6 +421,7 @@ public sealed class NativeBoundaryTests
             Assert.True(secondReady.Wait(TimeSpan.FromSeconds(20)));
             release.Set();
             Assert.True(first.Join(TimeSpan.FromSeconds(20)));
+            secondGate.Set();
             Assert.True(second.Join(TimeSpan.FromSeconds(20)));
             Assert.IsNull(failure);
             Assert.AreEqual(1u << 28, ShmNative.KernelAbi);
@@ -396,6 +429,7 @@ public sealed class NativeBoundaryTests
         finally
         {
             release.Set();
+            secondGate.Set();
             RestoreNativeValidation();
         }
     }
@@ -410,6 +444,8 @@ public sealed class NativeBoundaryTests
         using ManualResetEventSlim validating = new();
         using ManualResetEventSlim secondReady = new();
         using ManualResetEventSlim release = new();
+        using ManualResetEventSlim secondGate = new();
+        int beforeCalls = 0;
         try
         {
             ShmNative.ResetForTesting();
@@ -418,7 +454,15 @@ public sealed class NativeBoundaryTests
                 validating.Set();
                 _ = release.Wait(TimeSpan.FromSeconds(20));
             };
-            ShmNative.TestBeforeDispositionLock = secondReady.Set;
+            ShmNative.TestBeforeDispositionLock = () =>
+            {
+                if (Interlocked.Increment(ref beforeCalls) == 1)
+                {
+                    return;
+                }
+                secondReady.Set();
+                _ = secondGate.Wait(TimeSpan.FromSeconds(20));
+            };
             Exception? failure = null;
             Thread first = new(() =>
             {
@@ -448,12 +492,14 @@ public sealed class NativeBoundaryTests
             Assert.True(secondReady.Wait(TimeSpan.FromSeconds(20)));
             release.Set();
             Assert.True(first.Join(TimeSpan.FromSeconds(20)));
+            secondGate.Set();
             Assert.True(second.Join(TimeSpan.FromSeconds(20)));
             Assert.IsNull(failure);
         }
         finally
         {
             release.Set();
+            secondGate.Set();
             RestoreNativeValidation();
         }
     }

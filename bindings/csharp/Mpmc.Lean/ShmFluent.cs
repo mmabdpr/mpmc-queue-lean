@@ -457,25 +457,8 @@ public ref struct ShmConsume
             {
                 return received.Status == ShmReceiveStatus.Removed
                     ? Finish(ShmDrainStatus.Removed, attempts, receives, matches, releases, take)
-                    : throw received.Status switch
-                    {
-                        ShmReceiveStatus.Corrupt => Fault(
-                            new ShmException(ShmStatus.Corrupt),
-                            received, attempts, receives, matches, releases),
-                        ShmReceiveStatus.Forked => Fault(
-                            new ShmException(ShmStatus.Forked),
-                            received, attempts, receives, matches, releases),
-                        ShmReceiveStatus.Exhausted => Fault(
-                            new ShmException(ShmStatus.Exhausted),
-                            received, attempts, receives, matches, releases),
-                        ShmReceiveStatus.None
-                            or ShmReceiveStatus.Ok
-                            or ShmReceiveStatus.Empty
-                            or ShmReceiveStatus.Removed => new InvalidOperationException(
-                                $"unexpected receive status {received.Status}"),
-                        _ => new InvalidOperationException(
-                            $"unexpected receive status {received.Status}"),
-                    };
+                    : throw FaultForStatus(
+                        received.Status, received, attempts, receives, matches, releases);
             }
 
             receives++;
@@ -486,10 +469,7 @@ public ref struct ShmConsume
             if (received.Cleanup != ShmCleanupOutcome.Succeeded)
             {
                 ShmException failure = Fault(
-                    new ShmException(
-                        received.CleanupStatus == ShmStatus.Ok
-                            ? ShmStatus.Corrupt
-                            : received.CleanupStatus),
+                    new ShmException(received.CleanupStatus),
                     received, attempts, receives, matches, releases);
                 failure.ActionInvoked = !state.Filtered;
                 throw failure;
@@ -611,25 +591,10 @@ public ref struct ShmConsume
                     ? Finish(
                         ShmDrainStatus.Removed,
                         attempts, receives, matches, releases, take, requeues)
-                    : throw received.Status switch
-                    {
-                        ShmReceiveStatus.Corrupt => Fault(
-                            new ShmException(ShmStatus.Corrupt),
-                            AsReceiveResult(received), attempts, receives, matches, releases),
-                        ShmReceiveStatus.Forked => Fault(
-                            new ShmException(ShmStatus.Forked),
-                            AsReceiveResult(received), attempts, receives, matches, releases),
-                        ShmReceiveStatus.Exhausted => Fault(
-                            new ShmException(ShmStatus.Exhausted),
-                            AsReceiveResult(received), attempts, receives, matches, releases),
-                        ShmReceiveStatus.None
-                            or ShmReceiveStatus.Ok
-                            or ShmReceiveStatus.Empty
-                            or ShmReceiveStatus.Removed => new InvalidOperationException(
-                                $"unexpected receive status {received.Status}"),
-                        _ => new InvalidOperationException(
-                            $"unexpected receive status {received.Status}"),
-                    };
+                    : throw FaultForStatus(
+                        received.Status,
+                        AsReceiveResult(received),
+                        attempts, receives, matches, releases, requeues);
             }
 
             receives++;
@@ -640,10 +605,7 @@ public ref struct ShmConsume
             if (received.Cleanup != ShmCleanupOutcome.Succeeded)
             {
                 ShmException failure = Fault(
-                    new ShmException(
-                        received.CleanupStatus == ShmStatus.Ok
-                            ? ShmStatus.Corrupt
-                            : received.CleanupStatus),
+                    new ShmException(received.CleanupStatus),
                     AsReceiveResult(received), attempts, receives, matches, releases,
                     requeues);
                 failure.ActionInvoked = !messageState.Filtered;
@@ -683,6 +645,36 @@ public ref struct ShmConsume
     private static ShmReceiveResult AsReceiveResult(ShmDispositionResult received)
     {
         return new(received.Status, received.Cleanup, received.CleanupStatus);
+    }
+
+    internal static Exception FaultForStatus(
+        ShmReceiveStatus status,
+        ShmReceiveResult received,
+        long attempts,
+        long receives,
+        long matches,
+        long releases,
+        long requeues = 0)
+    {
+        return status switch
+        {
+            ShmReceiveStatus.Corrupt => Fault(
+                new ShmException(ShmStatus.Corrupt),
+                received, attempts, receives, matches, releases, requeues),
+            ShmReceiveStatus.Forked => Fault(
+                new ShmException(ShmStatus.Forked),
+                received, attempts, receives, matches, releases, requeues),
+            ShmReceiveStatus.Exhausted => Fault(
+                new ShmException(ShmStatus.Exhausted),
+                received, attempts, receives, matches, releases, requeues),
+            ShmReceiveStatus.None
+                or ShmReceiveStatus.Ok
+                or ShmReceiveStatus.Empty
+                or ShmReceiveStatus.Removed => new InvalidOperationException(
+                    $"unexpected receive status {status}"),
+            _ => new InvalidOperationException(
+                $"unexpected receive status {status}"),
+        };
     }
 
     private static ShmException Fault(
@@ -743,10 +735,6 @@ public ref struct ShmConsume
         if (timeout is TimeSpan limit)
         {
             TimeSpan remaining = limit - Stopwatch.GetElapsedTime(startTimestamp);
-            if (remaining <= TimeSpan.Zero)
-            {
-                return;
-            }
             if (remaining < delay)
             {
                 delay = remaining;
