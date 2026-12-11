@@ -8,6 +8,11 @@
 // Abdollahpour. See LICENSE and NOTICE.
 
 //! Integration tests for the shared-memory Rust API.
+//!
+//! Tests follow Arrange-Act-Assert. The cross-process helpers perform the
+//! exercised exchange and assert its outcome; the child-process entry point
+//! documents its deliberate exception inline because the role loop is the
+//! operation under test.
 
 use std::env;
 use std::fs;
@@ -89,67 +94,65 @@ fn backoff(spins: &mut u32) {
 
 #[test]
 fn config_and_name_validation() {
+    // Arrange
     let _serial = serial();
+    let name = unique_name("trust");
+    let bad_names = ["", ".", "..", "a/b"];
+    let too_long = "a".repeat(201);
+
+    // Act
+    let zero_slots = Config::new(0, 64).unwrap_err();
+    let one_slot = Config::new(1, 64).unwrap_err();
+    let three_slots = Config::new(3, 64).unwrap_err();
+    let excess_slots = Config::new(1 << 25, 64).unwrap_err();
+    let zero_slot_size = Config::new(2, 0).unwrap_err();
+    let excess_slot_size = Config::new(2, (1 << 30) + 1).unwrap_err();
+    let mapping_too_large = Config::new(1 << 24, 1 << 30).unwrap_err();
+    // Minimum geometry and boundary geometries are accepted.
+    let minimum_geometry = Config::new(2, 1);
+    let maximum_slot_size = Config::new(2, 1 << 30);
+    let maximum_slot_count = Config::new(1 << 24, 1);
+    let common_geometry = Config::new(4096, 64);
+
+    let undeclared_trust = Channel::connect(&name, Config::new(2, 64).expect("config")).map(|_| ());
+    let bad_name_results = bad_names
+        .iter()
+        .map(|&bad| {
+            (
+                bad,
+                Channel::connect(bad, trusted_config(2, 64)).map(|_| ()),
+                Channel::remove(bad),
+            )
+        })
+        .collect::<Vec<_>>();
+    let nul_name = Channel::connect("a\0b", trusted_config(2, 64)).map(|_| ());
+    let long_name = Channel::connect(&too_long, trusted_config(2, 64)).map(|_| ());
+    // Removing a name that does not exist is idempotent.
+    let missing_remove = Channel::remove(&unique_name("missing"));
+
+    // Assert
+    assert_eq!(zero_slots, ConfigError::InvalidSlots(0));
+    assert_eq!(one_slot, ConfigError::InvalidSlots(1));
+    assert_eq!(three_slots, ConfigError::InvalidSlots(3));
+    assert_eq!(excess_slots, ConfigError::InvalidSlots(1 << 25));
+    assert_eq!(zero_slot_size, ConfigError::InvalidSlotSize(0));
     assert_eq!(
-        Config::new(0, 64).unwrap_err(),
-        ConfigError::InvalidSlots(0)
-    );
-    assert_eq!(
-        Config::new(1, 64).unwrap_err(),
-        ConfigError::InvalidSlots(1)
-    );
-    assert_eq!(
-        Config::new(3, 64).unwrap_err(),
-        ConfigError::InvalidSlots(3)
-    );
-    assert_eq!(
-        Config::new(1 << 25, 64).unwrap_err(),
-        ConfigError::InvalidSlots(1 << 25)
-    );
-    assert_eq!(
-        Config::new(2, 0).unwrap_err(),
-        ConfigError::InvalidSlotSize(0)
-    );
-    assert_eq!(
-        Config::new(2, (1 << 30) + 1).unwrap_err(),
+        excess_slot_size,
         ConfigError::InvalidSlotSize((1 << 30) + 1)
     );
-    assert_eq!(
-        Config::new(1 << 24, 1 << 30).unwrap_err(),
-        ConfigError::MappingTooLarge
-    );
-    // Minimum geometry and boundary geometries are accepted.
-    Config::new(2, 1).expect("minimum geometry");
-    Config::new(2, 1 << 30).expect("maximum slot size");
-    Config::new(1 << 24, 1).expect("maximum slot count");
-    Config::new(4096, 64).expect("common geometry");
-
-    let name = unique_name("trust");
-    assert_eq!(
-        Channel::connect(&name, Config::new(2, 64).expect("config")).map(|_| ()),
-        Err(ConnectError::TrustNotDeclared)
-    );
-
-    for bad in ["", ".", "..", "a/b"] {
-        assert_eq!(
-            Channel::connect(bad, trusted_config(2, 64)).map(|_| ()),
-            Err(ConnectError::InvalidName),
-            "name {bad:?}"
-        );
-        assert_eq!(Channel::remove(bad), Err(RemoveError::InvalidName));
+    assert_eq!(mapping_too_large, ConfigError::MappingTooLarge);
+    assert!(minimum_geometry.is_ok());
+    assert!(maximum_slot_size.is_ok());
+    assert!(maximum_slot_count.is_ok());
+    assert!(common_geometry.is_ok());
+    assert_eq!(undeclared_trust, Err(ConnectError::TrustNotDeclared));
+    for (bad, connect, remove) in &bad_name_results {
+        assert_eq!(connect, &Err(ConnectError::InvalidName), "name {bad:?}");
+        assert_eq!(remove, &Err(RemoveError::InvalidName));
     }
-    assert_eq!(
-        Channel::connect("a\0b", trusted_config(2, 64)).map(|_| ()),
-        Err(ConnectError::InvalidName)
-    );
-    let too_long = "a".repeat(201);
-    assert_eq!(
-        Channel::connect(&too_long, trusted_config(2, 64)).map(|_| ()),
-        Err(ConnectError::InvalidName)
-    );
-
-    // Removing a name that does not exist is idempotent.
-    assert_eq!(Channel::remove(&unique_name("missing")), Ok(()));
+    assert_eq!(nul_name, Err(ConnectError::InvalidName));
+    assert_eq!(long_name, Err(ConnectError::InvalidName));
+    assert_eq!(missing_remove, Ok(()));
 }
 
 // ---------------------------------------------------------------------------
@@ -158,11 +161,14 @@ fn config_and_name_validation() {
 
 #[test]
 fn single_process_fifo_zero_length_and_wraparound() {
+    // Arrange
     let _serial = serial();
     let name = unique_name("fifo");
     let channel = create(&name, 8, 16);
-    assert_eq!(channel.capacity(), 8);
-    assert_eq!(channel.slot_size(), 16);
+
+    // Act
+    let capacity = channel.capacity();
+    let slot_size = channel.slot_size();
     let _generation = channel.generation();
 
     for value in 0..8u64 {
@@ -170,17 +176,19 @@ fn single_process_fifo_zero_length_and_wraparound() {
             .try_send(&value.to_le_bytes())
             .expect("queue has space");
     }
-    assert_eq!(channel.try_send(b"x"), Err(TrySendError::NoBuffer));
-    assert_eq!(channel.try_send(&[0u8; 17]), Err(TrySendError::TooLarge));
+    let overflow = channel.try_send(b"x");
+    let too_large = channel.try_send(&[0u8; 17]);
 
-    for value in 0..8u64 {
-        let message = channel
-            .try_recv()
-            .expect("receive")
-            .expect("message is available");
-        assert_eq!(&*message, &value.to_le_bytes());
-    }
-    assert!(channel.try_recv().expect("empty receive").is_none());
+    let messages = (0..8u64)
+        .map(|_| {
+            channel
+                .try_recv()
+                .expect("receive")
+                .expect("message is available")
+                .to_vec()
+        })
+        .collect::<Vec<_>>();
+    let empty_receive = channel.try_recv().expect("empty receive").is_none();
 
     // Zero-length messages are valid and expose an empty slice.
     channel.try_send(&[]).expect("empty message");
@@ -188,10 +196,11 @@ fn single_process_fifo_zero_length_and_wraparound() {
         .try_recv()
         .expect("receive empty")
         .expect("empty message is available");
-    assert_eq!(empty.len(), 0);
+    let empty_len = empty.len();
     drop(empty);
 
     // Wraparound: many full cycles through the ring.
+    let mut observed = Vec::new();
     for round in 0..200u64 {
         for index in 0..8u64 {
             let value = round * 8 + index;
@@ -199,97 +208,137 @@ fn single_process_fifo_zero_length_and_wraparound() {
                 .try_send(&value.to_le_bytes())
                 .expect("queue has space");
         }
-        for index in 0..8u64 {
-            let expected = round * 8 + index;
-            let message = channel
-                .try_recv()
-                .expect("receive")
-                .expect("message is available");
-            assert_eq!(&*message, &expected.to_le_bytes());
+        for _ in 0..8u64 {
+            observed.push(
+                channel
+                    .try_recv()
+                    .expect("receive")
+                    .expect("message is available")
+                    .to_vec(),
+            );
         }
     }
 
     drop(channel);
-    assert_eq!(Channel::remove(&name), Ok(()));
+    let removed = Channel::remove(&name);
+
+    // Assert
+    assert_eq!(capacity, 8);
+    assert_eq!(slot_size, 16);
+    assert_eq!(overflow, Err(TrySendError::NoBuffer));
+    assert_eq!(too_large, Err(TrySendError::TooLarge));
+    let expected_messages = (0..8u64)
+        .map(|value| value.to_le_bytes().to_vec())
+        .collect::<Vec<_>>();
+    assert_eq!(messages, expected_messages);
+    assert!(empty_receive);
+    assert_eq!(empty_len, 0);
+    let expected_observed = (0..200u64 * 8)
+        .map(|value| value.to_le_bytes().to_vec())
+        .collect::<Vec<_>>();
+    assert_eq!(observed, expected_observed);
+    assert_eq!(removed, Ok(()));
 }
 
 #[test]
 fn connect_mismatch_and_fresh_generation() {
+    // Arrange
     let _serial = serial();
     let name = unique_name("mismatch");
     let channel = create(&name, 4, 32);
-    assert_eq!(
-        Channel::connect(&name, trusted_config(8, 32)).map(|_| ()),
-        Err(ConnectError::Mismatch)
-    );
-    assert_eq!(
-        Channel::connect(&name, trusted_config(4, 64)).map(|_| ()),
-        Err(ConnectError::Mismatch)
-    );
+
+    // Act
+    let slots_mismatch = Channel::connect(&name, trusted_config(8, 32)).map(|_| ());
+    let slot_size_mismatch = Channel::connect(&name, trusted_config(4, 64)).map(|_| ());
     drop(channel);
 
     // With no live holders, the name is reclaimed as a fresh generation.
     let fresh = create(&name, 8, 32);
-    assert_eq!(fresh.capacity(), 8);
-    assert_eq!(fresh.slot_size(), 32);
+    let fresh_capacity = fresh.capacity();
+    let fresh_slot_size = fresh.slot_size();
     drop(fresh);
-    assert_eq!(Channel::remove(&name), Ok(()));
+    let removed = Channel::remove(&name);
+
+    // Assert
+    assert_eq!(slots_mismatch, Err(ConnectError::Mismatch));
+    assert_eq!(slot_size_mismatch, Err(ConnectError::Mismatch));
+    assert_eq!(fresh_capacity, 8);
+    assert_eq!(fresh_slot_size, 32);
+    assert_eq!(removed, Ok(()));
 }
 
 #[test]
 fn message_drop_releases_the_slot() {
+    // Arrange
     let _serial = serial();
     let name = unique_name("drop");
     let channel = create(&name, 2, 8);
     channel.try_send(b"a").expect("first");
     channel.try_send(b"b").expect("second");
-    assert_eq!(channel.try_send(b"c"), Err(TrySendError::NoBuffer));
 
-    {
+    // Act
+    let overflow = channel.try_send(b"c");
+    let received = {
         let message = channel
             .try_recv()
             .expect("receive")
             .expect("message is available");
-        assert_eq!(&*message, b"a");
-    }
+        let bytes = message.to_vec();
+        drop(message);
+        bytes
+    };
 
     // Dropping the message returned its slot to the free queue.
     channel.try_send(b"c").expect("released slot is reusable");
     drop(channel);
-    assert_eq!(Channel::remove(&name), Ok(()));
+    let removed = Channel::remove(&name);
+
+    // Assert
+    assert_eq!(overflow, Err(TrySendError::NoBuffer));
+    assert_eq!(received.as_slice(), b"a");
+    assert_eq!(removed, Ok(()));
 }
 
 #[test]
 fn message_checked_release_returns_the_slot() {
+    // Arrange
     let _serial = serial();
     let name = unique_name("checked-release");
     let channel = create(&name, 2, 8);
     channel.try_send(b"a").expect("first");
     channel.try_send(b"b").expect("second");
 
+    // Act
     let message = channel
         .try_recv()
         .expect("receive")
         .expect("message is available");
-    assert_eq!(&*message, b"a");
-    message.release().expect("checked release");
+    let received = message.to_vec();
+    let release = message.release();
 
     channel.try_send(b"c").expect("released slot is reusable");
     drop(channel);
-    assert_eq!(Channel::remove(&name), Ok(()));
+    let removed = Channel::remove(&name);
+
+    // Assert
+    assert_eq!(received.as_slice(), b"a");
+    assert!(release.is_ok());
+    assert_eq!(removed, Ok(()));
 }
 
 #[test]
 fn message_requeue_preserves_payload_and_publication_order() {
+    // Arrange
     let _serial = serial();
     let name = unique_name("requeue");
     let channel = create(&name, 4, 16);
     channel.try_send(b"first").expect("first");
     channel.try_send(b"second").expect("second");
 
+    // Act
     let first = channel.try_recv().expect("receive").expect("first message");
-    assert_eq!(&*first, b"first");
-    first.requeue().expect("requeue first");
+    let first_bytes = first.to_vec();
+    let first_requeue = first.requeue();
 
     // The requeued descriptor is a new tail event.
     channel.try_send(b"third").expect("third");
@@ -298,21 +347,21 @@ fn message_requeue_preserves_payload_and_publication_order() {
         .try_recv()
         .expect("receive")
         .expect("second message");
-    assert_eq!(&*second, b"second");
+    let second_bytes = second.to_vec();
     drop(second);
 
     let first_again = channel
         .try_recv()
         .expect("receive")
         .expect("requeued message");
-    assert_eq!(&*first_again, b"first");
+    let first_again_bytes = first_again.to_vec();
     drop(first_again);
 
     let third = channel.try_recv().expect("receive").expect("third message");
-    assert_eq!(&*third, b"third");
+    let third_bytes = third.to_vec();
     drop(third);
 
-    assert!(channel.try_recv().expect("empty receive").is_none());
+    let empty_receive = channel.try_recv().expect("empty receive").is_none();
 
     // Empty payloads keep their zero length across a requeue.
     channel.try_send(&[]).expect("empty");
@@ -320,83 +369,112 @@ fn message_requeue_preserves_payload_and_publication_order() {
         .try_recv()
         .expect("receive empty")
         .expect("empty message");
-    assert!(empty.is_empty());
-    empty.requeue().expect("requeue empty");
+    let empty_is_empty = empty.is_empty();
+    let empty_requeue = empty.requeue();
     let empty_again = channel
         .try_recv()
         .expect("receive requeued empty")
         .expect("empty message");
-    assert!(empty_again.is_empty());
-    empty_again.release().expect("release empty");
+    let empty_again_is_empty = empty_again.is_empty();
+    let empty_release = empty_again.release();
 
-    assert_eq!(channel.recycle_failures(), 0);
+    let failures = channel.recycle_failures();
     drop(channel);
-    assert_eq!(Channel::remove(&name), Ok(()));
+    let removed = Channel::remove(&name);
+
+    // Assert
+    assert_eq!(first_bytes.as_slice(), b"first");
+    assert!(first_requeue.is_ok());
+    assert_eq!(second_bytes.as_slice(), b"second");
+    assert_eq!(first_again_bytes.as_slice(), b"first");
+    assert_eq!(third_bytes.as_slice(), b"third");
+    assert!(empty_receive);
+    assert!(empty_is_empty);
+    assert!(empty_requeue.is_ok());
+    assert!(empty_again_is_empty);
+    assert!(empty_release.is_ok());
+    assert_eq!(failures, 0);
+    assert_eq!(removed, Ok(()));
 }
 
 #[test]
 fn requeue_after_retirement_keeps_the_issued_token_usable() {
+    // Arrange
     let _serial = serial();
     let name = unique_name("requeue-retired");
     let channel = create(&name, 2, 8);
     channel.try_send(b"late").expect("send");
     Channel::remove(&name).expect("retire");
 
+    // Act
     let message = channel
         .try_recv()
         .expect("receive after retirement")
         .expect("pre-retirement message");
-    message.requeue().expect("requeue after retirement");
+    let message_bytes = message.to_vec();
+    let requeue = message.requeue();
 
     let again = channel
         .try_recv()
         .expect("receive requeued")
         .expect("requeued message");
-    assert_eq!(&*again, b"late");
-    again.release().expect("release requeued");
+    let again_bytes = again.to_vec();
+    let release = again.release();
 
-    assert!(matches!(channel.try_recv(), Err(TryRecvError::Removed)));
-    assert_eq!(channel.recycle_failures(), 0);
+    let after_release = matches!(channel.try_recv(), Err(TryRecvError::Removed));
+    let failures = channel.recycle_failures();
     drop(channel);
-    assert_eq!(Channel::remove(&name), Ok(()));
+    let removed = Channel::remove(&name);
+
+    // Assert
+    assert_eq!(message_bytes.as_slice(), b"late");
+    assert!(requeue.is_ok());
+    assert_eq!(again_bytes.as_slice(), b"late");
+    assert!(release.is_ok());
+    assert!(after_release);
+    assert_eq!(failures, 0);
+    assert_eq!(removed, Ok(()));
 }
 
 #[test]
 fn remove_if_generation_fences_a_different_generation() {
+    // Arrange
     let _serial = serial();
     let name = unique_name("fenced-remove");
     let channel = create(&name, 4, 8);
     let generation = channel.generation();
 
+    // Act
     // A wrong nonce is rejected and leaves the channel usable.
-    assert_eq!(
-        Channel::remove_if_generation(&name, generation ^ 1),
-        Err(RemoveError::Mismatch)
-    );
+    let wrong_nonce = Channel::remove_if_generation(&name, generation ^ 1);
     channel.try_send(b"alive").expect("channel is still live");
     let message = channel.try_recv().expect("receive").expect("message");
-    assert_eq!(&*message, b"alive");
+    let alive_bytes = message.to_vec();
     drop(message);
 
     // The matching nonce retires exactly this generation.
-    assert_eq!(Channel::remove_if_generation(&name, generation), Ok(()));
-    assert_eq!(channel.try_send(b"x"), Err(TrySendError::Removed));
+    let matching_nonce = Channel::remove_if_generation(&name, generation);
+    let after_retirement = channel.try_send(b"x");
 
     drop(channel);
     // Missing is success, matching `Channel::remove`.
-    assert_eq!(Channel::remove_if_generation(&name, generation), Ok(()));
-    assert_eq!(
-        Channel::remove_if_generation("", generation),
-        Err(RemoveError::InvalidName)
-    );
-    assert_eq!(
-        Channel::remove_if_generation("bad/name", generation),
-        Err(RemoveError::InvalidName)
-    );
+    let missing = Channel::remove_if_generation(&name, generation);
+    let empty_name = Channel::remove_if_generation("", generation);
+    let bad_name = Channel::remove_if_generation("bad/name", generation);
+
+    // Assert
+    assert_eq!(wrong_nonce, Err(RemoveError::Mismatch));
+    assert_eq!(alive_bytes.as_slice(), b"alive");
+    assert_eq!(matching_nonce, Ok(()));
+    assert_eq!(after_retirement, Err(TrySendError::Removed));
+    assert_eq!(missing, Ok(()));
+    assert_eq!(empty_name, Err(RemoveError::InvalidName));
+    assert_eq!(bad_name, Err(RemoveError::InvalidName));
 }
 
 #[test]
 fn remove_if_generation_fences_a_recreated_channel() {
+    // Arrange
     let _serial = serial();
     let name = unique_name("fenced-recreate");
     let first = create(&name, 2, 8);
@@ -405,23 +483,33 @@ fn remove_if_generation_fences_a_recreated_channel() {
 
     let second = create(&name, 2, 8);
     let current = second.generation();
-    assert_ne!(stale, current, "a recreated channel gets a fresh nonce");
 
-    assert_eq!(
-        Channel::remove_if_generation(&name, stale),
-        Err(RemoveError::Mismatch)
-    );
-    assert_eq!(Channel::remove_if_generation(&name, current), Ok(()));
-    assert_eq!(second.try_send(b"x"), Err(TrySendError::Removed));
+    // Act
+    let stale_removal = Channel::remove_if_generation(&name, stale);
+    let current_removal = Channel::remove_if_generation(&name, current);
+    let after_retirement = second.try_send(b"x");
 
     drop(second);
-    assert_eq!(Channel::remove(&name), Ok(()));
+    let removed = Channel::remove(&name);
+
+    // Assert
+    assert_ne!(stale, current, "a recreated channel gets a fresh nonce");
+    assert_eq!(stale_removal, Err(RemoveError::Mismatch));
+    assert_eq!(current_removal, Ok(()));
+    assert_eq!(after_retirement, Err(TrySendError::Removed));
+    assert_eq!(removed, Ok(()));
 }
 
 #[test]
 fn atomic_backend_is_reported_consistently() {
+    // Arrange
     let backend = atomic_backend();
-    assert_eq!(backend, atomic_backend());
+
+    // Act
+    let reported_again = atomic_backend();
+
+    // Assert
+    assert_eq!(backend, reported_again);
     // The live-channel tests in this binary need a supported backend.
     assert_ne!(backend, AtomicBackend::Unavailable);
     #[cfg(target_arch = "x86_64")]
@@ -443,11 +531,14 @@ fn atomic_backend_is_reported_consistently() {
 
 #[test]
 fn forgetting_a_message_leaks_one_slot_but_remains_safe() {
+    // Arrange
     let _serial = serial();
     let name = unique_name("forget");
     let channel = create(&name, 2, 8);
     channel.try_send(b"a").expect("first");
     channel.try_send(b"b").expect("second");
+
+    // Act
     let message = channel
         .try_recv()
         .expect("receive")
@@ -455,36 +546,49 @@ fn forgetting_a_message_leaks_one_slot_but_remains_safe() {
     std::mem::forget(message);
 
     // One slot is still held by the abandoned token, so capacity drops.
-    assert_eq!(channel.try_send(b"c"), Err(TrySendError::NoBuffer));
+    let overflow = channel.try_send(b"c");
 
     // The borrow ended with `forget`; closing the channel is legal and the
     // C close path tolerates the abandoned token.
     drop(channel);
-    assert_eq!(Channel::remove(&name), Ok(()));
+    let removed = Channel::remove(&name);
+
+    // Assert
+    assert_eq!(overflow, Err(TrySendError::NoBuffer));
+    assert_eq!(removed, Ok(()));
 }
 
 #[test]
 fn remove_is_nonterminal_until_drained() {
+    // Arrange
     let _serial = serial();
     let name = unique_name("remove");
     let channel = create(&name, 4, 8);
     channel.try_send(b"one").expect("send");
 
-    Channel::remove(&name).expect("retirement is accepted");
-    assert_eq!(channel.try_send(b"two"), Err(TrySendError::Removed));
+    // Act
+    let retirement = Channel::remove(&name);
+    let after_retirement = channel.try_send(b"two");
 
     let message = channel
         .try_recv()
         .expect("drain after retirement")
         .expect("pre-removal message is delivered");
-    assert_eq!(&*message, b"one");
+    let delivered = message.to_vec();
     drop(message);
 
-    assert!(matches!(channel.try_recv(), Err(TryRecvError::Removed)));
+    let drained = matches!(channel.try_recv(), Err(TryRecvError::Removed));
 
     drop(channel);
     // Already unlinked by the last close, or never found: both mean success.
-    assert_eq!(Channel::remove(&name), Ok(()));
+    let second_remove = Channel::remove(&name);
+
+    // Assert
+    assert!(retirement.is_ok());
+    assert_eq!(after_retirement, Err(TrySendError::Removed));
+    assert_eq!(delivered.as_slice(), b"one");
+    assert!(drained);
+    assert_eq!(second_remove, Ok(()));
 }
 
 // ---------------------------------------------------------------------------
@@ -493,83 +597,100 @@ fn remove_is_nonterminal_until_drained() {
 
 #[test]
 fn send_with_value_length_and_too_large() {
+    // Arrange
     let _serial = serial();
     let name = unique_name("sendwith");
     let channel = create(&name, 2, 16);
 
+    // Act
+    let mut buffer_len = 0;
     let value = channel
         .send_with(|buffer| {
-            assert_eq!(buffer.len(), 16);
+            buffer_len = buffer.len();
             buffer[..5].copy_from_slice(b"hello");
             (5, 0xfeed_u32)
         })
         .expect("send_with");
-    assert_eq!(value, 0xfeed);
 
     let message = channel
         .try_recv()
         .expect("receive")
         .expect("message is available");
-    assert_eq!(&*message, b"hello");
+    let received = message.to_vec();
     drop(message);
 
     // An empty message is a successful publication.
-    assert_eq!(channel.send_with(|_| (0, ())), Ok(()));
+    let empty_published = channel.send_with(|_| (0, ()));
     let empty = channel
         .try_recv()
         .expect("receive empty")
         .expect("empty message is available");
-    assert_eq!(empty.len(), 0);
+    let empty_len = empty.len();
     drop(empty);
 
     // A returned length above the slot size recycles the reservation.
-    let err = channel
-        .send_with(|buffer| {
-            buffer[0] = 0xff;
-            (17, ())
-        })
-        .unwrap_err();
-    assert_eq!(err, TrySendError::TooLarge);
+    let too_large = channel.send_with(|buffer| {
+        buffer[0] = 0xff;
+        (17, ())
+    });
 
     // Both slots are still available.
     channel.try_send(b"a").expect("slot was recycled");
     channel.try_send(b"b").expect("second slot");
+
+    // Assert
+    assert_eq!(buffer_len, 16);
+    assert_eq!(value, 0xfeed);
+    assert_eq!(received.as_slice(), b"hello");
+    assert_eq!(empty_published, Ok(()));
+    assert_eq!(empty_len, 0);
+    assert_eq!(too_large, Err(TrySendError::TooLarge));
 }
 
 #[test]
 fn send_with_panic_cancels_without_publishing() {
+    // Arrange
     let _serial = serial();
     let name = unique_name("panic");
     let channel = create(&name, 2, 8);
 
+    // Act
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _ = channel.send_with::<(), _>(|buffer| {
             buffer[0] = 0xff;
             panic!("intentional test panic");
         });
     }));
-    assert!(result.is_err(), "the closure panic must unwind");
 
     // The reservation was cancelled: no partial message, both slots free.
     channel.try_send(b"a").expect("first slot");
     channel.try_send(b"b").expect("second slot");
-    assert_eq!(channel.try_send(b"c"), Err(TrySendError::NoBuffer));
+    let overflow = channel.try_send(b"c");
 
-    let mut count = 0;
+    let mut lengths = Vec::new();
     while let Some(message) = channel.try_recv().expect("drain") {
-        assert_eq!(message.len(), 1);
-        count += 1;
+        lengths.push(message.len());
     }
-    assert_eq!(count, 2);
 
     drop(channel);
-    assert_eq!(Channel::remove(&name), Ok(()));
+    let removed = Channel::remove(&name);
+
+    // Assert
+    assert!(result.is_err(), "the closure panic must unwind");
+    assert_eq!(overflow, Err(TrySendError::NoBuffer));
+    assert!(lengths.iter().all(|&length| length == 1));
+    assert_eq!(lengths.len(), 2);
+    assert_eq!(removed, Ok(()));
 }
 
 fn assert_send_sync<T: Send + Sync>() {}
 
 #[test]
 fn channel_is_send_and_sync() {
+    // Arrange: there is no runtime state to prepare.
+    // Act: the compile-time trait bound is the operation under test.
+    // Assert: if the bound did not hold, this would not compile. This is a
+    // deliberate compile-time check rather than a runtime assertion.
     assert_send_sync::<Channel>();
 }
 
@@ -922,26 +1043,50 @@ fn run_2p2c(slot_size: u64, count: u64) {
 
 #[test]
 fn cross_process_1p1c_64_bytes() {
+    // Arrange
     let _serial = serial();
+
+    // Act
     run_1p1c(64, 5000);
+
+    // Assert
+    // The helper asserts the received count, payload checksum, and cleanup.
 }
 
 #[test]
 fn cross_process_1p1c_4_kib() {
+    // Arrange
     let _serial = serial();
+
+    // Act
     run_1p1c(4096, 400);
+
+    // Assert
+    // The helper asserts the received count, payload checksum, and cleanup.
 }
 
 #[test]
 fn cross_process_2p2c_64_bytes() {
+    // Arrange
     let _serial = serial();
+
+    // Act
     run_2p2c(64, 2000);
+
+    // Assert
+    // The helper asserts the collective count, checksum, and cleanup.
 }
 
 #[test]
 fn cross_process_2p2c_4_kib() {
+    // Arrange
     let _serial = serial();
+
+    // Act
     run_2p2c(4096, 250);
+
+    // Assert
+    // The helper asserts the collective count, checksum, and cleanup.
 }
 
 /// Child-process entry point, selected by `--ignored --exact` and an
@@ -949,6 +1094,7 @@ fn cross_process_2p2c_4_kib() {
 #[test]
 #[ignore = "spawned as a child by the cross-process tests"]
 fn shm_child_process_entry() {
+    // Arrange
     let Ok(role) = env::var(ENV_ROLE) else {
         return;
     };
@@ -961,6 +1107,12 @@ fn shm_child_process_entry() {
 
     let channel = create(&name, slots, slot_size);
     let deadline = Instant::now() + Duration::from_secs(90);
+
+    // Act
+    // Arrange-Act-Assert exception: this child entry point is driven by the
+    // parent test. The role-specific producer/consumer helper is the
+    // exercised operation and asserts protocol, ordering, and payload
+    // invariants as it runs, because those failures must terminate the child.
     match role.as_str() {
         "producer" => child_produce(&channel, producer, count, deadline),
         "consumer" => {
@@ -971,6 +1123,10 @@ fn shm_child_process_entry() {
         }
         other => panic!("unknown child role {other:?}"),
     }
+
+    // Assert
+    // The consumer helper writes its observed count and checksum, which the
+    // parent test asserts after the child exits successfully.
 }
 
 fn env_var_u64(key: &str) -> u64 {
@@ -1041,9 +1197,18 @@ fn child_consume(channel: &Channel, producers: u64, count: u64, slot_size: u64, 
 
 #[test]
 fn recover_is_idempotent_for_a_missing_name_and_rejects_invalid_names() {
+    // Arrange
     let name = unique_name("recover-missing");
-    assert!(Channel::recover(&name).is_ok());
-    assert!(Channel::recover(&name).is_ok());
-    assert_eq!(Channel::recover(""), Err(RemoveError::InvalidName));
-    assert_eq!(Channel::recover("bad/name"), Err(RemoveError::InvalidName));
+
+    // Act
+    let first = Channel::recover(&name);
+    let second = Channel::recover(&name);
+    let empty_name = Channel::recover("");
+    let bad_name = Channel::recover("bad/name");
+
+    // Assert
+    assert!(first.is_ok());
+    assert!(second.is_ok());
+    assert_eq!(empty_name, Err(RemoveError::InvalidName));
+    assert_eq!(bad_name, Err(RemoveError::InvalidName));
 }

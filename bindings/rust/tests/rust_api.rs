@@ -8,6 +8,10 @@
 // Abdollahpour. See LICENSE and NOTICE.
 
 //! Integration tests for the safe Rust queue API.
+//!
+//! Tests follow Arrange-Act-Assert. Stress loops and differential properties
+//! document their deliberate exception inline: the setup is separated from the
+//! exercised loop, and the aggregate outcome assertions follow it.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
@@ -28,56 +32,97 @@ fn backoff(spins: &mut u32) {
 
 #[test]
 fn queue_reports_capacity_and_fifo() {
+    // Arrange
     let queue = Queue::new(4).expect("create queue");
-    assert_eq!(queue.capacity(), 4);
-
     for value in 0..4 {
         queue.push(value).expect("space");
     }
-    assert_eq!(queue.push(4), Err(PushError::Full));
 
-    for value in 0..4 {
-        assert_eq!(queue.pop(), Some(value));
+    // Act
+    let capacity = queue.capacity();
+    let overflow = queue.push(4);
+    let mut popped = Vec::new();
+    for _ in 0..4 {
+        popped.push(queue.pop());
     }
-    assert_eq!(queue.pop(), None);
+    let empty = queue.pop();
+
+    // Assert
+    assert_eq!(capacity, 4);
+    assert_eq!(overflow, Err(PushError::Full));
+    assert_eq!(popped, [Some(0), Some(1), Some(2), Some(3)]);
+    assert_eq!(empty, None);
 }
 
 #[test]
 fn queue_round_trips_edge_values() {
+    // Arrange
     let queue = Queue::new(2).expect("create queue");
     queue.push(0).expect("space");
     queue.push(u64::MAX).expect("space");
-    assert_eq!(queue.pop(), Some(0));
-    assert_eq!(queue.pop(), Some(u64::MAX));
-    assert_eq!(queue.pop(), None);
+
+    // Act
+    let first = queue.pop();
+    let second = queue.pop();
+    let empty = queue.pop();
+
+    // Assert
+    assert_eq!(first, Some(0));
+    assert_eq!(second, Some(u64::MAX));
+    assert_eq!(empty, None);
 }
 
 #[test]
 fn dropping_queue_with_queued_values_is_safe() {
+    // Arrange
     let queue = Queue::new(4).expect("create queue");
     for value in 0..4 {
         queue.push(value).expect("space");
     }
+
+    // Act
     drop(queue);
+
+    // Assert
+    // Dropping is the exercised operation; a panic here fails the test. There
+    // is no observable value to assert afterwards.
 }
 
 #[test]
 fn randomized_sequential_matches_vecdeque() {
+    // Arrange
     let queue = Queue::new(4).expect("create queue");
     let mut reference = VecDeque::new();
-
-    // Explicitly exercise a full queue and an empty pop before randomizing.
     for value in [11, 22, 33, 44] {
-        assert_eq!(queue.push(value), Ok(()));
         reference.push_back(value);
+        queue.push(value).expect("space");
     }
-    assert_eq!(queue.push(55), Err(PushError::Full));
-    while let Some(expected) = reference.pop_front() {
-        assert_eq!(queue.pop(), Some(expected));
-    }
-    assert_eq!(queue.pop(), None);
 
-    // These counters cover only the randomized phase below.
+    // Act
+    let overflow = queue.push(55);
+    let mut drained = Vec::new();
+    while let Some(expected) = reference.pop_front() {
+        drained.push((queue.pop(), expected));
+    }
+    let empty = queue.pop();
+
+    // Assert
+    assert_eq!(overflow, Err(PushError::Full));
+    assert_eq!(drained.len(), 4);
+    assert_eq!(
+        drained,
+        [
+            (Some(11), 11),
+            (Some(22), 22),
+            (Some(33), 33),
+            (Some(44), 44)
+        ]
+    );
+    assert_eq!(empty, None);
+
+    // Arrange-Act-Assert exception: the randomized phase below is a
+    // differential property loop. Each operation asserts its own invariant as
+    // it runs, and the aggregate assertions follow the loop.
     let mut max_depth = 0;
     let mut full_events = 0;
     let mut empty_events = 0;
@@ -114,12 +159,26 @@ fn randomized_sequential_matches_vecdeque() {
 
 #[test]
 fn invalid_capacities_are_rejected() {
-    for capacity in [0, 1, 3, MAX_CAPACITY + 1, usize::MAX] {
-        assert_eq!(
-            Queue::new(capacity).map(|_| ()),
-            Err(CreateError::InvalidCapacity(capacity))
-        );
-    }
+    // Arrange
+    let capacities = [0, 1, 3, MAX_CAPACITY + 1, usize::MAX];
+
+    // Act
+    let rejected = capacities
+        .iter()
+        .map(|&capacity| Queue::new(capacity).map(|_| ()))
+        .collect::<Vec<_>>();
+
+    // Assert
+    assert_eq!(
+        rejected,
+        vec![
+            Err(CreateError::InvalidCapacity(0)),
+            Err(CreateError::InvalidCapacity(1)),
+            Err(CreateError::InvalidCapacity(3)),
+            Err(CreateError::InvalidCapacity(MAX_CAPACITY + 1)),
+            Err(CreateError::InvalidCapacity(usize::MAX)),
+        ]
+    );
     assert_eq!(MIN_CAPACITY, 2);
 }
 
@@ -127,11 +186,16 @@ fn assert_send_sync<T: Send + Sync>() {}
 
 #[test]
 fn queue_is_send_and_sync() {
+    // Arrange: there is no runtime state to prepare.
+    // Act: the compile-time trait bound is the operation under test.
+    // Assert: if the bound did not hold, this would not compile. This is a
+    // deliberate compile-time check rather than a runtime assertion.
     assert_send_sync::<Queue>();
 }
 
 #[test]
 fn concurrent_exactly_once_delivery() {
+    // Arrange
     const PRODUCERS: usize = 4;
     const CONSUMERS: usize = 4;
     const PER_PRODUCER: usize = 10_000;
@@ -149,6 +213,10 @@ fn concurrent_exactly_once_delivery() {
 
     let mut handles = Vec::with_capacity(PRODUCERS + CONSUMERS);
 
+    // Arrange-Act-Assert exception: this is a concurrency stress test. The
+    // worker closures are the exercised operation and assert protocol
+    // invariants (deadlines, uniqueness) while the loop runs; the aggregate
+    // outcome assertions follow the joins.
     for producer in 0..PRODUCERS {
         let queue = Arc::clone(&queue);
         let start = Arc::clone(&start);
@@ -213,10 +281,12 @@ fn concurrent_exactly_once_delivery() {
         }));
     }
 
+    // Act
     for handle in handles {
         handle.join().expect("worker panicked");
     }
 
+    // Assert
     for (index, count) in seen.iter().enumerate() {
         assert_eq!(count.load(Ordering::SeqCst), 1, "value {index} was lost");
     }
@@ -226,6 +296,7 @@ fn concurrent_exactly_once_delivery() {
 
 #[test]
 fn single_consumer_preserves_per_producer_order() {
+    // Arrange
     const PRODUCERS: usize = 4;
     const PER_PRODUCER: usize = 5_000;
     const TOTAL: usize = PRODUCERS * PER_PRODUCER;
@@ -235,6 +306,9 @@ fn single_consumer_preserves_per_producer_order() {
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut handles = Vec::with_capacity(PRODUCERS);
 
+    // Arrange-Act-Assert exception: this is a concurrency stress test. The
+    // producer closures are the exercised operation and assert deadline
+    // invariants while the loop runs; the outcome assertions follow the join.
     for producer in 0..PRODUCERS {
         let queue = Arc::clone(&queue);
         let start = Arc::clone(&start);
@@ -254,6 +328,7 @@ fn single_consumer_preserves_per_producer_order() {
         }));
     }
 
+    // Act
     start.wait();
     let mut next = [0usize; PRODUCERS];
     let mut spins = 0;
@@ -275,12 +350,15 @@ fn single_consumer_preserves_per_producer_order() {
     for handle in handles {
         handle.join().expect("producer panicked");
     }
+
+    // Assert
     assert_eq!(next, [PER_PRODUCER; PRODUCERS]);
     assert_eq!(queue.pop(), None);
 }
 
 #[test]
 fn mixed_push_pop_threads_preserve_values() {
+    // Arrange
     const THREADS: usize = 4;
     const PUSHES: usize = 5_000;
     const OPS: usize = 20_000;
@@ -295,6 +373,10 @@ fn mixed_push_pop_threads_preserve_values() {
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut handles = Vec::with_capacity(THREADS);
 
+    // Arrange-Act-Assert exception: this is a mixed concurrency stress test.
+    // The worker closures are the exercised operation and assert deadline and
+    // duplicate invariants while the loop runs; the aggregate outcome
+    // assertions follow the joins and the final drain.
     for thread_id in 0..THREADS {
         let queue = Arc::clone(&queue);
         let seen = Arc::clone(&seen);
@@ -334,6 +416,7 @@ fn mixed_push_pop_threads_preserve_values() {
         }));
     }
 
+    // Act
     for handle in handles {
         handle.join().expect("worker panicked");
     }
@@ -341,6 +424,8 @@ fn mixed_push_pop_threads_preserve_values() {
     while let Some(value) = queue.pop() {
         mark_consumed(&seen, value, THREADS, PUSHES);
     }
+
+    // Assert
     for (slot, state) in seen.iter().enumerate() {
         assert_eq!(state.load(Ordering::SeqCst), 2, "value {slot} was lost");
     }
