@@ -353,6 +353,24 @@ taplo lint --no-schema "${toml_files[@]}"
 gersemi --check --diff --safe "${cmake_files[@]}"
 python3 tools/check_config.py
 
+printf '== coverage dispositions\n'
+# The shell disposition table is a merge gate, not a report: every tracked
+# tools/**/*.sh script needs exactly one row, and every row needs a script that
+# is still tracked.  tools/coverage.sh owns that comparison, so run it here;
+# otherwise drift only shows up when someone runs the check by hand, after the
+# change has already landed.  On drift the check exits non-zero and prints the
+# stray paths from `comm -3`: unindented paths are tracked scripts that need a
+# row, tab-indented paths are rows whose script is no longer tracked.
+if ! disposition_output=$(bash tools/coverage.sh shell 2>&1); then
+  printf '%s\n' "$disposition_output" >&2
+  printf '%s\n' \
+    'quality: every tracked tools/**/*.sh script needs exactly one row in' \
+    'quality: tools/coverage.sh shell_dispositions, and every row needs its' \
+    'quality: script; add or remove the exact row and update' \
+    'quality: docs/operations/coverage.md in the same change' >&2
+  exit 1
+fi
+
 printf '== documentation structure and links\n'
 python3 tools/check_docs.py --selftest
 python3 tools/check_docs.py
