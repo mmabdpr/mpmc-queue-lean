@@ -115,6 +115,10 @@ To write formatter changes locally, run `lake exe lean-fmt format` and
   include-cleaner audit, not the full profile, is duplicated, which keeps the
   extra cost to one parse per translation unit. A model that cannot be
   prepared is a hard failure, never a skip.
+- A **first** run needs outbound access to `launchpad.net`, just as the LLVM
+  archive and the container image must be downloaded once. A machine with no
+  network access and an unpopulated cache cannot fetch these packages, so it
+  fails the gate hard rather than silently skipping the second model.
 - A host without a container runtime prints a visible skip (exit 77) and the
   final gate summary names the skipped Linux clang-tidy lane. The hosted
   Linux static-analysis job remains the backstop. A changed image, header

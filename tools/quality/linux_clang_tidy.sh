@@ -336,8 +336,9 @@ extract_package() {
 }
 
 # Verify the extracted model on every run.  The directory name carries the
-# pinned versions, the source packages are re-hashed, and the content checks
-# prove the model is glibc 2.39 (not a partially written or swapped tree).
+# pinned versions and the marker records them; content probes prove the tree
+# is glibc 2.39 (not a partially written or swapped tree).  The source .deb
+# digests are verified on the fetch/unpack path, not here.
 verify_ubuntu_model() {
   local dir=$1 marker
   if [[ ! -f $dir/.mpmc-model ]]; then
