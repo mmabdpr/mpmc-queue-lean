@@ -39,7 +39,7 @@ static int host_lse_available(void) {
   return value != 0;
 }
 #elif defined(__linux__) && defined(__aarch64__)
-#include <asm/hwcap.h>
+#include <elf.h>
 #include <sys/auxv.h>
 #ifndef HWCAP_ATOMICS
 #define HWCAP_ATOMICS (1UL << 22)
