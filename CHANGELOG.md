@@ -5,6 +5,16 @@ SPDX-License-Identifier: CPAL-1.0
 
 # Changelog
 
+## 0.3.1
+
+- Fix the Linux/GCC source-archive link of the Rust examples: re-link libc
+  after the C archive so glibc's merged pthread symbols resolve, and add a
+  GCC 13 CI lane that builds and tests the Rust examples.
+- Apply coverage suppressions only through exact per-line or per-branch
+  records and an exact generated-file list. The runner rejects globs, missing
+  reasons, duplicate, stale, and already-covered records, so a suppression
+  cannot silently hide a missing test or shrink the covered set.
+
 ## 0.3.0
 
 - Add `mpmc_shm_requeue`: a zero-copy, single-use disposition that appends a

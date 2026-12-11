@@ -30,7 +30,7 @@ csharp_library(
     nullable = "enable",
     target_frameworks = ["net11.0"],
     treat_warnings_as_errors = True,
-    version = "0.3.0",
+    version = "0.3.1",
 )
 
 # The test assembly needs the internal seams.  It has the same assembly name
@@ -47,7 +47,7 @@ csharp_library(
     nullable = "enable",
     target_frameworks = ["net11.0"],
     treat_warnings_as_errors = True,
-    version = "0.3.0",
+    version = "0.3.1",
 )
 
 csharp_binary(
