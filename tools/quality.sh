@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 # SPDX-License-Identifier: CPAL-1.0
-# Run the pinned source-quality checks that do not require a compiler.
+# Run the pinned source-quality checks, including the containerized GCC 13
+# compile lane that approximates the hosted GCC build.
 #
 # Install the tools once with tools/quality/install_tools.sh.  The check
 # commands are also used directly by the CI quality job.
@@ -310,6 +311,25 @@ if ! output=$(block_disable_scan 2>&1); then
   exit 1
 fi
 
+# The hosted GCC 13 build is the backstop for GCC-only diagnostics; this lane
+# reproduces it locally with the same flags.  A host without podman reports a
+# visible skip (exit 77) instead of passing silently, because the macOS and
+# Linux hosted Quality runners do not ship podman.  A present but unusable
+# engine, a changed image, or any compiler diagnostic is a hard failure.
+printf '== gcc 13 compile\n'
+gcc_compile_status=0
+gcc_compile_skipped=0
+gcc_compile_output=$(bash tools/quality/gcc_compile.sh 2>&1) ||
+  gcc_compile_status=$?
+printf '%s\n' "$gcc_compile_output"
+if ((gcc_compile_status == 77)); then
+  gcc_compile_skipped=1
+  printf '%s\n' 'quality: GCC 13 compile lane skipped (see message above)' >&2
+elif ((gcc_compile_status != 0)); then
+  printf '%s\n' 'quality: GCC 13 compile lane failed' >&2
+  exit 1
+fi
+
 printf '== dependency advisories\n'
 # Every audit reads a committed lockfile.  cargo-audit 0.23.0 reads the
 # lockfile instead of resolving it and has no `--locked` option, so pin each
@@ -457,4 +477,8 @@ printf '== documentation structure and links\n'
 python3 tools/check_docs.py --selftest
 python3 tools/check_docs.py
 
-printf 'quality: all checks passed\n'
+if ((gcc_compile_skipped)); then
+  printf 'quality: all checks passed (GCC 13 compile lane SKIPPED)\n'
+else
+  printf 'quality: all checks passed\n'
+fi
