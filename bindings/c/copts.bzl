@@ -31,12 +31,18 @@ COPTS = ["-Wall", "-Wextra", "-Wpedantic"] + select({
     "//conditions:default": [],
 })
 
+# Rust 1.74 places native libraries before the Rust rlibs that reference
+# them, so the trailing -lmpmc reloads the C archive after the standard
+# libraries.  glibc 2.34+ merged libpthread into libc; re-link libc after the
+# archive so pthread_atfork and other libc symbols resolve for Rust binaries.
+# C/C++ links already end with libc, so this is a no-op there.
 LINKOPTS = select({
     "@platforms//os:linux": [
         "-pthread",
         "-Wl,--as-needed",
         "-latomic",
         "-Wl,--no-as-needed",
+        "-lc",
     ],
     "//conditions:default": [],
 })
