@@ -8,6 +8,10 @@
  * The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
  * Abdollahpour. See LICENSE and NOTICE.
  */
+/* Test-only seam: shrink the representable size_t range so the otherwise
+ * unreachable queue-bytes overflow path can be exercised on a 64-bit host. */
+#define MPMC_TEST_MAX_CAPACITY (UINT64_C(1) << 60U)
+
 #include "mpmc.h"
 #include "mpmc/detail/impl.h"
 
@@ -261,7 +265,20 @@ static void test_horizon(void) {
   mpmc_destroy(queue);
 }
 
-static void test_abi_validation(void) {
+static void check_fake_abi_validation(void) {
+  CHECK(!mpmc_valid(NULL));
+
+  struct mpmc_queue fake = {0};
+  CHECK(!mpmc_valid(&fake));
+  fake.magic = MPMC_MAGIC;
+  CHECK(!mpmc_valid(&fake));
+  fake.version = MPMC_VERSION;
+  CHECK(!mpmc_valid(&fake));
+  fake.abi_tag = MPMC_ABI_TAG;
+  CHECK(mpmc_valid(&fake));
+}
+
+static void check_real_abi_validation(void) {
   mpmc_queue *queue = mpmc_create(2);
   CHECK(queue != NULL && mpmc_valid(queue));
   if (queue == NULL) {
@@ -275,6 +292,11 @@ static void test_abi_validation(void) {
   queue->abi_tag = MPMC_ABI_TAG;
   CHECK(mpmc_valid(queue));
   mpmc_destroy(queue);
+}
+
+static void test_abi_validation(void) {
+  check_fake_abi_validation();
+  check_real_abi_validation();
 }
 
 static void check_invalid_create_sizes(void) {
@@ -291,6 +313,20 @@ static void check_invalid_new_limits(void) {
   CHECK(mpmc_new(zero_limit) == NULL);
   const mpmc_new_geometry huge_limit = {4, UINT64_C(1) << 63U};
   CHECK(mpmc_new(huge_limit) == NULL);
+}
+
+static void check_invalid_new_capacity(void) {
+  CHECK(mpmc_new((mpmc_new_geometry){0, 1}) == NULL);
+  CHECK(mpmc_new((mpmc_new_geometry){1, 1}) == NULL);
+  CHECK(mpmc_new((mpmc_new_geometry){MPMC_MAX_CAPACITY + 1U, 1}) == NULL);
+  CHECK(mpmc_new((mpmc_new_geometry){3, 1}) == NULL);
+  CHECK(mpmc_new((mpmc_new_geometry){6, 1}) == NULL);
+}
+
+static void check_queue_bytes_overflow(void) {
+  CHECK(mpmc_queue_bytes(MPMC_MAX_CAPACITY) == 0);
+  const mpmc_new_geometry overflow = {UINT64_C(1) << 58U, 1};
+  CHECK(mpmc_new(overflow) == NULL);
 }
 
 static void check_invalid_null_ops(void) {
@@ -312,6 +348,8 @@ static void check_invalid_pop_message(void) {
 static void test_invalid(void) {
   check_invalid_create_sizes();
   check_invalid_new_limits();
+  check_invalid_new_capacity();
+  check_queue_bytes_overflow();
   check_invalid_null_ops();
   check_invalid_pop_message();
   mpmc_destroy(NULL);

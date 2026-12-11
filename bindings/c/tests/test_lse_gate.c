@@ -17,15 +17,63 @@
  * `static inline` definition, so this exercises the same entry point as a
  * P/Invoke consumer.
  */
+#define MPMC_SHM_ATOMICS 1
+#include "mpmc/detail/impl.h"
+#include "mpmc/detail/atomics.h"
 #include "mpmc/shm.h"
 
 #include <stdint.h>
 #include <stdio.h>
 
-typedef struct mpmc_queue mpmc_queue;
-
 extern mpmc_queue *mpmc_create(uint64_t capacity);
 extern void mpmc_destroy(mpmc_queue *queue);
+
+#if defined(__APPLE__) && defined(__aarch64__)
+static int host_lse_available(void) {
+  int value = 0;
+  size_t length = sizeof(value);
+  if (sysctlbyname("hw.optional.armv8_1_atomics", &value, &length, NULL, 0) !=
+      0) {
+    return 0;
+  }
+  return value != 0;
+}
+#elif defined(__linux__) && defined(__aarch64__)
+#include <asm/hwcap.h>
+#include <sys/auxv.h>
+#ifndef HWCAP_ATOMICS
+#define HWCAP_ATOMICS (1UL << 22)
+#endif
+static int host_lse_available(void) {
+  return (getauxval(AT_HWCAP) & HWCAP_ATOMICS) != 0;
+}
+#else
+static int host_lse_available(void) { return 0; }
+#endif
+
+/* Execute the shared-memory atomic hooks directly so their seq_cst fences are
+ * exercised; the queue API only calls them with acquire/release orders. */
+static int check_lse_seq_cst_hooks(void) {
+  if (host_lse_available() == 0) {
+    return 0;
+  }
+  uint64_t word = 0;
+  if (mpmc_load_u64(&word, __ATOMIC_SEQ_CST) != 0) {
+    return 1;
+  }
+  const mpmc_cas_u64_expected zero = {0};
+  const mpmc_cas_u64_desired one = {1};
+  if (mpmc_cas_u64(&word, zero, one, __ATOMIC_SEQ_CST) != 1 || word != 1) {
+    return 1;
+  }
+  if (mpmc_load_u64(&word, __ATOMIC_SEQ_CST) != 1) {
+    return 1;
+  }
+  if (mpmc_cas_u64(&word, zero, one, __ATOMIC_SEQ_CST) != 0 || word != 1) {
+    return 1;
+  }
+  return 0;
+}
 
 int main(void) {
   mpmc_queue *queue = mpmc_create(4);
@@ -48,6 +96,10 @@ int main(void) {
 
   if (queue != NULL || channel != NULL || status != MPMC_SHM_UNSUPPORTED) {
     (void)fputs("LSE-unavailable seam did not fail closed\n", stderr);
+    return 1;
+  }
+  if (check_lse_seq_cst_hooks() != 0) {
+    (void)fputs("LSE seq_cst atomic hooks failed\n", stderr);
     return 1;
   }
   return 0;
