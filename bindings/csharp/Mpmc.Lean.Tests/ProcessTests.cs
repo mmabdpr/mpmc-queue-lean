@@ -9,6 +9,13 @@ using NUnit.Framework;
 namespace Mpmc.Lean.Tests;
 
 /// <summary>Verifies cross-process delivery, crash recovery, and reservation lifetime.</summary>
+/// <remarks>
+/// These tests orchestrate child processes. The Act phase starts the children,
+/// drives the channel, and collects their output; the Assert phase then checks
+/// every collected result. The receive and send loops are the documented
+/// concurrency exception to a single statement: generation and process setup are
+/// separated from the exercised loop, and outcomes are asserted only after it.
+/// </remarks>
 [SuppressMessage("Design", "CA1515:Consider making public types internal",
     Justification = "NUnit discovers public test fixtures; the test assembly is not a shipped API.")]
 public sealed class ProcessTests
@@ -17,6 +24,7 @@ public sealed class ProcessTests
     [Test]
     public async Task ManagedConsumerReceivesFromParentExactlyOnce()
     {
+        // Arrange
         string name = TestEnvironment.NewChannelName("cs-parent");
         const int count = 500;
         try
@@ -26,17 +34,22 @@ public sealed class ProcessTests
                 "consumer", name, count.ToString(CultureInfo.InvariantCulture));
             Task<string> stdout = consumer.StandardOutput.ReadToEndAsync();
             Task<string> stderr = consumer.StandardError.ReadToEndAsync();
+
+            // Act
+            List<ShmSendResult> sends = [];
+            for (int i = 0; i < count; i++)
+            {
+                byte[] payload = new byte[8];
+                _ = BitConverter.TryWriteBytes(payload, 0);
+                _ = BitConverter.TryWriteBytes(payload.AsSpan(4), i);
+                sends.Add(channel.TrySend(payload));
+            }
+
+            int exitCode;
+            string output;
+            string errors;
             try
             {
-                for (int i = 0; i < count; i++)
-                {
-                    byte[] payload = new byte[8];
-                    _ = BitConverter.TryWriteBytes(payload, 0);
-                    _ = BitConverter.TryWriteBytes(payload.AsSpan(4), i);
-                    ShmSendResult sent = channel.TrySend(payload);
-                    Assert.That(sent.IsPublished, Is.True, sent.ToString());
-                }
-
                 try
                 {
                     await consumer.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
@@ -53,15 +66,26 @@ public sealed class ProcessTests
             {
                 KillIfRunning(consumer);
             }
-            string output = await stdout.ConfigureAwait(false);
-            string errors = await stderr.ConfigureAwait(false);
-            Assert.That(consumer.ExitCode, Is.EqualTo(0), errors);
+            exitCode = consumer.ExitCode;
+            output = await stdout.ConfigureAwait(false);
+            errors = await stderr.ConfigureAwait(false);
+            string[][] lines =
+            [
+                .. output.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                    .Select(line => line.Split(',')),
+            ];
+
+            // Assert
+            foreach (ShmSendResult sent in sends)
+            {
+                Assert.That(sent.IsPublished, Is.True, sent.ToString());
+            }
+            Assert.That(exitCode, Is.EqualTo(0), errors);
             Assert.True(string.IsNullOrWhiteSpace(errors), errors);
 
             int[] seen = new int[count];
-            foreach (string line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            foreach (string[] parts in lines)
             {
-                string[] parts = line.Split(',');
                 Assert.AreEqual(2, parts.Length);
                 int id = int.Parse(parts[0], CultureInfo.InvariantCulture);
                 int sequence = int.Parse(parts[1], CultureInfo.InvariantCulture);
@@ -81,6 +105,7 @@ public sealed class ProcessTests
     [Test]
     public async Task MultipleManagedProducersAreExactlyOnce()
     {
+        // Arrange
         string name = TestEnvironment.NewChannelName("cs-multi");
         const int producers = 2;
         const int perProducer = 500;
@@ -91,11 +116,15 @@ public sealed class ProcessTests
                 "producer", name, perProducer.ToString(CultureInfo.InvariantCulture), "0");
             using Process second = StartHarness(
                 "producer", name, perProducer.ToString(CultureInfo.InvariantCulture), "1");
+            int total = producers * perProducer;
+            int[] seen = new int[total];
+            int received = 0;
+            List<ShmReceiveStatus> nonEmptyStatuses = [];
+            int firstExitCode;
+            int secondExitCode;
             try
             {
-                int total = producers * perProducer;
-                int[] seen = new int[total];
-                int received = 0;
+                // Act
                 DateTime deadline = DateTime.UtcNow.AddSeconds(20);
                 while (received < total)
                 {
@@ -123,20 +152,28 @@ public sealed class ProcessTests
                         Thread.SpinWait(8);
                         continue;
                     }
-                    Assert.AreEqual(ShmReceiveStatus.Ok, result.Status);
+                    nonEmptyStatuses.Add(result.Status);
                 }
 
                 await first.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
                 await second.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
-                Assert.AreEqual(0, first.ExitCode);
-                Assert.AreEqual(0, second.ExitCode);
-                foreach (int n in seen) { Assert.That(n, Is.EqualTo(1)); }
+                firstExitCode = first.ExitCode;
+                secondExitCode = second.ExitCode;
             }
             finally
             {
                 KillIfRunning(first);
                 KillIfRunning(second);
             }
+
+            // Assert
+            foreach (ShmReceiveStatus status in nonEmptyStatuses)
+            {
+                Assert.AreEqual(ShmReceiveStatus.Ok, status);
+            }
+            Assert.AreEqual(0, firstExitCode);
+            Assert.AreEqual(0, secondExitCode);
+            foreach (int n in seen) { Assert.That(n, Is.EqualTo(1)); }
         }
         finally
         {
@@ -165,6 +202,7 @@ public sealed class ProcessTests
     [Test]
     public async Task MultipleConsumersReceiveEachMessageExactlyOnce()
     {
+        // Arrange
         string name = TestEnvironment.NewChannelName("cs-consumers");
         const int consumers = 2;
         const int perConsumer = 400;
@@ -178,6 +216,8 @@ public sealed class ProcessTests
                 "consumer", name, perConsumer.ToString(CultureInfo.InvariantCulture));
             Task<string> firstOut = first.StandardOutput.ReadToEndAsync();
             Task<string> secondOut = second.StandardOutput.ReadToEndAsync();
+
+            // Act
             try
             {
                 for (int sequence = 0; sequence < total; sequence++)
@@ -201,18 +241,27 @@ public sealed class ProcessTests
                 KillIfRunning(second);
             }
 
+            string[] outputs =
+            [
+                await firstOut.ConfigureAwait(false),
+                await secondOut.ConfigureAwait(false),
+            ];
+            string[][] lines =
+            [
+                .. outputs.SelectMany(
+                    output => output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                    .Select(line => line.Split(',')),
+            ];
+
+            // Assert
             int[] seen = new int[total];
-            foreach (string output in new[] { await firstOut.ConfigureAwait(false), await secondOut.ConfigureAwait(false) })
+            foreach (string[] parts in lines)
             {
-                foreach (string line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
-                {
-                    string[] parts = line.Split(',');
-                    Assert.AreEqual(2, parts.Length);
-                    Assert.AreEqual(0, int.Parse(parts[0], CultureInfo.InvariantCulture));
-                    int sequence = int.Parse(parts[1], CultureInfo.InvariantCulture);
-                    Assert.That(sequence, Is.InRange(0, total - 1));
-                    seen[sequence]++;
-                }
+                Assert.AreEqual(2, parts.Length);
+                Assert.AreEqual(0, int.Parse(parts[0], CultureInfo.InvariantCulture));
+                int sequence = int.Parse(parts[1], CultureInfo.InvariantCulture);
+                Assert.That(sequence, Is.InRange(0, total - 1));
+                seen[sequence]++;
             }
             foreach (int count in seen) { Assert.That(count, Is.EqualTo(1)); }
         }
@@ -226,16 +275,24 @@ public sealed class ProcessTests
     [Test]
     public async Task CrashBeforePrefixIsRecoverable()
     {
+        // Arrange
         string name = TestEnvironment.NewChannelName("cs-recover");
         try
         {
             // 2 = MPMC_SHM_TEST_CRASH_AFTER_SHM_OPEN; 100 is the harness base.
             using Process child = StartHarness("crash-create", name, "2");
+
+            // Act
             await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
-            Assert.AreEqual(102, child.ExitCode);
-            Assert.AreEqual(ShmStatus.Ok, ShmChannel.Recover(name));
+            int exitCode = child.ExitCode;
+            ShmStatus recovery = ShmChannel.Recover(name);
             using ShmChannel channel = ShmChannel.Connect(name, Options());
-            Assert.True(channel.TrySend([1]).IsPublished);
+            bool published = channel.TrySend([1]).IsPublished;
+
+            // Assert
+            Assert.AreEqual(102, exitCode);
+            Assert.AreEqual(ShmStatus.Ok, recovery);
+            Assert.True(published);
         }
         finally
         {
@@ -247,15 +304,23 @@ public sealed class ProcessTests
     [Test]
     public async Task CrashAfterPrefixIsNotAutomaticallyRecovered()
     {
+        // Arrange
         string name = TestEnvironment.NewChannelName("cs-corrupt");
         try
         {
             // 5 = MPMC_SHM_TEST_CRASH_AFTER_PREFIX_COMMIT.
             using Process child = StartHarness("crash-create", name, "5");
+
+            // Act
             await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
-            Assert.AreEqual(105, child.ExitCode);
-            Assert.AreEqual(ShmStatus.Corrupt, ShmChannel.Recover(name));
-            Assert.AreEqual(ShmStatus.Ok, ShmChannel.Remove(name));
+            int exitCode = child.ExitCode;
+            ShmStatus recovery = ShmChannel.Recover(name);
+            ShmStatus removal = ShmChannel.Remove(name);
+
+            // Assert
+            Assert.AreEqual(105, exitCode);
+            Assert.AreEqual(ShmStatus.Corrupt, recovery);
+            Assert.AreEqual(ShmStatus.Ok, removal);
         }
         finally
         {
@@ -267,26 +332,31 @@ public sealed class ProcessTests
     [Test]
     public async Task ReservationDiesWithItsProcessAndIsNotReused()
     {
+        // Arrange
         string name = TestEnvironment.NewChannelName("cs-death");
         try
         {
             using ShmChannel channel = ShmChannel.Connect(name, Options());
             using Process child = StartHarness("reserve-hold", name, "30000");
             Task<string> line = child.StandardOutput.ReadLineAsync()!;
-            string? ready = await line.WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
-            Assert.AreEqual("RESERVED", ready);
 
+            // Act
+            string? ready = await line.WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
             int sent = 0;
             while (channel.TrySend([1]).IsPublished)
             {
                 sent++;
-                Assert.That(sent, Is.InRange(0, channel.Capacity));
             }
-            Assert.AreEqual(channel.Capacity - 1, sent);
 
             KillIfRunning(child);
             await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
-            Assert.False(channel.TrySend([2]).IsPublished);
+            bool publishedAfterDeath = channel.TrySend([2]).IsPublished;
+
+            // Assert
+            Assert.AreEqual("RESERVED", ready);
+            Assert.That(sent, Is.InRange(0, channel.Capacity));
+            Assert.AreEqual(channel.Capacity - 1, sent);
+            Assert.False(publishedAfterDeath);
         }
         finally
         {

@@ -21,24 +21,37 @@ public sealed class NativeContractTests
     [Test]
     public void InteropLayoutsMatchTheNativeAbi()
     {
-        Assert.AreEqual(24, Marshal.SizeOf<Interop.ShmConfig>());
-        Assert.AreEqual(16, Marshal.SizeOf<Interop.ShmTicket>());
-        Assert.AreEqual(32, Marshal.SizeOf<Interop.ShmMessage>());
-        Assert.AreEqual(16, Marshal.SizeOf<Interop.ShmNonce>());
+        // Act
+        int configSize = Marshal.SizeOf<Interop.ShmConfig>();
+        int ticketSize = Marshal.SizeOf<Interop.ShmTicket>();
+        int messageSize = Marshal.SizeOf<Interop.ShmMessage>();
+        int nonceSize = Marshal.SizeOf<Interop.ShmNonce>();
+
+        // Assert
+        Assert.AreEqual(24, configSize);
+        Assert.AreEqual(16, ticketSize);
+        Assert.AreEqual(32, messageSize);
+        Assert.AreEqual(16, nonceSize);
     }
 
     /// <summary>Verifies callback span parameters are scoped.</summary>
     [Test]
     public void CallbackSpanParametersAreScoped()
     {
-        AssertScoped(
-            typeof(ShmSpanWriter<int>).GetMethod("Invoke")!.GetParameters()[1]);
-        AssertScoped(
-            typeof(ShmBufferWriter<int>).GetMethod("Invoke")!.GetParameters()[1]);
-        AssertScoped(
-            typeof(ShmMessageReader<int>).GetMethod("Invoke")!.GetParameters()[1]);
-        AssertScoped(
-            typeof(ShmDispositionReader<int>).GetMethod("Invoke")!.GetParameters()[1]);
+        // Arrange
+        ParameterInfo[] parameters =
+        [
+            typeof(ShmSpanWriter<int>).GetMethod("Invoke")!.GetParameters()[1],
+            typeof(ShmBufferWriter<int>).GetMethod("Invoke")!.GetParameters()[1],
+            typeof(ShmMessageReader<int>).GetMethod("Invoke")!.GetParameters()[1],
+            typeof(ShmDispositionReader<int>).GetMethod("Invoke")!.GetParameters()[1],
+        ];
+
+        // Assert
+        AssertScoped(parameters[0]);
+        AssertScoped(parameters[1]);
+        AssertScoped(parameters[2]);
+        AssertScoped(parameters[3]);
     }
 
     private static void AssertScoped(ParameterInfo parameter)
@@ -55,19 +68,22 @@ public sealed class NativeContractTests
     [Test]
     public void AbiFingerprintIsValidAndBackendIsSingleBit()
     {
+        // Act
+        ulong? expected = ExpectedAtomicAbi();
         uint kernel = ShmNative.KernelAbi;
-        Assert.AreEqual(1u, kernel >> 28);
-        Assert.True(ShmNative.KernelAbi64 != 0);
+        ulong kernel64 = ShmNative.KernelAbi64;
         ulong atomic = ShmNative.AtomicAbi;
+        ShmAtomicBackend backend = ShmChannel.AtomicBackend;
+
+        // Assert
+        Assert.AreEqual(1u, kernel >> 28);
+        Assert.True(kernel64 != 0);
         Assert.AreNotEqual(0UL, atomic);
         Assert.AreEqual(0UL, atomic & (atomic - 1));
-        ulong? expected = ExpectedAtomicAbi();
         if (expected is not null)
         {
             Assert.AreEqual(expected.Value, atomic);
         }
-
-        ShmAtomicBackend backend = ShmChannel.AtomicBackend;
         Assert.AreNotEqual(ShmAtomicBackend.Unavailable, backend);
         Assert.True(Enum.IsDefined(backend));
     }
@@ -105,13 +121,24 @@ public sealed class NativeContractTests
     [Test]
     public void PublicApiHasNoUnsafePointerOrNintSurface()
     {
+        // Arrange
         Assembly assembly = typeof(MpmcQueue).Assembly;
+
+        // Act
+        List<(Type Type, MemberInfo[] Members)> surface = [];
         foreach (Type type in assembly.GetExportedTypes())
         {
-            AssertSafeSurface(type);
-            foreach (MemberInfo member in type.GetMembers(
+            MemberInfo[] members = type.GetMembers(
                 BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static |
-                BindingFlags.DeclaredOnly))
+                BindingFlags.DeclaredOnly);
+            surface.Add((type, members));
+        }
+
+        // Assert
+        foreach ((Type type, MemberInfo[] members) in surface)
+        {
+            AssertSafeSurface(type);
+            foreach (MemberInfo member in members)
             {
                 Assert.False(member.Name.Contains("Unsafe", StringComparison.Ordinal));
                 if (typeof(Delegate).IsAssignableFrom(type) && member is ConstructorInfo)

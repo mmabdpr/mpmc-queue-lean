@@ -13,6 +13,12 @@ using NUnit.Framework;
 namespace Mpmc.Lean.Tests;
 
 /// <summary>Exercises fluent terminal wrappers, empty waits, faults, and bounded recipes.</summary>
+/// <remarks>
+/// The fault-injection tests reprogram the native hooks between runners. They
+/// configure the hook and run the operation in the Act phase, then assert the
+/// collected outcomes at the end; this is the documented fault-injection
+/// exception to a single setup block.
+/// </remarks>
 [SuppressMessage("Design", "CA1515:Consider making public types internal",
     Justification = "NUnit discovers public test fixtures; the test assembly is not a shipped API.")]
 public sealed class FluentCoverageTests
@@ -26,53 +32,61 @@ public sealed class FluentCoverageTests
     [Test]
     public void TerminalsRejectNullActions()
     {
+        // Arrange
         using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
         using ShmChannel channel = ShmChannel.Connect(name, Options());
 
-        _ = Assert.Throws<ArgumentNullException>(() => channel.Consume().TryForEach(null!));
-        _ = Assert.Throws<ArgumentNullException>(() => channel.Consume().ForEach(null!));
-        _ = Assert.Throws<ArgumentNullException>(
+        // Act
+        Exception? tryForEach = TestEnvironment.CaptureException(
+            () => channel.Consume().TryForEach(null!));
+        Exception? forEach = TestEnvironment.CaptureException(
+            () => channel.Consume().ForEach(null!));
+        Exception? tryForEachDisposition = TestEnvironment.CaptureException(
             () => channel.Consume().TryForEachDisposition(null!));
-        _ = Assert.Throws<ArgumentNullException>(
+        Exception? forEachDisposition = TestEnvironment.CaptureException(
             () => channel.Consume().ForEachDisposition(null!));
-        _ = Assert.Throws<ArgumentNullException>(
+        Exception? takenTryForEachDisposition = TestEnvironment.CaptureException(
             () => channel.Consume().Take(1).TryForEachDisposition(null!));
-        _ = Assert.Throws<ArgumentNullException>(
+        Exception? takenForEachDisposition = TestEnvironment.CaptureException(
             () => channel.Consume().Take(1).ForEachDisposition(null!));
+
+        // Assert
+        Assert.That(tryForEach, Is.TypeOf<ArgumentNullException>());
+        Assert.That(forEach, Is.TypeOf<ArgumentNullException>());
+        Assert.That(tryForEachDisposition, Is.TypeOf<ArgumentNullException>());
+        Assert.That(forEachDisposition, Is.TypeOf<ArgumentNullException>());
+        Assert.That(takenTryForEachDisposition, Is.TypeOf<ArgumentNullException>());
+        Assert.That(takenForEachDisposition, Is.TypeOf<ArgumentNullException>());
     }
 
     /// <summary>Verifies every terminal wrapper reaches the shared runner.</summary>
     [Test]
     public void TerminalWrappersReachTheRunner()
     {
+        // Arrange
         using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
         using ShmChannel channel = ShmChannel.Connect(name, Options());
+        bool directTryInvoked = false;
+        bool directBlockingInvoked = false;
+        bool directStateInvoked = false;
 
+        // Act
         ShmDrainResult blockingAction = channel.Consume()
             .AttemptBudget(1)
             .ForEach(static _ => ShmFlow.Continue);
-        Assert.That(blockingAction.Status, Is.EqualTo(ShmDrainStatus.AttemptBudget));
-
-        Assert.That(channel.TrySend("x"u8).IsPublished, Is.True);
+        bool sentX = channel.TrySend("x"u8).IsPublished;
         ShmDrainResult dispositionAction = channel.Consume()
             .Take(1)
             .TryForEachDisposition(static _ => ShmDisposition.Ack);
-        Assert.That(dispositionAction.Status, Is.EqualTo(ShmDrainStatus.Completed));
-
-        Assert.That(channel.TrySend("y"u8).IsPublished, Is.True);
+        bool sentY = channel.TrySend("y"u8).IsPublished;
         ShmDrainResult blockingDispositionAction = channel.Consume()
             .Take(1)
             .ForEachDisposition(static _ => ShmDisposition.Ack);
-        Assert.That(blockingDispositionAction.Status, Is.EqualTo(ShmDrainStatus.Completed));
-
-        Assert.That(channel.TrySend("z"u8).IsPublished, Is.True);
+        bool sentZ = channel.TrySend("z"u8).IsPublished;
         ShmDrainResult stateDisposition = channel.Consume()
             .Take(1)
             .ForEachDisposition(0, static (_, _) => ShmDisposition.Ack);
-        Assert.That(stateDisposition.Status, Is.EqualTo(ShmDrainStatus.Completed));
-
-        bool directTryInvoked = false;
-        Assert.That(channel.TrySend("a"u8).IsPublished, Is.True);
+        bool sentA = channel.TrySend("a"u8).IsPublished;
         ShmDrainResult directTry = channel.Consume()
             .AttemptBudget(1)
             .TryForEachDisposition(_ =>
@@ -80,11 +94,7 @@ public sealed class FluentCoverageTests
                 directTryInvoked = true;
                 return ShmDisposition.Ack;
             });
-        Assert.That(directTryInvoked, Is.True);
-        Assert.That(directTry.Status, Is.EqualTo(ShmDrainStatus.AttemptBudget));
-
-        bool directBlockingInvoked = false;
-        Assert.That(channel.TrySend("b"u8).IsPublished, Is.True);
+        bool sentB = channel.TrySend("b"u8).IsPublished;
         ShmDrainResult directBlocking = channel.Consume()
             .AttemptBudget(1)
             .ForEachDisposition(_ =>
@@ -92,11 +102,7 @@ public sealed class FluentCoverageTests
                 directBlockingInvoked = true;
                 return ShmDisposition.Ack;
             });
-        Assert.That(directBlockingInvoked, Is.True);
-        Assert.That(directBlocking.Status, Is.EqualTo(ShmDrainStatus.AttemptBudget));
-
-        bool directStateInvoked = false;
-        Assert.That(channel.TrySend("c"u8).IsPublished, Is.True);
+        bool sentC = channel.TrySend("c"u8).IsPublished;
         ShmDrainResult directState = channel.Consume()
             .AttemptBudget(1)
             .ForEachDisposition(0, (_, _) =>
@@ -104,6 +110,22 @@ public sealed class FluentCoverageTests
                 directStateInvoked = true;
                 return ShmDisposition.Ack;
             });
+
+        // Assert
+        Assert.That(blockingAction.Status, Is.EqualTo(ShmDrainStatus.AttemptBudget));
+        Assert.That(sentX, Is.True);
+        Assert.That(dispositionAction.Status, Is.EqualTo(ShmDrainStatus.Completed));
+        Assert.That(sentY, Is.True);
+        Assert.That(blockingDispositionAction.Status, Is.EqualTo(ShmDrainStatus.Completed));
+        Assert.That(sentZ, Is.True);
+        Assert.That(stateDisposition.Status, Is.EqualTo(ShmDrainStatus.Completed));
+        Assert.That(sentA, Is.True);
+        Assert.That(directTryInvoked, Is.True);
+        Assert.That(directTry.Status, Is.EqualTo(ShmDrainStatus.AttemptBudget));
+        Assert.That(sentB, Is.True);
+        Assert.That(directBlockingInvoked, Is.True);
+        Assert.That(directBlocking.Status, Is.EqualTo(ShmDrainStatus.AttemptBudget));
+        Assert.That(sentC, Is.True);
         Assert.That(directStateInvoked, Is.True);
         Assert.That(directState.Status, Is.EqualTo(ShmDrainStatus.AttemptBudget));
     }
@@ -112,113 +134,110 @@ public sealed class FluentCoverageTests
     [Test]
     public void BoundedRecipeBuildersDelegate()
     {
+        // Arrange
         using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
         using ShmChannel channel = ShmChannel.Connect(name, Options());
         using CancellationTokenSource cancellation = new();
 
+        // Act
         ShmBoundedConsume bounded = channel.Consume()
             .Take(0)
             .KeepIf(static _ => true)
             .AttemptBudget(1)
             .WithCancellation(cancellation.Token)
             .WithTimeout(TimeSpan.FromSeconds(1));
+        ShmDrainResult tryForEach =
+            bounded.TryForEach(static _ => ShmFlow.Continue);
+        ShmDrainResult forEach =
+            bounded.ForEach(static _ => ShmFlow.Continue);
+        ShmDrainResult tryForEachDisposition =
+            bounded.TryForEachDisposition(static _ => ShmDisposition.Ack);
+        ShmDrainResult forEachDisposition =
+            bounded.ForEachDisposition(static _ => ShmDisposition.Ack);
+        ShmDrainResult stateTryForEachDisposition =
+            bounded.TryForEachDisposition(0, static (_, _) => ShmDisposition.Ack);
+        ShmDrainResult stateForEachDisposition =
+            bounded.ForEachDisposition(0, static (_, _) => ShmDisposition.Ack);
 
-        Assert.That(
-            bounded.TryForEach(static _ => ShmFlow.Continue).Status,
-            Is.EqualTo(ShmDrainStatus.Completed));
-        Assert.That(
-            bounded.ForEach(static _ => ShmFlow.Continue).Status,
-            Is.EqualTo(ShmDrainStatus.Completed));
-        Assert.That(
-            bounded.TryForEachDisposition(static _ => ShmDisposition.Ack).Status,
-            Is.EqualTo(ShmDrainStatus.Completed));
-        Assert.That(
-            bounded.ForEachDisposition(static _ => ShmDisposition.Ack).Status,
-            Is.EqualTo(ShmDrainStatus.Completed));
-        Assert.That(
-            bounded.TryForEachDisposition(0, static (_, _) => ShmDisposition.Ack).Status,
-            Is.EqualTo(ShmDrainStatus.Completed));
-        Assert.That(
-            bounded.ForEachDisposition(0, static (_, _) => ShmDisposition.Ack).Status,
-            Is.EqualTo(ShmDrainStatus.Completed));
+        // Assert
+        Assert.That(tryForEach.Status, Is.EqualTo(ShmDrainStatus.Completed));
+        Assert.That(forEach.Status, Is.EqualTo(ShmDrainStatus.Completed));
+        Assert.That(tryForEachDisposition.Status, Is.EqualTo(ShmDrainStatus.Completed));
+        Assert.That(forEachDisposition.Status, Is.EqualTo(ShmDrainStatus.Completed));
+        Assert.That(stateTryForEachDisposition.Status, Is.EqualTo(ShmDrainStatus.Completed));
+        Assert.That(stateForEachDisposition.Status, Is.EqualTo(ShmDrainStatus.Completed));
     }
 
     /// <summary>Verifies the empty and budget observations at the top of the loop.</summary>
     [Test]
     public void EmptyAndBudgetTerminalsReturnObservations()
     {
+        // Arrange
         using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
         using ShmChannel channel = ShmChannel.Connect(name, Options());
 
-        Assert.That(
-            channel.Consume().WithTimeout(TimeSpan.Zero).ForEach(
-                static _ => ShmFlow.Continue).Status,
-            Is.EqualTo(ShmDrainStatus.TimedOut));
+        // Act
+        ShmDrainResult timedOut = channel.Consume().WithTimeout(TimeSpan.Zero).ForEach(
+            static _ => ShmFlow.Continue);
+        ShmDrainResult zeroBudgetDisposition = channel.Consume().AttemptBudget(0).ForEachDisposition(
+            static _ => ShmDisposition.Ack);
+        ShmDrainResult emptyDisposition = channel.Consume().TryForEachDisposition(
+            static _ => ShmDisposition.Ack);
+        ShmDrainResult oneBudgetDisposition = channel.Consume().AttemptBudget(1).ForEachDisposition(
+            static _ => ShmDisposition.Ack);
+        ShmDrainResult oneBudgetFlow = channel.Consume().AttemptBudget(1).ForEach(
+            static _ => ShmFlow.Continue);
+        ShmDrainResult seventyBudgetFlow = channel.Consume().AttemptBudget(70).ForEach(
+            static _ => ShmFlow.Continue);
+        ShmDrainResult shortTimeoutFlow = channel.Consume()
+            .WithTimeout(TimeSpan.FromMilliseconds(5))
+            .AttemptBudget(1_000_000)
+            .ForEach(static _ => ShmFlow.Continue);
 
-        Assert.That(
-            channel.Consume().AttemptBudget(0).ForEachDisposition(
-                static _ => ShmDisposition.Ack).Status,
-            Is.EqualTo(ShmDrainStatus.AttemptBudget));
-
-        Assert.That(
-            channel.Consume().TryForEachDisposition(
-                static _ => ShmDisposition.Ack).Status,
-            Is.EqualTo(ShmDrainStatus.Empty));
-
-        Assert.That(
-            channel.Consume().AttemptBudget(1).ForEachDisposition(
-                static _ => ShmDisposition.Ack).Status,
-            Is.EqualTo(ShmDrainStatus.AttemptBudget));
-
-        Assert.That(
-            channel.Consume().AttemptBudget(1).ForEach(
-                static _ => ShmFlow.Continue).Status,
-            Is.EqualTo(ShmDrainStatus.AttemptBudget));
-
-        Assert.That(
-            channel.Consume().AttemptBudget(70).ForEach(
-                static _ => ShmFlow.Continue).Status,
-            Is.EqualTo(ShmDrainStatus.AttemptBudget));
-
-        Assert.That(
-            channel.Consume().WithTimeout(TimeSpan.FromMilliseconds(5))
-                .AttemptBudget(1_000_000)
-                .ForEach(static _ => ShmFlow.Continue).Status,
-            Is.EqualTo(ShmDrainStatus.TimedOut));
+        // Assert
+        Assert.That(timedOut.Status, Is.EqualTo(ShmDrainStatus.TimedOut));
+        Assert.That(zeroBudgetDisposition.Status, Is.EqualTo(ShmDrainStatus.AttemptBudget));
+        Assert.That(emptyDisposition.Status, Is.EqualTo(ShmDrainStatus.Empty));
+        Assert.That(oneBudgetDisposition.Status, Is.EqualTo(ShmDrainStatus.AttemptBudget));
+        Assert.That(oneBudgetFlow.Status, Is.EqualTo(ShmDrainStatus.AttemptBudget));
+        Assert.That(seventyBudgetFlow.Status, Is.EqualTo(ShmDrainStatus.AttemptBudget));
+        Assert.That(shortTimeoutFlow.Status, Is.EqualTo(ShmDrainStatus.TimedOut));
     }
 
     /// <summary>Verifies cancellation and timeout checks after an empty receive.</summary>
     [Test]
     public void EmptyReceiveRechecksCancellationAndTimeout()
     {
+        // Arrange
         using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
         using ShmChannel channel = ShmChannel.Connect(name, Options());
         using NativeHookScope hooks = new();
-
         using CancellationTokenSource cancellation = new();
+        using CancellationTokenSource dispositionCancellation = new();
+
+        // Act
+        // Fault injection: each runner needs its own hook behavior.
         Interop.NativeMethods.TestHooks.ShmTryRecv = (nint _, out Interop.ShmMessage message) =>
         {
             cancellation.Cancel();
             message = default;
             return (int)ShmStatus.Empty;
         };
-        Assert.That(
-            channel.Consume().WithCancellation(cancellation.Token).Take(1).ForEach(
-                static _ => ShmFlow.Continue).Status,
-            Is.EqualTo(ShmDrainStatus.Canceled));
+        ShmDrainResult canceledFlow = channel.Consume()
+            .WithCancellation(cancellation.Token)
+            .Take(1)
+            .ForEach(static _ => ShmFlow.Continue);
 
-        using CancellationTokenSource dispositionCancellation = new();
         Interop.NativeMethods.TestHooks.ShmTryRecv = (nint _, out Interop.ShmMessage message) =>
         {
             dispositionCancellation.Cancel();
             message = default;
             return (int)ShmStatus.Empty;
         };
-        Assert.That(
-            channel.Consume().WithCancellation(dispositionCancellation.Token)
-                .Take(1)
-                .ForEachDisposition(static _ => ShmDisposition.Ack).Status,
-            Is.EqualTo(ShmDrainStatus.Canceled));
+        ShmDrainResult canceledDisposition = channel.Consume()
+            .WithCancellation(dispositionCancellation.Token)
+            .Take(1)
+            .ForEachDisposition(static _ => ShmDisposition.Ack);
 
         Interop.NativeMethods.TestHooks.ShmTryRecv = static (nint _, out Interop.ShmMessage message) =>
         {
@@ -226,28 +245,39 @@ public sealed class FluentCoverageTests
             message = default;
             return (int)ShmStatus.Empty;
         };
-        Assert.That(
-            channel.Consume().WithTimeout(TimeSpan.FromMilliseconds(1)).Take(1).ForEach(
-                static _ => ShmFlow.Continue).Status,
-            Is.EqualTo(ShmDrainStatus.TimedOut));
-        Assert.That(
-            channel.Consume().WithTimeout(TimeSpan.FromMilliseconds(1)).Take(1)
-                .ForEachDisposition(static _ => ShmDisposition.Ack).Status,
-            Is.EqualTo(ShmDrainStatus.TimedOut));
+        ShmDrainResult timedOutFlow = channel.Consume()
+            .WithTimeout(TimeSpan.FromMilliseconds(1))
+            .Take(1)
+            .ForEach(static _ => ShmFlow.Continue);
+        ShmDrainResult timedOutDisposition = channel.Consume()
+            .WithTimeout(TimeSpan.FromMilliseconds(1))
+            .Take(1)
+            .ForEachDisposition(static _ => ShmDisposition.Ack);
+
+        // Assert
+        Assert.That(canceledFlow.Status, Is.EqualTo(ShmDrainStatus.Canceled));
+        Assert.That(canceledDisposition.Status, Is.EqualTo(ShmDrainStatus.Canceled));
+        Assert.That(timedOutFlow.Status, Is.EqualTo(ShmDrainStatus.TimedOut));
+        Assert.That(timedOutDisposition.Status, Is.EqualTo(ShmDrainStatus.TimedOut));
     }
 
     /// <summary>Verifies a filtered disposition releases and continues.</summary>
     [Test]
     public void FilteredDispositionContinuesAfterRelease()
     {
+        // Arrange
         using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
         using ShmChannel channel = ShmChannel.Connect(name, Options());
-        Assert.That(channel.TrySend("filtered"u8).IsPublished, Is.True);
 
+        // Act
+        bool sent = channel.TrySend("filtered"u8).IsPublished;
         ShmDrainResult result = channel.Consume()
             .KeepIf(static _ => false)
             .Take(1)
             .TryForEachDisposition(static _ => ShmDisposition.Ack);
+
+        // Assert
+        Assert.That(sent, Is.True);
         Assert.That(result.Status, Is.EqualTo(ShmDrainStatus.Empty));
         Assert.That(result.Receives, Is.EqualTo(1));
         Assert.That(result.Matches, Is.Zero);
@@ -258,11 +288,14 @@ public sealed class FluentCoverageTests
     [Test]
     public void FaultStatusesMapToExceptions()
     {
+        // Arrange
         ShmReceiveResult received = new(
             ShmReceiveStatus.Corrupt,
             ShmCleanupOutcome.Failed,
             ShmStatus.Io);
 
+        // Act
+        List<(ShmReceiveStatus Status, Exception Failure)> faults = [];
         foreach (ShmReceiveStatus status in new[]
         {
             ShmReceiveStatus.Corrupt,
@@ -270,7 +303,32 @@ public sealed class FluentCoverageTests
             ShmReceiveStatus.Exhausted,
         })
         {
-            Exception exception = ShmConsume.FaultForStatus(status, received, 1, 2, 3, 4, 5);
+            faults.Add(
+                (status, ShmConsume.FaultForStatus(status, received, 1, 2, 3, 4, 5)));
+        }
+
+        List<(ShmReceiveStatus Status, Exception Failure)> nonFaults = [];
+        foreach (ShmReceiveStatus status in new[]
+        {
+            ShmReceiveStatus.None,
+            ShmReceiveStatus.Ok,
+            ShmReceiveStatus.Empty,
+            ShmReceiveStatus.Removed,
+            (ShmReceiveStatus)99,
+        })
+        {
+            nonFaults.Add(
+                (status, ShmConsume.FaultForStatus(status, received, 0, 0, 0, 0)));
+        }
+
+        // Assert
+        foreach ((ShmReceiveStatus status, Exception exception) in faults)
+        {
+            ShmStatus expectedStatus = status == ShmReceiveStatus.Corrupt
+                ? ShmStatus.Corrupt
+                : status == ShmReceiveStatus.Forked
+                    ? ShmStatus.Forked
+                    : ShmStatus.Exhausted;
             ShmException failure = exception as ShmException
                 ?? throw new AssertionException($"expected ShmException for {status}");
             Assert.That(failure.Attempts, Is.EqualTo(1));
@@ -281,26 +339,12 @@ public sealed class FluentCoverageTests
             Assert.That(failure.ReceiveStatus, Is.EqualTo(ShmReceiveStatus.Corrupt));
             Assert.That(failure.Cleanup, Is.EqualTo(ShmCleanupOutcome.Failed));
             Assert.That(failure.CleanupStatus, Is.EqualTo(ShmStatus.Io));
-            ShmStatus expectedStatus = status == ShmReceiveStatus.Corrupt
-                ? ShmStatus.Corrupt
-                : status == ShmReceiveStatus.Forked
-                    ? ShmStatus.Forked
-                    : ShmStatus.Exhausted;
             Assert.That(failure.Status, Is.EqualTo(expectedStatus));
         }
 
-        foreach (ShmReceiveStatus status in new[]
+        foreach ((ShmReceiveStatus _, Exception exception) in nonFaults)
         {
-            ShmReceiveStatus.None,
-            ShmReceiveStatus.Ok,
-            ShmReceiveStatus.Empty,
-            ShmReceiveStatus.Removed,
-            (ShmReceiveStatus)99,
-        })
-        {
-            Assert.That(
-                ShmConsume.FaultForStatus(status, received, 0, 0, 0, 0),
-                Is.InstanceOf<InvalidOperationException>());
+            Assert.That(exception, Is.InstanceOf<InvalidOperationException>());
         }
     }
 
@@ -308,10 +352,15 @@ public sealed class FluentCoverageTests
     [Test]
     public void FatalReceiveStatusesThrowFromBothRunners()
     {
+        // Arrange
         using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
         using ShmChannel channel = ShmChannel.Connect(name, Options());
         using NativeHookScope hooks = new();
 
+        // Act
+        // Fault injection: the native hook changes for each status.
+        List<Exception?> flowFailures = [];
+        List<Exception?> dispositionFailures = [];
         foreach (ShmStatus status in new[]
         {
             ShmStatus.Corrupt,
@@ -324,11 +373,11 @@ public sealed class FluentCoverageTests
                 message = default;
                 return (int)status;
             };
-            _ = Assert.Throws<ShmException>(
-                () => channel.Consume().Take(1).TryForEach(static _ => ShmFlow.Continue));
-            _ = Assert.Throws<ShmException>(
+            flowFailures.Add(TestEnvironment.CaptureException(
+                () => channel.Consume().Take(1).TryForEach(static _ => ShmFlow.Continue)));
+            dispositionFailures.Add(TestEnvironment.CaptureException(
                 () => channel.Consume().Take(1).TryForEachDisposition(
-                    static _ => ShmDisposition.Ack));
+                    static _ => ShmDisposition.Ack)));
         }
 
         Interop.NativeMethods.TestHooks.ShmTryRecv = static (nint _, out Interop.ShmMessage message) =>
@@ -339,6 +388,16 @@ public sealed class FluentCoverageTests
         ShmDrainResult removed = channel.Consume()
             .Take(1)
             .TryForEachDisposition(static _ => ShmDisposition.Ack);
+
+        // Assert
+        foreach (Exception? failure in flowFailures)
+        {
+            Assert.That(failure, Is.TypeOf<ShmException>());
+        }
+        foreach (Exception? failure in dispositionFailures)
+        {
+            Assert.That(failure, Is.TypeOf<ShmException>());
+        }
         Assert.That(removed.Status, Is.EqualTo(ShmDrainStatus.Removed));
     }
 
@@ -346,10 +405,10 @@ public sealed class FluentCoverageTests
     [Test]
     public void CleanupFailuresSurfaceTheNativeStatus()
     {
+        // Arrange
         using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
         using ShmChannel channel = ShmChannel.Connect(name, Options());
         using NativeHookScope hooks = new();
-
         nint buffer = Marshal.AllocHGlobal(1);
         try
         {
@@ -362,27 +421,37 @@ public sealed class FluentCoverageTests
             Interop.NativeMethods.TestHooks.ShmRelease = static (nint _, ref Interop.ShmMessage _) =>
                 (int)ShmStatus.Corrupt;
 
-            ShmException actionFailure = Assert.Throws<ShmException>(
-                () => channel.Consume().Take(1).TryForEach(static _ => ShmFlow.Continue))!;
-            Assert.That(actionFailure.Status, Is.EqualTo(ShmStatus.Corrupt));
-            Assert.That(actionFailure.CleanupStatus, Is.EqualTo(ShmStatus.Corrupt));
-            Assert.That(actionFailure.Cleanup, Is.EqualTo(ShmCleanupOutcome.Failed));
-            Assert.That(actionFailure.ActionInvoked, Is.True);
-
-            ShmException dispositionFailure = Assert.Throws<ShmException>(
+            // Act
+            Exception? actionFailure = TestEnvironment.CaptureException(
+                () => channel.Consume().Take(1).TryForEach(static _ => ShmFlow.Continue));
+            Exception? dispositionFailure = TestEnvironment.CaptureException(
                 () => channel.Consume().Take(1).TryForEachDisposition(
-                    static _ => ShmDisposition.Ack))!;
-            Assert.That(dispositionFailure.Status, Is.EqualTo(ShmStatus.Corrupt));
-            Assert.That(dispositionFailure.ActionInvoked, Is.True);
-            Assert.That(dispositionFailure.Disposition, Is.EqualTo(ShmDisposition.Ack));
-
-            ShmException filteredFailure = Assert.Throws<ShmException>(
+                    static _ => ShmDisposition.Ack));
+            Exception? filteredFailure = TestEnvironment.CaptureException(
                 () => channel.Consume()
                     .KeepIf(static _ => false)
                     .Take(1)
-                    .TryForEachDisposition(static _ => ShmDisposition.Ack))!;
-            Assert.That(filteredFailure.ActionInvoked, Is.False);
-            Assert.That(filteredFailure.Disposition, Is.Null);
+                    .TryForEachDisposition(static _ => ShmDisposition.Ack));
+
+            // Assert
+            ShmException actionException = actionFailure as ShmException
+                ?? throw new AssertionException("expected ShmException for the action runner");
+            ShmException dispositionException = dispositionFailure as ShmException
+                ?? throw new AssertionException("expected ShmException for the disposition runner");
+            ShmException filteredException = filteredFailure as ShmException
+                ?? throw new AssertionException("expected ShmException for the filtered runner");
+            Assert.That(actionFailure, Is.TypeOf<ShmException>());
+            Assert.That(actionException.Status, Is.EqualTo(ShmStatus.Corrupt));
+            Assert.That(actionException.CleanupStatus, Is.EqualTo(ShmStatus.Corrupt));
+            Assert.That(actionException.Cleanup, Is.EqualTo(ShmCleanupOutcome.Failed));
+            Assert.That(actionException.ActionInvoked, Is.True);
+            Assert.That(dispositionFailure, Is.TypeOf<ShmException>());
+            Assert.That(dispositionException.Status, Is.EqualTo(ShmStatus.Corrupt));
+            Assert.That(dispositionException.ActionInvoked, Is.True);
+            Assert.That(dispositionException.Disposition, Is.EqualTo(ShmDisposition.Ack));
+            Assert.That(filteredFailure, Is.TypeOf<ShmException>());
+            Assert.That(filteredException.ActionInvoked, Is.False);
+            Assert.That(filteredException.Disposition, Is.Null);
         }
         finally
         {
@@ -394,14 +463,19 @@ public sealed class FluentCoverageTests
     [Test]
     public void DefaultRecipeRejectsBothRunners()
     {
-        _ = Assert.Throws<InvalidOperationException>(
+        // Act
+        Exception? flowFailure = TestEnvironment.CaptureException(
             () => default(ShmConsume).Run(static _ => ShmFlow.Continue, -1, false));
-        _ = Assert.Throws<InvalidOperationException>(
+        Exception? dispositionFailure = TestEnvironment.CaptureException(
             () => default(ShmConsume).RunDisposition(
                 0,
                 static (_, _) => ShmDisposition.Ack,
                 -1,
                 false));
+
+        // Assert
+        Assert.That(flowFailure, Is.TypeOf<InvalidOperationException>());
+        Assert.That(dispositionFailure, Is.TypeOf<InvalidOperationException>());
     }
 
     private static void ReceiveMessage(out Interop.ShmMessage message, nint data, ulong length)
