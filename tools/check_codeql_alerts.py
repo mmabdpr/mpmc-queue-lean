@@ -52,7 +52,7 @@ from typing import TYPE_CHECKING, Any, cast
 from unittest import mock
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
 DEFAULT_TOOL = "CodeQL"
 CODEQL_CLI_VERSION = "2.27.6"
@@ -3451,7 +3451,7 @@ def _gate_extra_selftest(failures: list[str]) -> None:
             _clean_fetchers(),
         )
     _check(failures, status == 1, "gate accepted a missing provenance directory")
-    scratch = []
+    scratch: list[str] = []
     _run_gate_case(
         scratch, "meta gate mismatch", _provenance_documents(), 1, _clean_fetchers()
     )
@@ -3866,7 +3866,7 @@ def _forced_component_mismatches(failures: list[str]) -> None:
             side_effect=[["bad"], [], [], [], [], [], []],
         ),
     ):
-        scratch = []
+        scratch: list[str] = []
         _inventory_selftest(scratch)
     _check(
         failures,
@@ -3874,7 +3874,7 @@ def _forced_component_mismatches(failures: list[str]) -> None:
         "inventory self-test did not report forced mismatches",
     )
 
-    coverage_results = iter(
+    coverage_results: Iterator[tuple[set[str], list[str]]] = iter(
         [
             (set(), []),
             (set(), ["forced problem"]),
@@ -3970,10 +3970,14 @@ def _cli_selftest(failures: list[str]) -> None:
     main_status = 3
 
     for value in (None, 0, -1):
+
+        def check_positive(probe: int | None = value) -> None:
+            positive(parser, "--run-id", probe)
+
         _expect_system_exit(
             failures,
             f"positive({value!r})",
-            lambda value=value: positive(parser, "--run-id", value),
+            check_positive,
         )
     positive_value = 7
     _check(
@@ -4030,10 +4034,14 @@ def _cli_selftest(failures: list[str]) -> None:
         ("empty tool", namespace(tool="")),
     )
     for label, arguments in invalid:
+
+        def check_target(probe: argparse.Namespace = arguments) -> None:
+            validated_target(parser, probe)
+
         _expect_system_exit(
             failures,
             label,
-            lambda arguments=arguments: validated_target(parser, arguments),
+            check_target,
         )
     target = validated_target(parser, namespace())
     _check(
