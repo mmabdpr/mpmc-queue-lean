@@ -792,6 +792,10 @@ and `lean -DwarningAsError=true`.
   (`scripts/CheckAxioms.lean`), so the built-in lint policy covers every Lean
   source, while axiom inspection stays a separate
   `lake env lean scripts/CheckAxioms.lean` command.
+- `lake exe mpmc-lean-tests` runs the executable model checks for the kernel
+  interpreter, C renderer, differential trace model, queue model, and layout
+  arithmetic. See [coverage](coverage.md) for the in-scope definitions and
+  proof-only exclusions.
 - CI also temporarily appends an unused-variable declaration to the script,
   requires the built-in lint target to fail with that diagnostic, and restores
   the source.

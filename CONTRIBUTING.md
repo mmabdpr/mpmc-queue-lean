@@ -25,11 +25,14 @@ bazel test -c opt --define=mpmc_strict_warnings=1 //bench/large_compare/...
 ### Lean and generated files
 
 ```sh
-lake --wfail build Mpmc mpmc-codegen mpmc-kernel-trace CheckAxioms
-lake --wfail lint --builtin-lint Mpmc Mpmc.Codegen Mpmc.KernelTest CheckAxioms
+lake --wfail build Mpmc mpmc-codegen mpmc-kernel-trace mpmc-lean-tests CheckAxioms
+lake --wfail lint --builtin-lint \
+  Mpmc Mpmc.Codegen Mpmc.KernelTest Mpmc.CodegenMain Mpmc.KernelTestMain \
+  Mpmc.Test CheckAxioms
 lake env lean -DwarningAsError=true scripts/CheckAxioms.lean
 lake exe mpmc-codegen
 lake exe mpmc-kernel-trace
+lake exe mpmc-lean-tests
 lake exe lean-fmt format --check
 python3 tools/check_ci_guards.py generated
 python3 tools/check_docs.py

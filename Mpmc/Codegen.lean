@@ -584,9 +584,12 @@ def render : String :=
 
 #guard expectedHeaderPrefix ++ kernelBody ++ (footerSuffix.replace "ABI_DIGEST" "DIGEST") != render
 
-end Mpmc.Codegen
-
-def main : IO Unit := do
+/-- Write the generated include.  The `mpmc-codegen` executable entry point is
+    a separate root module so this renderer can also be imported by the
+    executable test target without declaring a second `main`. -/
+def writeGeneratedInclude : IO Unit := do
   IO.FS.createDirAll "bindings/c/include"
   IO.FS.writeFile "bindings/c/include/mpmc/detail/kernel.inc" Mpmc.Codegen.render
   IO.println "wrote bindings/c/include/mpmc/detail/kernel.inc"
+
+end Mpmc.Codegen

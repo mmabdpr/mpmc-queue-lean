@@ -240,7 +240,7 @@ and `src/shm.rs`.
 | `bench`                                                                                            | Benchmarks         | Measurement code, comparisons, and adapters; not part of the shipped bindings.                     |
 | `tests/consumer`                                                                                   | Installed consumer | Exercises installed packages as a consumer; covered by package smoke tests, not unit coverage.     |
 | `verification/cbmc`                                                                                | Proof harnesses    | CBMC proof inputs; they are not linked into product tests.                                         |
-| `Mpmc`, `scripts/CheckAxioms.lean`                                                                 | Proof and model    | Lean proof modules and axiom checker; see the Lean policy below.                                   |
+| `Mpmc`, `scripts/CheckAxioms.lean`                                                                 | Proof and model    | Lean proof modules, reference model, and axiom checker; see the Lean policy below.                 |
 | `tools/*.sh`                                                                                       | Shell operations   | Operational entry points without a unit-test harness; see the shell policy below.                  |
 | `**/bin`, `**/obj`, `bindings/rust/target`                                                         | Build output       | Compiler and test build artifacts.                                                                 |
 
@@ -251,13 +251,63 @@ code.
 ## Lean and shell policy
 
 Lean 4.36.0 has no line or branch instrumentation, so this baseline does not
-invent a percentage for `Mpmc/**` or `verification/**`. Executable definitions
-are `Mpmc/KernelTest.lean` (`lake exe mpmc-kernel-trace`),
-`Mpmc/Codegen.lean` (`lake exe mpmc-codegen`), and
-`scripts/CheckAxioms.lean`; the remaining modules are proof-only. The generated
-`kernel.inc` is excluded from the C report by the exact generated-code policy
-above. A follow-up will define executable test targets, exclusions, and a
-Lean-specific policy.
+invent a percentage for `Mpmc/**` or `verification/**`. `tools/coverage.sh lean`
+prints the policy below; it does not emit a coverage number.
+
+### Lean executable surface
+
+Lean proof terms are checked by the elaborator and the kernel, not executed by
+a product. The executable surface is the reference queue model, the shared
+memory layout arithmetic, the kernel interpreter, the differential trace model,
+and the C renderer. Those definitions are covered by runtime assertions in
+`Mpmc/Test.lean`:
+
+```sh
+lake exe mpmc-lean-tests
+```
+
+The target runs in the Lean CI job and in the local Lean checks. A failed
+assertion exits nonzero. The renderer also carries compile-time `#guard`
+assertions, and its output is regenerated and diff-checked in CI.
+
+| Module                 | Executable definitions                                                                              | Check                                                                                           |
+| ---------------------- | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `Mpmc/Kernel.lean`     | `eval`, `execOp`, `execOps`, `step`, `run`, `initState`, `pushProgram`, `popProgram`                | Every expression and operation constructor, branch/trap/return, fuel exhaustion, push/pop paths |
+| `Mpmc/Codegen.lean`    | renderers, register read/write sets, liveness, annotated output, digests                            | Runtime assertions, existing `#guard`s, and the generated-file diff                             |
+| `Mpmc/KernelTest.lean` | `initialCells`, `initialKState`, `initialModel`, `stepSeed`, `genOps`, models, `runTrace`           | Model unit checks plus `lake exe mpmc-kernel-trace` and its generated-file diff                 |
+| `Mpmc/Abstract.lean`   | `initial`, `pushLabels`, `popLabels`, `popValues`                                                   | Label and value projections                                                                     |
+| `Mpmc/View.lean`       | `slotQ`, `slotPos`                                                                                  | Slot arithmetic for several `R`, `j`, and `C` values                                            |
+| `Mpmc/Protocol.lean`   | `emptyCell`, `fullCell`, `cellPos`, `cellReady`, `viewCell`, `Mem.setCell`, `pushState`, `popState` | Cell encodings, readiness, view selection, and store/state transitions                          |
+| `Mpmc/ShmLayout.lean`  | `alignUp`, layout constants, stride/offset formulas, `encodeDescriptor`, `decodeSlot`, `decodeLen`  | Pinned constants and offsets, alignment, and descriptor round trips                             |
+
+The rule for inclusion is whether the definition is part of the reference
+semantics that the generated C and its tests are checked against. A computable
+definition that appears only in theorem statements or proof terms is
+proof-support, not executable product code.
+
+The `Except.error` arms of `go` and `runTrace` are differential diagnostics:
+with a correct interpreter and model they are unreachable, and they fire only
+when a regression makes the two disagree. They are excluded as unreachable
+diagnostic paths rather than untested behavior.
+
+### Lean exclusions
+
+| Scope                                                                                                                                                                                                                                                                                                 | Kind                  | Reason                                                                                                                                             |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Mpmc/**` `Prop`-valued definitions and every theorem proof                                                                                                                                                                                                                                           | Proof-only            | Checked by the elaborator and kernel; no built artifact executes them. `lake build` and the axiom audit cover them.                                |
+| `Mpmc/Concurrent`, `Effect`, `History`, `KernelBuild`, `KernelClassify`, `KernelConcurrent`, `KernelEffect`, `KernelLinearize`, `KernelLoadObs`, `KernelObserve`, `KernelProgress`, `KernelRef`, `KernelSim`, `KernelTrace`, `Linearizable`, `Observed`, `ObsHistory`, `Potential`, `Progress`, `Shm` | Proof-support helpers | Computable helpers used only to state or discharge proofs; no shipped executable evaluates them.                                                   |
+| `scripts/CheckAxioms.lean`                                                                                                                                                                                                                                                                            | Verification driver   | Prints axiom dependencies. The Lean CI audit enforces its result count and allowed-axiom set, and the lint control proves it fails on a violation. |
+| `bindings/c/include/mpmc/detail/kernel.inc`, `bindings/c/tests/kernel_trace*.txt`                                                                                                                                                                                                                     | Generated             | Emitted by `lake exe mpmc-codegen` and `lake exe mpmc-kernel-trace`; CI regenerates and rejects drift.                                             |
+| `verification/cbmc`                                                                                                                                                                                                                                                                                   | CBMC harnesses        | C proof inputs; see the exclusions table above.                                                                                                    |
+
+These exclusions are categorical, not line-local suppressions. They do not
+weaken a gate: the proof audit, lint gate, generated-file diff, and CBMC checks
+still run on every change.
+
+`Mpmc/CodegenMain.lean` and `Mpmc/KernelTestMain.lean` are the only executable
+entry points besides the test target; each is a one-line wrapper, and CI runs
+the `mpmc-codegen` and `mpmc-kernel-trace` binaries and diff-checks their
+output. `Mpmc.lean` contains imports only.
 
 The tracked `tools/*.sh` files are operational entry points without a unit-test
 harness; executing them to sample lines would run install, packaging, and
@@ -277,7 +327,7 @@ host that provides one.
 | `coverage.py`                                        | 7.18.0        | Python line and branch measurement                      |
 | PyYAML                                               | 6.0.4         | Python tool selftest dependency                         |
 | `ruff`                                               | 0.17.6        | Embedded Python snippet selftest dependency             |
-| Lean and Lake                                        | 4.36.0        | Lean policy and executable definitions                  |
+| Lean and Lake                                        | 4.36.0        | Elaboration, proof checking, and executable model tests |
 | `bashcov`                                            | 4.0.3         | Shell measurement option; not usable with the host Ruby |
 | `kcov`                                               | not installed | Shell measurement option; unavailable on this host      |
 
@@ -303,5 +353,7 @@ system-wide packages. C, C++, and Rust use the same LLVM tools, so a mismatched
 - The baseline is not enforced in CI yet. The runner supports `--min-lines` and
   `--min-branches`, and `tools/coverage.sh selftest` proves that an uncovered
   line or branch fails those thresholds.
-- Lean and shell remain policy exceptions with concrete follow-ups; they are
-  not counted as 100% and are not hidden behind a synthetic number.
+- Lean and shell remain policy exceptions: no line or branch percentage is
+  reported. Lean executable definitions are covered by `mpmc-lean-tests`
+  runtime assertions, and shell has a documented follow-up; neither is counted
+  as 100% or hidden behind a synthetic number.
