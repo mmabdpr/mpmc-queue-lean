@@ -65,7 +65,9 @@ To write formatter changes locally, run `lake exe lean-fmt format` and
 - The image is pinned by its multi-arch index digest; the runtime selects the
   host architecture (amd64 or arm64), the per-arch config digest is checked
   against the pin, and the installed compiler must report GCC 13.x. On aarch64
-  the lane skips the Clang-only shared-memory atomics and `__yield()` benchmark
+  the lane skips the Clang-only shared-memory atomics (`mpmc_shm.c`,
+  `test_lse_gate.c`, and `test_shm_internals.c`, which includes the production
+  translation unit to reach its static helpers) and the `__yield()` benchmark
   TUs with a visible message.
 - The lane approximates the hosted GCC 13 build rather than mirroring it: the
   image ships GCC 13.5.0 against the hosted 13.3.0 pin, it omits `-Wpedantic`
