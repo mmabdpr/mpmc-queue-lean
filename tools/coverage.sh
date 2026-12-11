@@ -223,6 +223,9 @@ c_case() {
         ;;
       header | shm_testing)
         ;;
+      internals)
+        flags=(-DMPMC_SHM_TESTING=1)
+        ;;
     esac
     local object
     object="$work/$(basename "$source").o"
@@ -250,7 +253,7 @@ c_case() {
       library_sources="bindings/c/src/mpmc.c bindings/c/src/mpmc_shm.c"
       library_flags=(-DMPMC_TEST_LSE_UNAVAILABLE=1 -march=armv8.1-a+lse)
       ;;
-    header)
+    header | internals)
       library_sources=
       ;;
   esac
@@ -313,6 +316,7 @@ shm_process|shm|bindings/c/tests/test_shm_process.c|
 shm_requeue|shm_testing|bindings/c/tests/test_shm_requeue.c|
 shm_sizes|shm|bindings/c/tests/test_shm_sizes.c|
 shm_core|shm_testing|bindings/c/tests/test_shm_core.c|
+shm_internals|internals|bindings/c/tests/test_shm_internals.c|
 shm_lifecycle_stress|shm_testing|bindings/c/tests/test_shm_lifecycle_stress.c|
 kernel_trace|linked|bindings/c/tests/test_kernel_trace.c|@kernel_traces|
 linked_c_no_mcx16|linked|bindings/c/tests/linked_smoke.c|

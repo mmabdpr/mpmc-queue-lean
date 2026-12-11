@@ -76,6 +76,7 @@
 #include <limits.h>
 #include <pthread.h>
 #include <pwd.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -1364,6 +1365,31 @@ static int mpmc_shm_open_anchor_dir(const char *dir_path) {
   return dir_fd;
 }
 
+/* Format one ASCII name fragment into a fixed buffer.  Every caller formats
+ * literal ASCII material with %s/%x conversions, so the encoding-error arm is
+ * unreachable; the truncation arm is exercised with a deliberately small
+ * buffer.  The parenthesized call keeps the fortified macro out of the
+ * expression: the destination size is a parameter here, so the macro's
+ * object-size check is folded away and would only add a dead branch region. */
+static mpmc_shm_status mpmc_shm_format_into(char *out, size_t cap,
+                                            const char *format, ...)
+    __attribute__((format(printf, 3, 4)));
+static mpmc_shm_status mpmc_shm_format_into(char *out, size_t cap,
+                                            const char *format, ...) {
+  va_list args = {0};
+  va_start(args, format);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): the size is bounded by cap and a truncated or failed conversion is rejected; Annex-K _s variants do not exist on the supported platforms
+  int count = (vsnprintf)(out, cap, format, args);
+  va_end(args);
+  if (count < 0) {
+    return MPMC_SHM_IO;
+  }
+  if ((size_t)count >= cap) {
+    return MPMC_SHM_IO;
+  }
+  return MPMC_SHM_OK;
+}
+
 #ifdef MPMC_SHM_TESTING
 /* Managed tests use a separate native test build and an absolute, private,
  * local anchor root so their sidecars stay under the repository.  This code
@@ -1384,8 +1410,7 @@ static int mpmc_shm_test_anchor_root(char *out, size_t cap) {
     if (tmp == NULL || tmp[0] == '\0') {
       return 0;
     }
-    int count = snprintf(out, cap, "%s/mpmc-anchor", tmp);
-    if (count < 0 || (size_t)count >= cap) {
+    if (mpmc_shm_format_into(out, cap, "%s/mpmc-anchor", tmp) != MPMC_SHM_OK) {
       return -1;
     }
     return 1;
@@ -1415,16 +1440,11 @@ static mpmc_shm_status mpmc_shm_anchor_dir_path(char *dir_path, size_t cap) {
     return MPMC_SHM_IO;
   }
 #if defined(__APPLE__)
-  int count =
-      snprintf(dir_path, cap, "%s/Library/Application Support/mpmc", home);
+  return mpmc_shm_format_into(dir_path, cap,
+                              "%s/Library/Application Support/mpmc", home);
 #else
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc C11 header model / no Annex-K replacement
-  int count = snprintf(dir_path, cap, "%s/.mpmc", home);
+  return mpmc_shm_format_into(dir_path, cap, "%s/.mpmc", home);
 #endif
-  if (count < 0 || (size_t)count >= cap) {
-    return MPMC_SHM_IO;
-  }
-  return MPMC_SHM_OK;
 }
 
 static mpmc_shm_status mpmc_shm_anchor_open_dir(mpmc_shm_anchor_info *info,
@@ -1526,11 +1546,10 @@ static int mpmc_shm_anchor_resolve(mpmc_shm_anchor_info *info,
   if (status != MPMC_SHM_OK) {
     return status;
   }
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc C11 header model / no Annex-K replacement
-  int count = snprintf(info->anchor_path, sizeof(info->anchor_path),
-                       "%s/anchor", info->dir_path);
-  if (count < 0 || (size_t)count >= sizeof(info->anchor_path)) {
-    return MPMC_SHM_IO;
+  status = mpmc_shm_format_into(info->anchor_path, sizeof(info->anchor_path),
+                                "%s/anchor", info->dir_path);
+  if (status != MPMC_SHM_OK) {
+    return status;
   }
 
   int dir_fd = -1;
@@ -1584,26 +1603,26 @@ static mpmc_shm_status mpmc_shm_build_names(const char *name,
   hash = mpmc_shm_fnv_bytes(hash, discriminator, discriminator_len);
   names->scope_hash = hash.value;
 
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc C11 header model / no Annex-K replacement
-  int count = snprintf(names->key, sizeof(names->key),
-                       "m%08" PRIx32 "%016" PRIx64, (uint32_t)uid, hash.value);
-  if (count < 0 || (size_t)count >= sizeof(names->key)) {
-    return MPMC_SHM_IO;
+  mpmc_shm_status status = mpmc_shm_format_into(names->key, sizeof(names->key),
+                                                "m%08" PRIx32 "%016" PRIx64,
+                                                (uint32_t)uid, hash.value);
+  if (status != MPMC_SHM_OK) {
+    return status;
   }
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc C11 header model / no Annex-K replacement
-  count = snprintf(names->shm, sizeof(names->shm), "/%s", names->key);
-  if (count < 0 || (size_t)count >= sizeof(names->shm)) {
-    return MPMC_SHM_IO;
+  status =
+      mpmc_shm_format_into(names->shm, sizeof(names->shm), "/%s", names->key);
+  if (status != MPMC_SHM_OK) {
+    return status;
   }
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc C11 header model / no Annex-K replacement
-  count = snprintf(names->lock, sizeof(names->lock), "%s.lock", names->key);
-  if (count < 0 || (size_t)count >= sizeof(names->lock)) {
-    return MPMC_SHM_IO;
+  status = mpmc_shm_format_into(names->lock, sizeof(names->lock), "%s.lock",
+                                names->key);
+  if (status != MPMC_SHM_OK) {
+    return status;
   }
-  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc C11 header model / no Annex-K replacement
-  count = snprintf(names->live, sizeof(names->live), "%s.live", names->key);
-  if (count < 0 || (size_t)count >= sizeof(names->live)) {
-    return MPMC_SHM_IO;
+  status = mpmc_shm_format_into(names->live, sizeof(names->live), "%s.live",
+                                names->key);
+  if (status != MPMC_SHM_OK) {
+    return status;
   }
   return MPMC_SHM_OK;
 }

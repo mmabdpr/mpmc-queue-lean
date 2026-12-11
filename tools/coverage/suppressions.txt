@@ -16,9 +16,49 @@
 # A stale, duplicate, covered, or multi-branch record fails the coverage run.
 # Review rule: one exact line or branch per record, proven unreachable or
 # unobservable first.  Never replace several records with a pattern.
-bindings/c/src/mpmc_shm.c:477:branch:The crash-hook edge calls _exit; the child process terminates before LLVM can flush its profile, so no report can observe this edge.
-bindings/c/src/mpmc_shm.c:478:line:The _exit call terminates the process before LLVM can flush a profile, so the crash hook can never be reported as covered.
-bindings/c/src/mpmc_shm.c:479:line:The closing brace of the _exit block is unobservable for the same unflushed-profile reason as the _exit call itself.
+bindings/c/src/mpmc_shm.c:478:branch:The crash-hook comparison is armed only by a test seam; the armed edge calls _exit before LLVM flushes its profile, so no run can report this edge as taken.
+bindings/c/src/mpmc_shm.c:479:line:The _exit call terminates the child before LLVM flushes its profile, so this line can never be reported as covered.
+bindings/c/src/mpmc_shm.c:480:line:The closing brace of the _exit block shares the unflushed-profile fate of the _exit call itself.
+bindings/c/src/mpmc_shm.c:488:branch:The non-testing fallback of the fallocate seam expands to the constant zero, so the unfavourable side of this recorded branch is dead.
+bindings/c/src/mpmc_shm.c:797:line:The directive that guards the ENOTSUP case label carries a phantom zero-count region; the arm itself is covered (its case line is hit), so this directive line is the only recordable key and holds no executable code.
+bindings/c/src/mpmc_shm.c:846:branch:slot_stride = align_up(slot_size,128) is never below slot_size, so this guard cannot fire.
+bindings/c/src/mpmc_shm.c:847:line:The slot-stride guard return is unreachable because align_up never rounds below its input.
+bindings/c/src/mpmc_shm.c:848:line:Closing brace of the unreachable slot-stride guard; it has no separate execution.
+bindings/c/src/mpmc_shm.c:852:branch:slots <= 2^24 and slot_stride <= 2^30 + 128 bound slots * slot_stride <= 2^54, so the checked multiply cannot overflow.
+bindings/c/src/mpmc_shm.c:853:line:The multiply-overflow return is unreachable because slots * slot_stride <= 2^54.
+bindings/c/src/mpmc_shm.c:854:line:Closing brace of the unreachable multiply-overflow arm; it has no separate execution.
+bindings/c/src/mpmc_shm.c:856:branch:data_off (2^16) + data_bytes (<= 2^54) cannot overflow uint64_t.
+bindings/c/src/mpmc_shm.c:857:line:The data-end overflow return is unreachable because data_off + data_bytes <= 2^54 + 2^16.
+bindings/c/src/mpmc_shm.c:858:line:Closing brace of the unreachable data-end overflow arm; it has no separate execution.
+bindings/c/src/mpmc_shm.c:860:branch:dataq_off = align_up(data_end,128) is never below data_end, so the first comparison cannot be true.
+bindings/c/src/mpmc_shm.c:861:branch:dataq_off (<= 2^54 + 2^16) + MPMC_SHM_GUARD_BYTES (2^11) cannot overflow uint64_t.
+bindings/c/src/mpmc_shm.c:863:line:The data-queue offset guard return is unreachable because align_up and the bounded addition cannot fail.
+bindings/c/src/mpmc_shm.c:864:line:Closing brace of the unreachable data-queue offset guard; it has no separate execution.
+bindings/c/src/mpmc_shm.c:868:branch:mpmc_queue_bytes(slots) is nonzero for every validated slots in 1..2^24, so the zero test cannot be true.
+bindings/c/src/mpmc_shm.c:869:branch:slots * MPMC_SLOT_BYTES (2^7) <= 2^24 * 2^7 = 2^31, so the checked multiply cannot overflow.
+bindings/c/src/mpmc_shm.c:870:branch:MPMC_HEADER_BYTES (384) + queue_cells (<= 2^31) cannot overflow uint64_t.
+bindings/c/src/mpmc_shm.c:872:branch:mpmc_queue_bytes is exactly MPMC_HEADER_BYTES + slots * MPMC_SLOT_BYTES for the validated geometry, so the equality always holds.
+bindings/c/src/mpmc_shm.c:873:line:The queue-size guard return is unreachable for the validated geometry.
+bindings/c/src/mpmc_shm.c:874:line:Closing brace of the unreachable queue-size arm; it has no separate execution.
+bindings/c/src/mpmc_shm.c:878:branch:dataq_off (<= 2^54 + 2^16) + dataq_bytes (<= 2^31 + 384) cannot overflow uint64_t.
+bindings/c/src/mpmc_shm.c:879:line:The data-queue end return is unreachable because the bounded addition cannot overflow.
+bindings/c/src/mpmc_shm.c:880:line:Closing brace of the unreachable data-queue end arm; it has no separate execution.
+bindings/c/src/mpmc_shm.c:882:branch:freeq_off = align_up(dataq_end,128) is never below dataq_end, so the first comparison cannot be true.
+bindings/c/src/mpmc_shm.c:883:branch:freeq_off (<= 2^54 + 2^32) + MPMC_SHM_GUARD_BYTES (2^11) cannot overflow uint64_t.
+bindings/c/src/mpmc_shm.c:885:line:The free-queue offset guard return is unreachable because align_up and the bounded addition cannot fail.
+bindings/c/src/mpmc_shm.c:886:line:Closing brace of the unreachable free-queue offset guard; it has no separate execution.
+bindings/c/src/mpmc_shm.c:887:branch:freeq_off (<= 2^54 + 2^32) + freeq_bytes (<= 2^31 + 384) cannot overflow uint64_t.
+bindings/c/src/mpmc_shm.c:889:line:The total-bytes return is unreachable because the bounded addition cannot overflow.
+bindings/c/src/mpmc_shm.c:890:line:Closing brace of the unreachable total-bytes arm; it has no separate execution.
+bindings/c/src/mpmc_shm.c:892:branch:The bounded total (<= 2^54 + 2^32) stays below MPMC_SHM_MAX_BYTES and INT64_MAX (2^63 - 1).
+bindings/c/src/mpmc_shm.c:902:branch:freeq_off is aligned above dataq_off + dataq_bytes, so the first extent comparison cannot be true.
+bindings/c/src/mpmc_shm.c:903:branch:total_bytes ends at freeq_off + freeq_bytes, so the second extent comparison cannot be true.
+bindings/c/src/mpmc_shm.c:904:line:The final extent-consistency return is unreachable because each queue lies inside the checked total.
+bindings/c/src/mpmc_shm.c:905:line:Closing brace of the unreachable extent-consistency guard; it has no separate execution.
+bindings/c/src/mpmc_shm.c:1588:branch:uid_t is 32 bits on every supported target, and every supported target is 64-bit because the 16-byte lock-free cell requires it, so geteuid() cannot exceed UINT32_MAX and the true arm of this wider-uid guard is dead.
+bindings/c/src/mpmc_shm.c:1589:line:The wider-uid return is unreachable because geteuid() returns uid_t, which is 32 bits on every supported 64-bit target, so the value can never exceed UINT32_MAX.
+bindings/c/src/mpmc_shm.c:1590:line:Closing brace of the unreachable wider-uid arm; it has no separate execution.
+bindings/c/src/mpmc_shm.c:1716:branch:SIZE_MAX equals UINT64_MAX on every supported target, which is 64-bit because the 16-byte lock-free cell requires it, so bytes > (uint64_t)SIZE_MAX is always false.
 bindings/c/include/mpmc/detail/impl.h:254:line:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
 bindings/c/include/mpmc/detail/impl.h:264:line:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
 bindings/c/include/mpmc/detail/impl.h:402:line:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
