@@ -2748,7 +2748,7 @@ static void test_last_close_attempt_edges(void) {
   check_attempt_bad_lock(&state);
   check_attempt_bad_live(&state);
   check_attempt_missing_live_fd(&state);
-  state.fixture.channel = NULL;
+  /* The attempt helper closes only descriptors; destroy releases the handle. */
   close_fixture_destroy(&state.fixture);
 }
 
