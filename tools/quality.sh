@@ -330,6 +330,26 @@ elif ((gcc_compile_status != 0)); then
   exit 1
 fi
 
+# Compiling for Linux is not evidence that a test behaves on Linux.  The
+# regression this lane prevents passed the compilers on every platform and
+# failed only when the binary executed.  A host without podman reports a
+# visible skip (exit 77) instead of passing silently; a present but unusable
+# engine, a changed image, a failed architecture probe, or any failing case is
+# a hard failure, so an unusable runtime can never masquerade as green.
+printf '== linux amd64 test run\n'
+linux_run_status=0
+linux_run_skipped=0
+linux_run_output=$(bash tools/quality/linux_run.sh 2>&1) ||
+  linux_run_status=$?
+printf '%s\n' "$linux_run_output"
+if ((linux_run_status == 77)); then
+  linux_run_skipped=1
+  printf '%s\n' 'quality: Linux amd64 test lane skipped (see message above)' >&2
+elif ((linux_run_status != 0)); then
+  printf '%s\n' 'quality: Linux amd64 test lane failed' >&2
+  exit 1
+fi
+
 # The hosted C/C++ static-analysis job runs clang-tidy on Linux with the glibc
 # header model.  This lane reproduces that model locally in the same pinned
 # image as the GCC lane and applies the same reviewed profiles and
@@ -504,6 +524,9 @@ if ((gcc_compile_skipped)); then
 fi
 if ((linux_clang_tidy_skipped)); then
   skipped_lanes+=('Linux clang-tidy lane')
+fi
+if ((linux_run_skipped)); then
+  skipped_lanes+=('Linux amd64 test lane')
 fi
 if ((${#skipped_lanes[@]} == 0)); then
   printf 'quality: all checks passed\n'

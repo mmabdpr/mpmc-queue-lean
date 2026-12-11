@@ -367,6 +367,7 @@ disposition. There is no blanket `tools/*.sh` exclusion and no shell threshold.
 | `tools/quality.sh`                  | Gate runner     | The Quality workflow runs it directly.                                                    |
 | `tools/quality/gcc_compile.sh`      | Gate runner     | `tools/quality.sh` runs it; it compiles first-party C/C++ with a pinned GCC 13 image.     |
 | `tools/quality/linux_clang_tidy.sh` | Gate runner     | `tools/quality.sh` runs it; it analyzes first-party C/C++ against the Linux header model. |
+| `tools/quality/linux_run.sh`        | Gate runner     | `tools/quality.sh` runs it; it executes the C and C++ tests in pinned GCC 13.             |
 | `tools/quality/install_tools.sh`    | Gate runner     | The Quality workflow setup step runs it directly.                                         |
 | `tools/test_bench_summary.sh`       | Executable test | Fixture assertions in `tools/coverage.sh python` and CI.                                  |
 | `tools/test_csharp.sh`              | Executable test | Bazel NUnit suite in the Linux and macOS workflows.                                       |
