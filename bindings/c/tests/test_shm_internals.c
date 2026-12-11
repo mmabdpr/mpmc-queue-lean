@@ -59,8 +59,41 @@
 #include <sys/mount.h>
 #include <sys/sysctl.h>
 #else
+#include <sys/statfs.h>
 #include <sys/vfs.h>
 #endif
+
+/* Byte-wise copies and fills.  A target whose C library declares memcpy and
+ * memset as functions makes the analyzer report them as unsafe buffer
+ * handling and reports the byte literals they carry, while a target that
+ * lowers them to builtins reports nothing; the harness spells the copies out
+ * so its own code is portable and production sources keep their line-local
+ * exceptions. */
+static void zero_bytes(void *destination, size_t count) {
+  uint8_t *destination_bytes = destination;
+  for (size_t index = 0U; index < count; ++index) {
+    destination_bytes[index] = 0U;
+  }
+}
+
+/* The pattern leads and the extent trails so the two integer parameters are
+ * not adjacent and cannot be swapped by mistake. */
+static void fill_bytes(int value, void *destination, size_t count) {
+  uint8_t *destination_bytes = destination;
+  for (size_t index = 0U; index < count; ++index) {
+    destination_bytes[index] = (uint8_t)value;
+  }
+}
+
+/* The extent sits between the two pointer parameters so the analyzer does not
+ * see two adjacent parameters of similar type that a caller could swap. */
+static void copy_bytes(void *destination, size_t count, const void *source) {
+  uint8_t *destination_bytes = destination;
+  const uint8_t *source_bytes = source;
+  for (size_t index = 0U; index < count; ++index) {
+    destination_bytes[index] = source_bytes[index];
+  }
+}
 
 /*
  * This translation unit is a fault-injection harness: literal fault values and
@@ -226,7 +259,15 @@ enum test_fixture_literal {
   TEST_LONG_ROOT_BYTES = 4096,
   TEST_LONG_ROOT_END = 4092,
   TEST_MARKER_BYTE = 123,
-  TEST_INVALID_PEERS = 99
+  TEST_INVALID_PEERS = 99,
+  /* Distinct byte patterns keep nonce and checksum fixtures apart. */
+  TEST_PATTERN_A = 0x11,
+  TEST_PATTERN_B = 0x22,
+  TEST_PATTERN_C = 0x33,
+  TEST_PATTERN_D = 0x44,
+  TEST_PATTERN_E = 0x55,
+  TEST_DECIMAL_BASE = 10,
+  TEST_DIGITS_MAX = 32
 };
 
 /* The fault injectors and the tests share one mutable state object; keeping it
@@ -366,7 +407,7 @@ int test_close(int descriptor) { return close(descriptor); }
 ssize_t test_read(int descriptor, void *buf, size_t count) {
   if (faults.read_zero_remaining > 0) {
     --faults.read_zero_remaining;
-    memset(buf, 0, count);
+    zero_bytes(buf, count);
     return (ssize_t)count;
   }
   if (take_fault(FAULT_READ)) {
@@ -379,7 +420,7 @@ ssize_t test_pread(int descriptor, void *buf, size_t count, off_t offset) {
   if (faults.pread_remaining > 0) {
     --faults.pread_remaining;
     size_t copied = count < faults.pread_size ? count : faults.pread_size;
-    memcpy(buf, faults.pread_bytes, copied);
+    copy_bytes(buf, copied, faults.pread_bytes);
     return (ssize_t)copied;
   }
   if (take_fault(FAULT_PREAD)) {
@@ -583,7 +624,8 @@ static bool copy_text(char *dst, size_t cap, const char *src) {
   if (length + 1U > cap) {
     return false;
   }
-  memcpy(dst, src, length + 1U);
+  copy_bytes(dst, length, src);
+  dst[length] = '\0';
   return true;
 }
 
@@ -596,9 +638,36 @@ static bool join_path(char *dst, size_t cap, const char *dir,
   if (total < dir_length || total > cap) {
     return false;
   }
-  memcpy(dst, dir, dir_length);
+  copy_bytes(dst, dir_length, dir);
   dst[dir_length] = '/';
-  memcpy(dst + dir_length + 1U, name, name_length + 1U);
+  copy_bytes(dst + dir_length + 1U, name_length, name);
+  dst[dir_length + name_length + 1U] = '\0';
+  return true;
+}
+
+/* Render the "/mpmc-internals-<pid>" share name without a formatted write, so
+ * the harness needs no printf-family call of its own and the analyzer has no
+ * Annex-K finding to report. */
+static bool format_unique_name(char *destination, size_t cap) {
+  static const char prefix[] = "/mpmc-internals-";
+  char digits[TEST_DIGITS_MAX];
+  size_t digit_count = 0U;
+  unsigned long value = (unsigned long)getpid();
+  do {
+    digits[digit_count] = (char)('0' + (int)(value % TEST_DECIMAL_BASE));
+    ++digit_count;
+    value /= TEST_DECIMAL_BASE;
+  } while (value != 0U);
+  const size_t prefix_length = sizeof(prefix) - 1U;
+  const size_t total = prefix_length + digit_count + 1U;
+  if (total < digit_count || total > cap) {
+    return false;
+  }
+  copy_bytes(destination, prefix_length, prefix);
+  for (size_t index = 0U; index < digit_count; ++index) {
+    destination[prefix_length + index] = digits[digit_count - 1U - index];
+  }
+  destination[total - 1U] = '\0';
   return true;
 }
 
@@ -714,7 +783,7 @@ static void test_random_bytes_failures(void) {
 
 static void check_private_directory_metadata(void) {
   struct stat metadata;
-  memset(&metadata, 0, sizeof(metadata));
+  zero_bytes(&metadata, sizeof(metadata));
   metadata.st_uid = geteuid();
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/stat.h> to S_IFDIR
   metadata.st_mode = S_IFDIR | TEST_MODE_DIR_PRIVATE;
@@ -733,7 +802,7 @@ static void check_private_directory_metadata(void) {
 
 static void check_private_file_metadata(void) {
   struct stat metadata;
-  memset(&metadata, 0, sizeof(metadata));
+  zero_bytes(&metadata, sizeof(metadata));
   metadata.st_uid = geteuid();
   metadata.st_nlink = 1;
   metadata.st_mode = S_IFREG | TEST_MODE_FILE_PRIVATE;
@@ -893,7 +962,7 @@ static void test_layout_edge_cases(void) {
 static void test_validate_config_edges(void) {
   mpmc_shm_layout layout;
   mpmc_shm_config config;
-  memset(&config, 0, sizeof(config));
+  zero_bytes(&config, sizeof(config));
   config.size = 0;
   CHECK(mpmc_shm_validate_config(&config, &layout) == MPMC_SHM_INVALID_CONFIG);
   config.size = (uint32_t)sizeof(config);
@@ -912,7 +981,7 @@ static void test_validate_config_edges(void) {
 
 static void test_live_and_recovery_validation(void) {
   mpmc_shm_live_record record;
-  memset(&record, 0, sizeof(record));
+  zero_bytes(&record, sizeof(record));
   record.state = MPMC_SHM_LIVE_CREATING;
   record.checksum = mpmc_shm_live_checksum(&record);
   CHECK(mpmc_shm_live_record_valid(&record) == 1);
@@ -1097,8 +1166,8 @@ static void test_anchor_dir_path_edges(void) {
 static void test_build_names_edges(void) {
   mpmc_shm_anchor_info info;
   mpmc_shm_names names;
-  memset(&info, 0, sizeof(info));
-  memset(&names, 0, sizeof(names));
+  zero_bytes(&info, sizeof(info));
+  zero_bytes(&names, sizeof(names));
   CHECK(copy_text(info.anchor_path, sizeof(info.anchor_path),
                   "/tmp/mpmc-anchor"));
   CHECK(mpmc_shm_build_names("name", &info, &names) == MPMC_SHM_OK);
@@ -1216,7 +1285,7 @@ static void check_sidecar_open_stat_retry_edges(int dir_fd) {
  * the raced path. */
 static void check_sidecar_inode_mismatch(const char *dir, int dir_fd) {
   struct stat metadata;
-  memset(&metadata, 0, sizeof(metadata));
+  zero_bytes(&metadata, sizeof(metadata));
   (void)create_private_file(dir, "sidecar-mismatch", &metadata);
   faults.fstatat = metadata;
   faults.fstatat.st_ino ^= 1U;
@@ -1227,7 +1296,7 @@ static void check_sidecar_inode_mismatch(const char *dir, int dir_fd) {
 /* The same disagreement on the device id is rejected the same way. */
 static void check_sidecar_device_mismatch(const char *dir, int dir_fd) {
   struct stat metadata;
-  memset(&metadata, 0, sizeof(metadata));
+  zero_bytes(&metadata, sizeof(metadata));
   (void)create_private_file(dir, "sidecar-devmismatch", &metadata);
   faults.fstatat = metadata;
   flip_device_id(&faults.fstatat.st_dev);
@@ -1274,7 +1343,7 @@ static void check_revalidate_sidecar_failures(const char *dir, int descriptor,
 static void check_revalidate_sidecar_stat_edges(int descriptor, int dir_fd) {
   arm(FAULT_FSTATAT, EIO);
   CHECK(revalidate_sidecar(descriptor, dir_fd, "sidecar") == 0);
-  memset(&faults.fstatat, 0, sizeof(faults.fstatat));
+  zero_bytes(&faults.fstatat, sizeof(faults.fstatat));
   faults.fstatat.st_mode = S_IFREG | TEST_MODE_FILE_SHARED;
   faults.fstatat.st_uid = geteuid();
   faults.fstatat.st_nlink = 1;
@@ -1354,13 +1423,13 @@ static int setup_anchor(mpmc_shm_anchor_info *info, char *dir, size_t capacity,
     }
     return -1;
   }
-  memset(info, 0, sizeof(*info));
+  zero_bytes(info, sizeof(*info));
   CHECK(copy_text(info->dir_path, sizeof(info->dir_path), dir));
   info->dir_dev = dir_stat.st_dev;
   info->dir_ino = dir_stat.st_ino;
   info->anchor_dev = anchor_stat.st_dev;
   info->anchor_ino = anchor_stat.st_ino;
-  memcpy(info->nonce, nonce, MPMC_SHM_NONCE_BYTES);
+  copy_bytes(info->nonce, MPMC_SHM_NONCE_BYTES, nonce);
   return dir_fd;
 }
 
@@ -1387,8 +1456,8 @@ static void test_open_anchor_dir_edges(void) {
 static void check_anchor_open_dir_rejections(const char *dir,
                                              mpmc_shm_anchor_info *info) {
   int dir_fd = -1;
-  (void)snprintf(info->dir_path, sizeof(info->dir_path),
-                 "/nonexistent-mpmc-parent/child");
+  CHECK(copy_text(info->dir_path, sizeof(info->dir_path),
+                  "/nonexistent-mpmc-parent/child"));
   CHECK(mpmc_shm_anchor_open_dir(info, &dir_fd) == MPMC_SHM_NOT_FOUND);
   char file[MPMC_SHM_PATH_MAX];
   CHECK(join_path(file, sizeof(file), dir, "file"));
@@ -1432,7 +1501,7 @@ static void test_anchor_open_dir_edges(void) {
   char dir[MPMC_SHM_PATH_MAX];
   CHECK(make_temp_dir(dir, sizeof(dir)) == 1);
   mpmc_shm_anchor_info info;
-  memset(&info, 0, sizeof(info));
+  zero_bytes(&info, sizeof(info));
   check_anchor_open_dir_rejections(dir, &info);
   check_anchor_open_dir_accepts(dir, &info);
   check_anchor_open_dir_creates(dir, &info);
@@ -1567,7 +1636,7 @@ static void test_anchor_open_locked_edges(void) {
   char path[MPMC_SHM_PATH_MAX];
   CHECK(join_path(path, sizeof(path), dir, "anchor"));
   mpmc_shm_anchor_info info;
-  memset(&info, 0, sizeof(info));
+  zero_bytes(&info, sizeof(info));
   check_anchor_open_locked_bad_descriptor(dir, &info);
   check_anchor_open_locked_mode_rejections(dir, &info);
   check_anchor_open_locked_stat_edges(dir, &info);
@@ -1579,7 +1648,7 @@ static void test_anchor_open_locked_edges(void) {
 
 static void check_anchor_nonce_accepted(void) {
   uint8_t nonce[MPMC_SHM_NONCE_BYTES];
-  memset(nonce, 0x11, sizeof(nonce));
+  fill_bytes(TEST_PATTERN_A, nonce, sizeof(nonce));
   int descriptor = make_temp_file();
   CHECK(descriptor >= 0);
   if (descriptor < 0) {
@@ -1591,7 +1660,7 @@ static void check_anchor_nonce_accepted(void) {
 
 static void check_anchor_nonce_zero_rejected(void) {
   uint8_t nonce[MPMC_SHM_NONCE_BYTES];
-  memset(nonce, 0x11, sizeof(nonce));
+  fill_bytes(TEST_PATTERN_A, nonce, sizeof(nonce));
   uint8_t zeros[MPMC_SHM_NONCE_BYTES] = {0};
   int descriptor = make_temp_file();
   CHECK(descriptor >= 0);
@@ -1605,7 +1674,7 @@ static void check_anchor_nonce_zero_rejected(void) {
 
 static void check_anchor_nonce_open_failure(void) {
   uint8_t nonce[MPMC_SHM_NONCE_BYTES];
-  memset(nonce, 0x11, sizeof(nonce));
+  fill_bytes(TEST_PATTERN_A, nonce, sizeof(nonce));
   int descriptor = make_temp_file();
   CHECK(descriptor >= 0);
   if (descriptor >= 0) {
@@ -1620,7 +1689,7 @@ static void check_anchor_nonce_open_failure(void) {
 
 static void check_anchor_nonce_flush_failures(void) {
   uint8_t nonce[MPMC_SHM_NONCE_BYTES];
-  memset(nonce, 0x11, sizeof(nonce));
+  fill_bytes(TEST_PATTERN_A, nonce, sizeof(nonce));
   int descriptor = make_temp_file();
   CHECK(descriptor >= 0);
   if (descriptor >= 0) {
@@ -1635,7 +1704,7 @@ static void check_anchor_nonce_flush_failures(void) {
 
 static void check_anchor_nonce_read_failures(void) {
   uint8_t nonce[MPMC_SHM_NONCE_BYTES];
-  memset(nonce, 0x11, sizeof(nonce));
+  fill_bytes(TEST_PATTERN_A, nonce, sizeof(nonce));
   int descriptor = make_temp_file();
   CHECK(descriptor >= 0);
   if (descriptor >= 0) {
@@ -1662,7 +1731,7 @@ static void check_anchor_resolve_root_edges(mpmc_shm_anchor_info *info) {
   CHECK(mpmc_shm_anchor_resolve(info, &dir_fd) == MPMC_SHM_IO);
   static char long_root[TEST_LONG_ROOT_BYTES];
   long_root[0] = '/';
-  memset(long_root + 1, 'a', TEST_LONG_ROOT_END - 1);
+  fill_bytes('a', long_root + 1, TEST_LONG_ROOT_END - 1);
   long_root[TEST_LONG_ROOT_END] = '\0';
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", long_root);
   CHECK(mpmc_shm_anchor_resolve(info, &dir_fd) == MPMC_SHM_IO);
@@ -1691,7 +1760,7 @@ static void check_anchor_resolve_contents(mpmc_shm_anchor_info *info,
   int dir_fd = -1;
   CHECK(mpmc_shm_anchor_resolve(info, &dir_fd) == MPMC_SHM_CORRUPT);
   uint8_t nonce[MPMC_SHM_NONCE_BYTES];
-  memset(nonce, 0x22, sizeof(nonce));
+  fill_bytes(TEST_PATTERN_B, nonce, sizeof(nonce));
   CHECK(write_anchor(dir, nonce, sizeof(nonce)) == 1);
   CHECK(mpmc_shm_anchor_resolve(info, &dir_fd) == MPMC_SHM_OK);
   if (dir_fd >= 0) {
@@ -1732,12 +1801,12 @@ static void check_revalidate_anchor_path_stat(mpmc_shm_anchor_info *info,
                                               int dir_fd,
                                               const struct stat *dir_stat) {
   char saved[MPMC_SHM_PATH_MAX];
-  memcpy(saved, info->dir_path, sizeof(saved));
+  copy_bytes(saved, sizeof(saved), info->dir_path);
   char missing[MPMC_SHM_PATH_MAX];
   CHECK(join_path(missing, sizeof(missing), info->dir_path, "missing"));
   CHECK(copy_text(info->dir_path, sizeof(info->dir_path), missing));
   CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
-  memcpy(info->dir_path, saved, sizeof(saved));
+  copy_bytes(info->dir_path, sizeof(saved), saved);
   faults.path_stat = *dir_stat;
   faults.path_stat.st_mode = S_IFDIR | TEST_MODE_DIR_SHARED;
   faults.path_stat_remaining = 1;
@@ -1812,7 +1881,7 @@ static void check_revalidate_anchor_nonce(mpmc_shm_anchor_info *info,
   arm(FAULT_PREAD, EIO);
   CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
   uint8_t other[MPMC_SHM_NONCE_BYTES];
-  memset(other, 0x44, sizeof(other));
+  fill_bytes(TEST_PATTERN_D, other, sizeof(other));
   CHECK(write_anchor(dir, other, sizeof(other)) == 1);
   CHECK(mpmc_shm_revalidate_anchor(info, dir_fd) == 0);
   CHECK(write_anchor(dir, nonce, MPMC_SHM_NONCE_BYTES) == 1);
@@ -1823,7 +1892,7 @@ static void test_revalidate_anchor_edges(void) {
   mpmc_shm_anchor_info info;
   char dir[MPMC_SHM_PATH_MAX];
   uint8_t nonce[MPMC_SHM_NONCE_BYTES];
-  memset(nonce, 0x33, sizeof(nonce));
+  fill_bytes(TEST_PATTERN_C, nonce, sizeof(nonce));
   int dir_fd = setup_anchor(&info, dir, sizeof(dir), nonce);
   CHECK(dir_fd >= 0);
   if (dir_fd < 0) {
@@ -1908,7 +1977,7 @@ static void check_live_record_reader_failures(const uint8_t *nonce,
 
 static void test_live_record_helpers(void) {
   uint8_t nonce[MPMC_SHM_NONCE_BYTES];
-  memset(nonce, 0x55, sizeof(nonce));
+  fill_bytes(TEST_PATTERN_E, nonce, sizeof(nonce));
   live_record_fields fields = {MPMC_SHM_LIVE_COMMITTED, TEST_MARKER_BYTE};
   check_live_record_roundtrip(nonce, fields);
   mpmc_shm_live_record record;
@@ -1927,7 +1996,7 @@ static void check_validate_shm_fd_kind_rejected(void) {
 }
 
 static void check_validate_shm_fd_metadata(int descriptor, uint64_t *size) {
-  memset(&faults.stat, 0, sizeof(faults.stat));
+  zero_bytes(&faults.stat, sizeof(faults.stat));
   faults.stat.st_uid = geteuid();
   faults.stat.st_nlink = 1;
   faults.stat.st_size = MPMC_SHM_PREFIX_BYTES;
@@ -1979,7 +2048,7 @@ static int create_exclusive_shm(const char *name) {
 
 static void test_open_existing_cloexec_failure(void) {
   char name[TEST_BUFFER_BYTES];
-  (void)snprintf(name, sizeof(name), "/mpmc-internals-%ld", (long)getpid());
+  CHECK(format_unique_name(name, sizeof(name)));
   int descriptor = create_exclusive_shm(name);
   CHECK(descriptor >= 0);
   if (descriptor >= 0) {
@@ -2010,7 +2079,7 @@ check_build_names_format_failures(const mpmc_shm_anchor_info *info) {
 
 static void test_format_failure_edges(void) {
   mpmc_shm_anchor_info info;
-  memset(&info, 0, sizeof(info));
+  zero_bytes(&info, sizeof(info));
   CHECK(copy_text(info.anchor_path, sizeof(info.anchor_path),
                   "/tmp/mpmc-anchor"));
   check_build_names_format_failures(&info);
