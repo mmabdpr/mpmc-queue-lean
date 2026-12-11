@@ -158,7 +158,10 @@ def traces : List TraceSpec :=
     { path := "bindings/c/tests/kernel_trace_fuzz_6.txt", capacity := 1024, limit := 5000,
       operations := 3000, seed := 9999 }]
 
-def main : IO Unit := do
+/-- Write every checked-in differential trace.  The `mpmc-kernel-trace`
+    executable entry point is a separate root module so this model can also be
+    imported by the executable test target without a second `main`. -/
+def writeTraces : IO Unit := do
   for spec in traces do
     match runTrace spec.capacity spec.limit spec.operations spec.seed with
     | .error message =>

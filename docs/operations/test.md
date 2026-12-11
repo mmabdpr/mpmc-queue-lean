@@ -105,6 +105,7 @@ runs on ordinary LSE-capable CI hosts.
 
 ```sh
 lake build
+lake exe mpmc-lean-tests
 lake env lean scripts/CheckAxioms.lean
 lake exe mpmc-codegen
 lake exe mpmc-kernel-trace

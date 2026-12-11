@@ -66,7 +66,7 @@ jobs:
           echo "$HOME/.elan/bin" >>"$GITHUB_PATH"
 
       - name: Build
-        run: lake --wfail build Mpmc mpmc-codegen mpmc-kernel-trace CheckAxioms
+        run: lake --wfail build Mpmc mpmc-codegen mpmc-kernel-trace mpmc-lean-tests CheckAxioms
 
       - name: Check Lean formatting
         run: lake exe lean-fmt format --check
@@ -74,7 +74,11 @@ jobs:
       - name: Lint proofs
         run: |
           lake --wfail lint --builtin-lint \
-            Mpmc Mpmc.Codegen Mpmc.KernelTest CheckAxioms
+            Mpmc Mpmc.Codegen Mpmc.KernelTest Mpmc.CodegenMain \
+            Mpmc.KernelTestMain Mpmc.Test CheckAxioms
+
+      - name: Run executable model tests
+        run: lake exe mpmc-lean-tests
 
       - name: Prove the Lean lint control fails on a violation
         run: |

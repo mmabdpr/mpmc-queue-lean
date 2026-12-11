@@ -570,11 +570,10 @@ EOF
 lean_policy() {
   cat <<'EOF'
 coverage: Lean is not measured.  Lean 4.36.0 has no line or branch
-instrumentation, and the model has no executable unit-test entry points at the
-granularity a coverage number describes.  Executable definitions are
-Mpmc/KernelTest.lean (lake exe mpmc-kernel-trace), Mpmc/Codegen.lean
-(lake exe mpmc-codegen), and scripts/CheckAxioms.lean.  Proof-only modules and
-the CBMC harnesses are excluded.  Policy and follow-up are recorded in
+instrumentation, so no percentage is reported.  The executable reference model,
+kernel interpreter, differential trace model, and C renderer are tested by
+`lake exe mpmc-lean-tests` (Mpmc/Test.lean); proof terms, proof-support helpers,
+and generated traces are excluded.  Policy and exclusions are recorded in
 docs/operations/coverage.md.
 EOF
 }

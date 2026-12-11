@@ -28,8 +28,15 @@ globs = ["CheckAxioms"]
 
 [[lean_exe]]
 name = "mpmc-codegen"
-root = "Mpmc.Codegen"
+root = "Mpmc.CodegenMain"
 
 [[lean_exe]]
 name = "mpmc-kernel-trace"
-root = "Mpmc.KernelTest"
+root = "Mpmc.KernelTestMain"
+
+# Runtime checks for the executable model surface.  The root module is kept
+# separate from the library so importing the renderer and trace model does not
+# also import their executable entry points.
+[[lean_exe]]
+name = "mpmc-lean-tests"
+root = "Mpmc.Test"
