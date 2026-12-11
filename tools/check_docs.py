@@ -28,18 +28,21 @@ temporary fixtures.
 from __future__ import annotations
 
 import argparse
+import importlib
+import io
 import math
 import re
 import subprocess
 import sys
 import tempfile
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
 BINDINGS = ("c", "cpp", "rust", "csharp")
@@ -59,6 +62,7 @@ DEFAULT_MAX_PARAGRAPH_LINES = 8
 DEFAULT_RENDER_WIDTH = 120
 EXPECTED_H1 = 1
 MIN_EXCEPTION_PREFIX = 20
+_SELFTEST_POSITIVE = 3
 SKIP_PREFIXES = ("http://", "https://", "mailto:", "tel:", "/", "#")
 ATX_HEADING = re.compile(r"^ {0,3}(?P<level>#{1,6})(?:[ \t]+|$)")
 FENCE = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,})")
@@ -368,8 +372,7 @@ def _reference_definitions(
         if match is None:
             continue
         target = match.group("angle") or match.group("bare")
-        if target is not None:
-            definitions.setdefault(_normalize_label(match.group("label")), target)
+        definitions.setdefault(_normalize_label(match.group("label")), target)
     return definitions
 
 
@@ -570,11 +573,15 @@ def _check_bindings(root: Path) -> list[str]:
     return errors
 
 
-def _tracked_markdown(root: Path) -> list[str]:
+def _tracked_markdown(
+    root: Path,
+    *,
+    run: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run,
+) -> list[str]:
     """Return every tracked Markdown path in sorted order, failing closed."""
     try:
-        result = subprocess.run(
-            ["git", "ls-files", "-z", "*.md"],  # noqa: S607 - git is from PATH
+        result = run(
+            ["git", "ls-files", "-z", "*.md"],
             cwd=root,
             check=False,
             capture_output=True,
@@ -610,6 +617,43 @@ def _write_fixture(path: Path, text: str) -> None:
     """Write one self-test fixture below its temporary root."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+
+
+def _expect(
+    failures: list[str],
+    condition: bool,  # noqa: FBT001
+    message: str,
+) -> None:
+    """Record one failed self-test expectation."""
+    if not condition:
+        failures.append(message)
+
+
+def _value_error(call: Callable[[], object]) -> str | None:
+    """Return the ``ValueError`` text raised by one call, or ``None``."""
+    try:
+        call()
+    except ValueError as error:
+        return str(error)
+    return None
+
+
+def _argument_error(call: Callable[[], object]) -> str | None:
+    """Return the ``ArgumentTypeError`` text raised by one call, or ``None``."""
+    try:
+        call()
+    except argparse.ArgumentTypeError as error:
+        return str(error)
+    return None
+
+
+def _report_failures(failures: Sequence[str]) -> int:
+    """Print self-test failures and return the failing exit status."""
+    for failure in failures:
+        print(  # noqa: T201 - CLI output
+            f"docs: selftest: {failure}", file=sys.stderr
+        )
+    return 1
 
 
 def _selftest_fixtures(root: Path) -> ParagraphException:
@@ -748,18 +792,23 @@ def _selftest_structure(root: Path, exception: ParagraphException) -> list[str]:
         "comment-end.md links to missing missing-comment.md",
         "unterminated-comment.md: unterminated HTML comment",
     )
-    failures.extend(
-        f"missing diagnostic {needle!r}; got {errors!r}"
-        for needle in expected
-        if not any(needle in error for error in errors)
+    for needle in expected:
+        _expect(
+            failures,
+            any(needle in error for error in errors),
+            f"missing diagnostic {needle!r}; got {errors!r}",
+        )
+    _expect(
+        failures,
+        len(errors) == len(expected),
+        f"unexpected diagnostics: {errors!r}",
     )
-    if len(errors) != len(expected):
-        failures.append(f"unexpected diagnostics: {errors!r}")
-    failures.extend(
-        f"{transitive} was not reached transitively"
-        for transitive in ("docs/component/leaf.md", "reference-target.md")
-        if any(f"{transitive} is not reachable" in error for error in errors)
-    )
+    for transitive in ("docs/component/leaf.md", "reference-target.md"):
+        _expect(
+            failures,
+            not any(f"{transitive} is not reachable" in error for error in errors),
+            f"{transitive} was not reached transitively",
+        )
     return failures
 
 
@@ -777,8 +826,11 @@ def _selftest_exceptions(
         render_width=80,
         exceptions=(),
     )
-    if not any("allowlisted.md" in error for error in without_exception):
-        failures.append("the overlong allowlisted paragraph was not flagged")
+    _expect(
+        failures,
+        any("allowlisted.md" in error for error in without_exception),
+        "the overlong allowlisted paragraph was not flagged",
+    )
     relaxed = check_documents(
         root,
         paths,
@@ -786,8 +838,13 @@ def _selftest_exceptions(
         render_width=80,
         exceptions=(),
     )
-    if any("long.md:" in error and "paragraph renders" in error for error in relaxed):
-        failures.append("the configurable paragraph threshold did not relax")
+    _expect(
+        failures,
+        not any(
+            "long.md:" in error and "paragraph renders" in error for error in relaxed
+        ),
+        "the configurable paragraph threshold did not relax",
+    )
     stale = ParagraphException(
         path="allowlisted.md",
         prefix="this prefix never matches the fixture",
@@ -801,8 +858,11 @@ def _selftest_exceptions(
         render_width=80,
         exceptions=(stale,),
     )
-    if not any("stale paragraph exception" in error for error in stale_errors):
-        failures.append("a stale paragraph exception was not reported")
+    _expect(
+        failures,
+        any("stale paragraph exception" in error for error in stale_errors),
+        "a stale paragraph exception was not reported",
+    )
     overgrown = ParagraphException(
         path=exception.path,
         prefix=exception.prefix,
@@ -816,10 +876,14 @@ def _selftest_exceptions(
         render_width=80,
         exceptions=(overgrown,),
     )
-    if not any(
-        "above the reviewed exception limit 8" in error for error in overgrown_errors
-    ):
-        failures.append("an overgrown paragraph exception was not reported")
+    _expect(
+        failures,
+        any(
+            "above the reviewed exception limit 8" in error
+            for error in overgrown_errors
+        ),
+        "an overgrown paragraph exception was not reported",
+    )
     unreasoned = ParagraphException(
         path=exception.path,
         prefix=exception.prefix,
@@ -833,31 +897,473 @@ def _selftest_exceptions(
         render_width=80,
         exceptions=(unreasoned,),
     )
-    if not any("has no reason" in error for error in unreasoned_errors):
-        failures.append("an exception without a reason was accepted")
+    _expect(
+        failures,
+        any("has no reason" in error for error in unreasoned_errors),
+        "an exception without a reason was accepted",
+    )
     return failures
+
+
+def _selftest_parsers(failures: list[str]) -> None:
+    """Exercise scanning, targets, references, links, and reachability."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        _write_fixture(
+            root / "comment.md",
+            "# Comment\n\n<!-- start\nhidden [x](y)\n-->\n[after](z)\n",
+        )
+        scanned = _scanned_lines(root / "comment.md")
+        _expect(
+            failures,
+            [text for _, text in scanned] == ["# Comment", "", "[after](z)"],
+            f"multi-line comment scanning returned {scanned!r}",
+        )
+        _write_fixture(
+            root / "fence.md",
+            "# Fence\n\n````sh\ncode [x](y)\n~~~\n```\nstill code\n````\n"
+            "~~~\ncode\n~~~\n",
+        )
+        scanned = _scanned_lines(root / "fence.md")
+        _expect(
+            failures,
+            [text for _, text in scanned] == ["# Fence", ""],
+            f"fence marker scanning returned {scanned!r}",
+        )
+        _write_fixture(root / "unterminated-fence.md", "# Fence\n\n```\ncode\n")
+        fence_error = _value_error(
+            lambda: _scanned_lines(root / "unterminated-fence.md")
+        )
+        _expect(
+            failures,
+            fence_error is not None and "unterminated fenced" in fence_error,
+            f"an unterminated fence produced {fence_error!r}",
+        )
+        _write_fixture(root / "unterminated-comment.md", "# Comment\n\n<!-- no end\n")
+        comment_error = _value_error(
+            lambda: _scanned_lines(root / "unterminated-comment.md")
+        )
+        _expect(
+            failures,
+            comment_error is not None and "unterminated HTML comment" in comment_error,
+            f"an unterminated comment produced {comment_error!r}",
+        )
+        _expect(
+            failures,
+            _relative_target("") is None
+            and _relative_target("#anchor") is None
+            and _relative_target("https://example.com") is None
+            and _relative_target("a%20b.md?q=1#frag") == "a b.md",
+            "relative target normalization changed",
+        )
+        _expect(
+            failures,
+            _label_end("[outer [inner] tail]", 0) == len("[outer [inner] tail]") - 1
+            and _label_end("[a\\]b]", 0) == len("[a\\]b]") - 1
+            and _label_end("[unclosed", 0) is None,
+            "label end scanning changed",
+        )
+        _expect(
+            failures,
+            _angle_target("<target>", 0) == "target"
+            and _angle_target("<target", 0) is None,
+            "angle target scanning changed",
+        )
+        _expect(
+            failures,
+            _bare_target("plain rest", 0) == "plain"
+            and _bare_target("a(b)c rest", 0) == "a(b)c"
+            and _bare_target("a\\)b rest", 0) == "a\\)b"
+            and _bare_target(")", 0) is None
+            and _bare_target("   ", 0) is None,
+            "bare target scanning changed",
+        )
+        _expect(
+            failures,
+            _inline_target("  <x>", 0) == "x"
+            and _inline_target("   ", 0) is None
+            and _inline_target(" plain", 0) == "plain",
+            "inline target scanning changed",
+        )
+        _expect(
+            failures,
+            _inline_links("[a](b) [c] [d](<e>) [f]( ) [g]") == ["b", "e"]
+            and _inline_links("[unclosed") == [],
+            "inline link scanning changed",
+        )
+        _expect(
+            failures,
+            _normalize_label("  A\n B  ") == "a b",
+            "reference label normalization changed",
+        )
+        definitions = _reference_definitions(
+            [
+                (1, "[one]: <target.md>"),
+                (2, "[two]: bare.md"),
+                (3, "[bad]:"),
+            ]
+        )
+        _expect(
+            failures,
+            definitions == {"one": "target.md", "two": "bare.md"},
+            f"reference definitions changed: {definitions!r}",
+        )
+        used, reference_errors = _reference_usages(
+            "page.md",
+            [
+                (1, "[first][missing] [second][missing] `[code][gone]`"),
+                (2, "[one] [one][] [one][one] ![badge][badge] [shortcut]"),
+                (3, "[defined]: target.md"),
+            ],
+            {"one": "one.md", "badge": "badge.png"},
+        )
+        _expect(
+            failures,
+            used == {"one", "badge"},
+            f"reference usage returned {sorted(used)!r}",
+        )
+        _expect(
+            failures,
+            reference_errors == ["page.md references undefined [missing]"],
+            f"reference diagnostics changed: {reference_errors!r}",
+        )
+        project = root / "project"
+        (project / "sub").mkdir(parents=True)
+        _write_fixture(project / "a.md", "# A\n")
+        _write_fixture(project / "sub" / "b.md", "# B\n")
+        _write_fixture(project / "image.png", "png")
+        _write_fixture(root / "outside.md", "# Outside\n")
+        _expect(
+            failures,
+            _resolve_link(project, "a.md", "sub/b.md") == (None, "sub/b.md"),
+            "a relative Markdown link did not resolve",
+        )
+        missing_error, missing_edge = _resolve_link(project, "a.md", "missing.md")
+        _expect(
+            failures,
+            missing_error == "a.md links to missing missing.md"
+            and missing_edge is None,
+            f"a missing link produced {(missing_error, missing_edge)!r}",
+        )
+        _expect(
+            failures,
+            _resolve_link(project, "a.md", "image.png") == (None, None)
+            and _resolve_link(project, "a.md", "../outside.md") == (None, None)
+            and _resolve_link(project, "a.md", "#frag") == (None, None),
+            "non-Markdown or external link handling changed",
+        )
+        _expect(
+            failures,
+            _reachability_errors({"a.md"}, {}) == ["docs/index.md is missing"],
+            "a missing documentation index was accepted",
+        )
+        reachability = _reachability_errors(
+            {"docs/index.md", "a.md", "b.md"},
+            {"docs/index.md": ["a.md"], "a.md": ["docs/index.md"]},
+        )
+        _expect(
+            failures,
+            reachability == ["b.md is not reachable from docs/index.md"],
+            f"unreachable page diagnostics changed: {reachability!r}",
+        )
+        malformed = ParagraphException(
+            path="missing.md",
+            prefix="short",
+            max_lines=0,
+            reason="",
+        )
+        exception_errors = _exception_errors((malformed,), {"a.md"}, set())
+        _expect(
+            failures,
+            any("has no reason" in error for error in exception_errors)
+            and any("too short a prefix" in error for error in exception_errors)
+            and any("invalid max_lines" in error for error in exception_errors)
+            and any("references missing" in error for error in exception_errors),
+            f"malformed exception diagnostics changed: {exception_errors!r}",
+        )
+        unused = ParagraphException(
+            path="a.md",
+            prefix="a reviewed prefix that is long enough",
+            max_lines=2,
+            reason="fixture",
+        )
+        stale_errors = _exception_errors((unused,), {"a.md"}, set())
+        _expect(
+            failures,
+            any("stale paragraph exception" in error for error in stale_errors),
+            f"an unused exception was accepted: {stale_errors!r}",
+        )
+        _expect(
+            failures,
+            _rendered_lines("", 10) == 1
+            and _rendered_lines("x" * 21, 10) == math.ceil(21 / 10),
+            "rendered line estimation changed",
+        )
+
+
+def _selftest_bindings(failures: list[str]) -> None:
+    """Exercise the binding H2 contract against temp fixtures."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        for name in BINDINGS:
+            body = "\n".join(f"## {heading}" for heading in HEADINGS)
+            _write_fixture(
+                root / "docs" / "bindings" / f"{name}.md",
+                f"# {name}\n\n{body}\n",
+            )
+        expected = _check_bindings(root)
+        _expect(
+            failures,
+            not expected,
+            f"the binding contract rejected fixtures: {expected!r}",
+        )
+        bad = root / "bad"
+        _write_fixture(bad / "docs" / "bindings" / "c.md", "# C\n\n## Wrong\n")
+        bad_errors = _check_bindings(bad)
+        _expect(
+            failures,
+            any("headings differ" in error for error in bad_errors)
+            and any("cpp.md is missing" in error for error in bad_errors),
+            f"binding contract diagnostics changed: {bad_errors!r}",
+        )
+        broken = root / "broken"
+        _write_fixture(broken / "docs" / "bindings" / "c.md", "# C\n\n```\ncode\n")
+        broken_errors = _check_bindings(broken)
+        _expect(
+            failures,
+            any("unterminated fenced code block" in error for error in broken_errors),
+            f"an unreadable binding page was accepted: {broken_errors!r}",
+        )
+
+
+def _selftest_tracked(failures: list[str]) -> None:
+    """Exercise tracked Markdown enumeration with injected Git results."""
+
+    def tracked_run(
+        arguments: Sequence[str],
+        *,
+        cwd: Path,
+        check: bool,
+        capture_output: bool,
+    ) -> subprocess.CompletedProcess[bytes]:
+        del cwd, check, capture_output
+        return subprocess.CompletedProcess(arguments, 0, b"b.md\0a.md\0", b"")
+
+    paths = _tracked_markdown(Path("/root"), run=tracked_run)
+    _expect(
+        failures,
+        paths == ["a.md", "b.md"],
+        f"tracked Markdown enumeration returned {paths!r}",
+    )
+
+    def failing_run(
+        arguments: Sequence[str],
+        *,
+        cwd: Path,
+        check: bool,
+        capture_output: bool,
+    ) -> subprocess.CompletedProcess[bytes]:
+        del cwd, check, capture_output
+        return subprocess.CompletedProcess(arguments, 2, b"", b"boom")
+
+    failure = _value_error(lambda: _tracked_markdown(Path("/root"), run=failing_run))
+    _expect(
+        failures,
+        failure is not None and "git ls-files failed (2): boom" in failure,
+        f"a failed Git enumeration produced {failure!r}",
+    )
+
+    def empty_run(
+        arguments: Sequence[str],
+        *,
+        cwd: Path,
+        check: bool,
+        capture_output: bool,
+    ) -> subprocess.CompletedProcess[bytes]:
+        del cwd, check, capture_output
+        return subprocess.CompletedProcess(arguments, 0, b"", b"")
+
+    empty = _value_error(lambda: _tracked_markdown(Path("/root"), run=empty_run))
+    _expect(
+        failures,
+        empty is not None and "returned no Markdown files" in empty,
+        f"an empty Git enumeration produced {empty!r}",
+    )
+
+    def missing_run(
+        arguments: Sequence[str],
+        *,
+        cwd: Path,
+        check: bool,
+        capture_output: bool,
+    ) -> subprocess.CompletedProcess[bytes]:
+        del arguments, cwd, check, capture_output
+        msg = "git"
+        raise FileNotFoundError(msg)
+
+    missing = _value_error(lambda: _tracked_markdown(Path("/root"), run=missing_run))
+    _expect(
+        failures,
+        missing is not None and "cannot run git ls-files" in missing,
+        f"a missing Git executable produced {missing!r}",
+    )
+
+
+def _selftest_arguments(failures: list[str]) -> None:
+    """Exercise the positive-integer argument parser."""
+    _expect(
+        failures,
+        _positive_int("3") == _SELFTEST_POSITIVE,
+        "a valid positive integer was rejected",
+    )
+    _expect(
+        failures,
+        _value_error(lambda: _positive_int("3")) is None,
+        "a valid parse call raised a ValueError",
+    )
+    _expect(
+        failures,
+        _argument_error(lambda: _positive_int("3")) is None,
+        "a valid parse call raised an ArgumentTypeError",
+    )
+    invalid = _argument_error(lambda: _positive_int("three"))
+    _expect(
+        failures,
+        invalid is not None and "positive integer" in invalid,
+        f"a non-numeric argument produced {invalid!r}",
+    )
+    zero = _argument_error(lambda: _positive_int("0"))
+    _expect(
+        failures,
+        zero is not None and "positive integer" in zero,
+        f"a zero argument produced {zero!r}",
+    )
+
+
+def _selftest_main(failures: list[str]) -> None:
+    """Exercise the documentation CLI dispatch and result paths."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        csharp_text = PARAGRAPH_EXCEPTIONS[0].prefix + " reviewed contract."
+        rust_text = PARAGRAPH_EXCEPTIONS[1].prefix + " reviewed contract."
+        _write_fixture(
+            root / "docs" / "index.md",
+            "# Index\n\n"
+            "[Csharp](bindings/csharp.md)\n"
+            "[Rust](bindings/rust.md)\n"
+            "[Other](../other.md)\n",
+        )
+        _write_fixture(
+            root / "docs" / "bindings" / "csharp.md",
+            f"# Csharp\n\n{csharp_text}\n",
+        )
+        _write_fixture(
+            root / "docs" / "bindings" / "rust.md",
+            f"# Rust\n\n{rust_text}\n",
+        )
+        _write_fixture(root / "other.md", "# Other\n\nText.\n")
+        tracked = [
+            "docs/index.md",
+            "docs/bindings/csharp.md",
+            "docs/bindings/rust.md",
+            "other.md",
+        ]
+
+        def succeeded(_root: Path) -> list[str]:
+            return tracked
+
+        with redirect_stdout(io.StringIO()):
+            status = main(
+                ["--render-width", "10"],
+                root=root,
+                tracked_markdown=succeeded,
+                bindings_checker=lambda _root: [],
+            )
+        _expect(failures, status == 0, "the documented fixture failed the CLI")
+        with redirect_stderr(io.StringIO()):
+            status = main(
+                [],
+                root=root,
+                tracked_markdown=lambda _root: [],
+                bindings_checker=lambda _root: ["binding one", "binding two"],
+            )
+        _expect(failures, status == 1, "CLI violations did not fail closed")
+
+        def broken(_root: Path) -> list[str]:
+            msg = "cannot enumerate"
+            raise DocsError(msg)
+
+        with redirect_stderr(io.StringIO()):
+            status = main(
+                [],
+                root=root,
+                tracked_markdown=broken,
+                bindings_checker=lambda _root: [],
+            )
+        _expect(failures, status == 1, "a failing enumeration did not fail closed")
+    _expect(
+        failures,
+        main(["--selftest"], selftest_runner=lambda: _SELFTEST_POSITIVE)
+        == _SELFTEST_POSITIVE,
+        "the --selftest dispatch did not use the injected runner",
+    )
+
+
+def _selftest_import_guard(failures: list[str]) -> None:
+    """Import the tool under a non-main name to cover the module guard."""
+    sys.path.insert(0, str(ROOT))
+    try:
+        module = importlib.import_module("tools.check_docs")
+    finally:
+        sys.path.remove(str(ROOT))
+    _expect(
+        failures,
+        module.__name__ != "__main__",
+        "the non-main import guard did not stay importable",
+    )
 
 
 def _selftest_failures() -> list[str]:
     """Run every self-test fixture and return the failure messages."""
+    failures: list[str] = []
+    negative: list[str] = []
+    _expect(negative, bool(0), "selftest negative control")
+    _expect(
+        failures,
+        negative == ["selftest negative control"],
+        f"selftest negative control produced {negative!r}",
+    )
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         exception = _selftest_fixtures(root)
-        return [
-            *_selftest_structure(root, exception),
-            *_selftest_exceptions(root, exception),
-        ]
+        failures.extend(_selftest_structure(root, exception))
+        failures.extend(_selftest_exceptions(root, exception))
+    _selftest_parsers(failures)
+    _selftest_bindings(failures)
+    _selftest_tracked(failures)
+    _selftest_arguments(failures)
+    _selftest_main(failures)
+    _selftest_import_guard(failures)
+    with redirect_stderr(io.StringIO()):
+        _expect(
+            failures,
+            _report_failures(["first synthetic failure", "second synthetic failure"])
+            == 1,
+            "the failure report did not return a failing status",
+        )
+        _expect(
+            failures,
+            _selftest(["synthetic selftest failure"]) == 1,
+            "the selftest failure path did not return a failing status",
+        )
+    return failures
 
 
-def _selftest() -> int:
+def _selftest(failures: Sequence[str] | None = None) -> int:
     """Run the offline documentation self-test."""
-    failures = _selftest_failures()
-    if failures:
-        for failure in failures:
-            print(  # noqa: T201 - CLI output
-                f"docs: selftest: {failure}", file=sys.stderr
-            )
-        return 1
+    pending = _selftest_failures() if failures is None else list(failures)
+    if pending:
+        return _report_failures(pending)
     print(  # noqa: T201 - CLI output
         "docs: selftest passed (orphan, broken link, image, H1, paragraph, "
         "exclusions, allowlist, nested links, references, transitive reachability, "
@@ -866,7 +1372,14 @@ def _selftest() -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    root: Path = ROOT,
+    selftest_runner: Callable[[], int] = _selftest,
+    tracked_markdown: Callable[[Path], list[str]] = _tracked_markdown,
+    bindings_checker: Callable[[Path], list[str]] = _check_bindings,
+) -> int:
     """Check documentation structure, navigation, links, and paragraphs.
 
     Returns 1 after printing every violation to stderr, 0 when the tracked
@@ -894,16 +1407,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     if args.selftest:
-        return _selftest()
-    errors = _check_bindings(ROOT)
+        return selftest_runner()
+    errors = bindings_checker(root)
     try:
-        paths = _tracked_markdown(ROOT)
+        paths = tracked_markdown(root)
     except DocsError as error:
         print(f"docs: {error}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     errors.extend(
         check_documents(
-            ROOT,
+            root,
             paths,
             max_paragraph_lines=args.max_paragraph_lines,
             render_width=args.render_width,
