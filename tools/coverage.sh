@@ -456,7 +456,10 @@ run_rust() {
     --text "$out/rust/process-summary.txt"
 }
 
-run_csharp() {
+# Run the C# lane in a subshell: it exports MPMC_EXPECT_ATOMIC_ABI and the
+# DOTNET_* switches, and those must not leak into the later Python lane, whose
+# benchmark selftest asserts on the exact inherited MPMC_* environment.
+run_csharp() (
   resolve_llvm
   require_command dotnet
   clean_dir csharp
@@ -514,7 +517,7 @@ run_csharp() {
     --require-data --min-lines 0 \
     --json "$out/csharp/process-summary.json" \
     --text "$out/csharp/process-summary.txt"
-}
+)
 
 run_python() {
   require_command "$python_bin"
