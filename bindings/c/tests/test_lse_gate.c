@@ -41,10 +41,15 @@ static int host_lse_available(void) {
 #elif defined(__linux__) && defined(__aarch64__)
 #include <features.h>
 #include <sys/auxv.h>
-/* glibc 2.37 and newer define the AT_* auxv constants in <elf.h>; older
- * releases keep them in <bits/auxv.h>, which <sys/auxv.h> includes there. */
-#if defined(__GLIBC__) && __GLIBC_PREREQ(2, 37)
+/* <features.h> provides __GLIBC_PREREQ.  The pinned glibc 2.36 header model
+ * gets AT_HWCAP from <sys/auxv.h> without a direct <elf.h> include; the
+ * hosted Ubuntu 24.04 model (glibc 2.39) requires <elf.h> directly.  Keep
+ * the probe nested so a toolchain without __GLIBC_PREREQ skips it instead
+ * of failing to preprocess. */
+#if defined(__GLIBC__)
+#if __GLIBC_PREREQ(2, 37)
 #include <elf.h>
+#endif
 #endif
 #ifndef HWCAP_ATOMICS
 #define HWCAP_ATOMICS (1UL << 22)
