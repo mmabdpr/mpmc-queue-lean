@@ -330,6 +330,27 @@ elif ((gcc_compile_status != 0)); then
   exit 1
 fi
 
+# The hosted C/C++ static-analysis job runs clang-tidy on Linux with the glibc
+# header model.  This lane reproduces that model locally in the same pinned
+# image as the GCC lane and applies the same reviewed profiles and
+# include-cleaner baseline.  A host without podman reports a visible skip (exit
+# 77) and the final gate summary names the skipped lane, so the Darwin-only
+# analyzer run cannot pass silently.  A present but unusable engine, a changed
+# image, a changed tool version, or any diagnostic is a hard failure.
+printf '== linux clang-tidy\n'
+linux_clang_tidy_status=0
+linux_clang_tidy_skipped=0
+linux_clang_tidy_output=$(bash tools/quality/linux_clang_tidy.sh 2>&1) ||
+  linux_clang_tidy_status=$?
+printf '%s\n' "$linux_clang_tidy_output"
+if ((linux_clang_tidy_status == 77)); then
+  linux_clang_tidy_skipped=1
+  printf '%s\n' 'quality: Linux clang-tidy lane skipped (see message above)' >&2
+elif ((linux_clang_tidy_status != 0)); then
+  printf '%s\n' 'quality: Linux clang-tidy lane failed' >&2
+  exit 1
+fi
+
 printf '== dependency advisories\n'
 # Every audit reads a committed lockfile.  cargo-audit 0.23.0 reads the
 # lockfile instead of resolving it and has no `--locked` option, so pin each
@@ -477,8 +498,19 @@ printf '== documentation structure and links\n'
 python3 tools/check_docs.py --selftest
 python3 tools/check_docs.py
 
+skipped_lanes=()
 if ((gcc_compile_skipped)); then
-  printf 'quality: all checks passed (GCC 13 compile lane SKIPPED)\n'
-else
+  skipped_lanes+=('GCC 13 compile lane')
+fi
+if ((linux_clang_tidy_skipped)); then
+  skipped_lanes+=('Linux clang-tidy lane')
+fi
+if ((${#skipped_lanes[@]} == 0)); then
   printf 'quality: all checks passed\n'
+else
+  skipped_summary=${skipped_lanes[0]}
+  for ((lane = 1; lane < ${#skipped_lanes[@]}; lane++)); do
+    skipped_summary+=" and ${skipped_lanes[lane]}"
+  done
+  printf 'quality: all checks passed (%s SKIPPED)\n' "$skipped_summary"
 fi

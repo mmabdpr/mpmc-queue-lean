@@ -315,7 +315,8 @@ run_tool() {
 # amd64 path compiles every TU.  Nothing else is skipped.
 clang_only_on_arm64() {
   case "$1" in
-    bindings/c/src/mpmc_shm.c | bindings/c/tests/test_lse_gate.c | bench/bench_header.c)
+    bindings/c/src/mpmc_shm.c | bindings/c/tests/test_lse_gate.c | \
+      bindings/c/tests/test_shm_internals.c | bench/bench_header.c)
       return 0
       ;;
     bench/*.cpp)

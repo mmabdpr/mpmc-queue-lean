@@ -39,8 +39,18 @@ static int host_lse_available(void) {
   return value != 0;
 }
 #elif defined(__linux__) && defined(__aarch64__)
-#include <elf.h>
+#include <features.h>
 #include <sys/auxv.h>
+/* <features.h> provides __GLIBC_PREREQ.  The pinned glibc 2.36 header model
+ * gets AT_HWCAP from <sys/auxv.h> without a direct <elf.h> include; the
+ * hosted Ubuntu 24.04 model (glibc 2.39) requires <elf.h> directly.  Keep
+ * the probe nested so a toolchain without __GLIBC_PREREQ skips it instead
+ * of failing to preprocess. */
+#if defined(__GLIBC__)
+#if __GLIBC_PREREQ(2, 37)
+#include <elf.h>
+#endif
+#endif
 #ifndef HWCAP_ATOMICS
 #define HWCAP_ATOMICS (1UL << 22)
 #endif
