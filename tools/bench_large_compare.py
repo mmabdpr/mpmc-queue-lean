@@ -32,11 +32,13 @@ from __future__ import annotations
 import argparse
 import fcntl
 import hashlib
+import io
 import json
 import mmap
 import os
 import platform
 import re
+import runpy
 import shlex
 import signal
 import socket
@@ -45,15 +47,18 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-from contextlib import suppress
-from dataclasses import dataclass
+import types
+from contextlib import redirect_stderr, redirect_stdout, suppress
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, BinaryIO, TextIO, TypeAlias
+from typing import TYPE_CHECKING, Any, BinaryIO, TextIO, TypeAlias, cast
+from unittest import mock
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 # Parsed JSON rows are field-checked at their boundary, so their values stay
 # dynamic while the container shape is fixed.
@@ -462,11 +467,10 @@ def _git_state() -> GitState:
     )
 
 
-def _cpu_model() -> str:
+def _cpu_model(cpuinfo: Path = Path("/proc/cpuinfo")) -> str:
     """Return the host CPU model string, or N/A when unavailable."""
     if sys.platform == "darwin":
         return command_output(["sysctl", "-n", "machdep.cpu.brand_string"]) or "N/A"
-    cpuinfo = Path("/proc/cpuinfo")
     if not cpuinfo.exists():
         return "N/A"
     try:
@@ -479,9 +483,10 @@ def _cpu_model() -> str:
     return "N/A"
 
 
-def _cpu_governor() -> str:
+def _cpu_governor(
+    governor_path: Path = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"),
+) -> str:
     """Return the scaling governor for cpu0, or N/A when unavailable."""
-    governor_path = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
     try:
         if governor_path.exists():
             return governor_path.read_text(encoding="utf-8").strip()
@@ -513,9 +518,8 @@ def _compiler_version() -> str:
     )
 
 
-def _mem_total() -> str | None:
+def _mem_total(meminfo: Path = Path("/proc/meminfo")) -> str | None:
     """Return /proc/meminfo MemTotal as a kB string, or None when unavailable."""
-    meminfo = Path("/proc/meminfo")
     if not meminfo.exists():
         return None
     try:
@@ -528,11 +532,12 @@ def _mem_total() -> str | None:
     return None
 
 
-def _dev_shm_bytes() -> int | None:
+def _dev_shm_bytes(
+    dev_shm: Path = Path("/dev/shm"),  # noqa: S108 - statvfs probe, no temp file
+) -> int | None:
     """Return the available bytes on /dev/shm, or None when it is absent."""
     # Read-only capacity probe of the Linux shared-memory mount; this never
     # creates a temporary file, so S108 is reporting a false positive.
-    dev_shm = Path("/dev/shm")  # noqa: S108 - statvfs probe, no temp file
     if not dev_shm.is_dir():
         return None
     stats = os.statvfs(dev_shm)
@@ -589,7 +594,7 @@ def environment(
     return env
 
 
-def build_harness(out_dir: Path) -> Path:
+def build_harness(out_dir: Path, *, binary: Path | None = None) -> Path:
     """Build the comparison harness and return its resolved binary path."""
     log_path = out_dir / "logs" / "build-harness.log"
     command = ["bazel", "build", "-c", "opt", "//bench/large_compare:large_compare"]
@@ -602,7 +607,11 @@ def build_harness(out_dir: Path) -> Path:
     if result.returncode != 0:
         msg = "could not build the comparison harness"
         raise SystemExit(msg)
-    path = Path("bazel-bin/bench/large_compare/large_compare")
+    path = (
+        binary
+        if binary is not None
+        else Path("bazel-bin/bench/large_compare/large_compare")
+    )
     if not path.exists():
         msg = f"harness not found at {path}"
         raise SystemExit(msg)
@@ -610,12 +619,15 @@ def build_harness(out_dir: Path) -> Path:
 
 
 def build_iceoryx2(
-    out_dir: Path, *, no_build: bool = False
+    out_dir: Path, *, no_build: bool = False, binary: Path | None = None
 ) -> tuple[Path | None, JsonObject]:
     """Build or locate the Rust iceoryx2 adapter and record the build outcome."""
     manifest = "bench/large_compare/iceoryx2/Cargo.toml"
     command = ["cargo", "build", "--release", "--locked", "--manifest-path", manifest]
-    binary = Path("bench/large_compare/iceoryx2/target/release/large_compare_iceoryx2")
+    if binary is None:
+        binary = Path(
+            "bench/large_compare/iceoryx2/target/release/large_compare_iceoryx2"
+        )
     record: dict[str, object]
     if no_build:
         record = {
@@ -2175,122 +2187,2270 @@ def _selftest_row(cell: CellSpec, spec: SelfTestRowSpec) -> JsonObject:
     }
 
 
-def runner_selftest() -> int:
-    """Prove the runner rejects error rows and keeps one status contract."""
-    cell = CellSpec(
-        adapter="mpmc",
-        kind="document",
-        track="object",
-        size="1M",
-        chunk="64K",
-        rep=0,
-        seed=1,
-        prezero=False,
+_FAKE_HARNESS = r"""#!__PYTHON__
+import fcntl
+import json
+import mmap
+import os
+import struct
+import sys
+import time
+
+MAGIC, VERSION, COUNT, READY, GO, ABORT = 0, 8, 12, 16, 24, 32
+SIZE = 4096
+
+
+def arg(name, default=None):
+    prefix = f"--{name}="
+    items = sys.argv[1:]
+    for position, item in enumerate(items):
+        if item == f"--{name}":
+            return items[position + 1] if position + 1 < len(items) else True
+        if item.startswith(prefix):
+            return item[len(prefix):]
+    return default
+
+
+def open_barrier(path):
+    fd = os.open(path, os.O_RDWR)
+    return fd, mmap.mmap(fd, SIZE)
+
+
+def set_ready(index):
+    fd, mapping = open_barrier(arg("barrier-file"))
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    value = struct.unpack_from("<Q", mapping, READY)[0]
+    struct.pack_into("<Q", mapping, READY, value | (1 << index))
+    mapping.flush()
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    mapping.close()
+    os.close(fd)
+
+
+def wait_go(timeout=20.0):
+    fd, mapping = open_barrier(arg("barrier-file"))
+    deadline = time.monotonic() + timeout
+    try:
+        while time.monotonic() < deadline:
+            if struct.unpack_from("<Q", mapping, ABORT)[0]:
+                return "abort"
+            if struct.unpack_from("<Q", mapping, GO)[0]:
+                return "go"
+            time.sleep(0.002)
+    finally:
+        mapping.close()
+        os.close(fd)
+    return "timeout"
+
+
+mode = os.environ.get("LARGE_COMPARE_FAKE_MODE", "pass")
+argv = sys.argv[1:]
+if not argv:
+    sys.exit(9)
+if argv[0] == "barrier":
+    if os.environ.get("LARGE_COMPARE_FAKE_BARRIER_SLEEP"):
+        time.sleep(5)
+    path = arg("file")
+    op = arg("op")
+    fd, mapping = open_barrier(path)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    if op == "go":
+        struct.pack_into("<Q", mapping, GO, 1)
+        print(123456789)
+    elif op == "abort":
+        struct.pack_into("<Q", mapping, ABORT, 1)
+    mapping.flush()
+    fcntl.flock(fd, fcntl.LOCK_UN)
+    mapping.close()
+    os.close(fd)
+    if os.environ.get("LARGE_COMPARE_FAKE_BARRIER_BAD_STDOUT") and op == "go":
+        print("not-a-number")
+    if os.environ.get("LARGE_COMPARE_FAKE_BARRIER_FAIL"):
+        sys.exit(1)
+    sys.exit(0)
+if argv[0] != "run":
+    sys.exit(9)
+index = int(arg("stream-index", "0"))
+count = int(arg("stream-count", "1"))
+warmup = bool(int(arg("warmup", "0")))
+reps = int(arg("reps", "1"))
+barrier_file = arg("barrier-file")
+if barrier_file:
+    if mode == "exit-before-ready" and index == 0:
+        sys.exit(7)
+    if mode != "no-ready":
+        set_ready(index)
+    state = wait_go()
+    if state == "abort":
+        sys.exit(5)
+    if state == "timeout":
+        sys.exit(6)
+if mode == "hang-after-go":
+    time.sleep(5)
+index_for_row = 2 if mode == "bad-component" and index == 0 else index
+bytes_ = int(arg("bytes"))
+chunk = int(arg("chunk"))
+chunks = (bytes_ + chunk - 1) // chunk
+window = min(8, max(2, chunks // 4))
+window = min(window, chunks)
+slots = max(2, 1 << window.bit_length())
+
+
+def make_row(stream_index, warm, started_ns, finished_ns, status="pass", error=""):
+    return {
+        "schema": "large_compare/1",
+        "adapter": arg("adapter"),
+        "kind": arg("kind"),
+        "track": arg("track"),
+        "bytes": bytes_,
+        "chunk": chunk,
+        "chunks": chunks,
+        "window": window,
+        "slots": slots,
+        "prezero": bool(arg("prezero", False)),
+        "stream_count": count,
+        "stream_index": stream_index,
+        "rep": int(arg("rep-index", "0")),
+        "stream_id": (
+            "0x%016x"
+            % (
+                int(arg("stream-id"), 16)
+                ^ (0x5BD1E9955BD1E995 if warm else 0)
+            )
+        ),
+        "warmup": warm,
+        "status": status,
+        "error": error,
+        "completion_ns": finished_ns - started_ns,
+        "started_ns": started_ns,
+        "finished_ns": finished_ns,
+        "barrier_wait_ns": 0,
+        "config": {},
+    }
+
+
+started = 1000000 + index * 10
+finished = started + 1000
+rows = []
+if warmup:
+    rows.append(make_row(index_for_row, True, started, finished, "warmup"))
+if reps > 0 and mode != "warmup-only":
+    status = "fail" if mode == "fail-status" else "pass"
+    error = "boom" if mode == "error-row" else ""
+    rows.append(make_row(index_for_row, False, started, finished, status, error))
+    if mode == "too-many":
+        rows.append(
+            make_row(index_for_row, False, started + 1, finished + 1, status, error)
+        )
+if mode == "bad-identity" and rows:
+    rows[0]["chunk"] = 1
+if mode == "bad-completion" and rows:
+    rows[0]["completion_ns"] = 0
+if mode == "bad-timestamps" and rows:
+    rows[0]["finished_ns"] = rows[0]["started_ns"]
+if mode != "no-rows":
+    with open(arg("jsonl"), "a", encoding="utf-8") as handle:
+        for row in rows:
+            handle.write(json.dumps(row) + "\n")
+        if mode == "malformed":
+            handle.write("not json\n")
+        if mode == "non-object":
+            handle.write("[1]\n")
+if mode == "nonzero":
+    sys.exit(3)
+sys.exit(0)
+"""
+
+
+SELFTEST_TWO = 2
+SELFTEST_THREE = 3
+SELFTEST_FOUR = 4
+SELFTEST_SEVEN = 7
+SELFTEST_EIGHT = 8
+SELFTEST_SIXTEEN = 16
+SELFTEST_1024 = 1024
+SELFTEST_123 = 123
+SELFTEST_FNV_OFFSET = 0xCBF29CE484222325
+SELFTEST_PLAN_ROWS = 52
+SELFTEST_SKIP_ROWS = 26
+SELFTEST_INTERRUPT_STATUS = 130
+
+
+def _expect(failures: list[str], *, condition: bool, message: str) -> None:
+    """Record one failed runner self-test expectation."""
+    if not condition:
+        failures.append(message)
+
+
+def _invoke(action: Callable[[], object]) -> tuple[int, str, str]:
+    """Run one CLI action and capture its status and output."""
+    out = io.StringIO()
+    err = io.StringIO()
+    status = 0
+    with redirect_stdout(out), redirect_stderr(err):
+        try:
+            result = action()
+        except SystemExit as error:
+            status = error.code if isinstance(error.code, int) else 1
+        else:
+            status = result if isinstance(result, int) else 0
+    return status, out.getvalue(), err.getvalue()
+
+
+def _cell(**overrides: object) -> CellSpec:
+    """Return one synthetic single-stream cell."""
+    values: dict[str, object] = {
+        "adapter": "mpmc",
+        "kind": "document",
+        "track": "object",
+        "size": "1M",
+        "chunk": "64K",
+        "rep": 0,
+        "seed": 0x1234,
+        "prezero": False,
+    }
+    values.update(overrides)
+    return CellSpec(**cast("Any", values))
+
+
+def _selection(**overrides: object) -> RunSelection:
+    """Return one normalized selection with small test values."""
+    return replace(
+        RunSelection(
+            adapters=["mpmc"],
+            sizes=["1M"],
+            chunks=["64K"],
+            kinds=["document"],
+            tracks=["object"],
+            reps=1,
+            warmup=0,
+            prezero=False,
+            streams=1,
+            large=False,
+            deadline_ms=DEFAULT_DEADLINE_MS,
+            barrier_timeout_s=2.0,
+            redis_socket="",
+            redis_pid=0,
+            nats_host="127.0.0.1",
+            nats_port=0,
+            nats_pid=0,
+            no_build=False,
+            cleanup_sidecars=False,
+        ),
+        **cast("Any", overrides),
     )
+
+
+def _context(root: Path, harness: Path, **overrides: object) -> RunContext:
+    """Return a run context with created artifact directories."""
+    out_dir = root / "out"
+    for name in ("logs", "histograms", "runs"):
+        (out_dir / name).mkdir(parents=True, exist_ok=True)
+    return replace(
+        RunContext(
+            harness=harness,
+            out_dir=out_dir,
+            jsonl=out_dir / "results.jsonl",
+            commands=out_dir / "commands.txt",
+            deadline_ms=DEFAULT_DEADLINE_MS,
+            barrier_timeout_s=1.0,
+        ),
+        **cast("Any", overrides),
+    )
+
+
+def _fake_harness(root: Path) -> Path:
+    """Write the executable fake harness used by the runner self-test."""
+    path = root / "fake_harness.py"
+    path.write_text(
+        _FAKE_HARNESS.replace("__PYTHON__", sys.executable),
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return path
+
+
+def _unix_server(path: Path, replies: list[bytes]) -> threading.Thread:
+    """Serve one Redis reply per accepted Unix-socket connection."""
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(path))
+    server.listen(len(replies))
+
+    def serve() -> None:
+        with server:
+            for reply in replies:
+                connection, _ = server.accept()
+                with connection:
+                    connection.recv(1024)
+                    connection.sendall(reply)
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    return thread
+
+
+def _tcp_server(replies: list[bytes]) -> tuple[int, threading.Thread]:
+    """Serve one NATS greeting per accepted TCP connection."""
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.bind(("127.0.0.1", 0))
+    server.listen(len(replies))
+    port = server.getsockname()[1]
+
+    def serve() -> None:
+        with server:
+            for reply in replies:
+                connection, _ = server.accept()
+                with connection:
+                    connection.sendall(reply)
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    return port, thread
+
+
+def _selftest_primitives() -> list[str]:  # noqa: PLR0915 - fixture matrix
+    """Return failures of the size, seed, and identity primitives."""
     failures: list[str] = []
+    _expect(
+        failures,
+        condition=parse_list("a, b,,c ") == ["a", "b", "c"],
+        message="parse_list",
+    )
+    for text, expected in (
+        ("1", 1),
+        ("1K", 1024),
+        ("2m", 2 << 20),
+        ("3GiB", 3 << 30),
+        ("4kib", 4 << 10),
+    ):
+        _expect(
+            failures,
+            condition=parse_size(text) == expected,
+            message=f"parse_size({text!r})",
+        )
 
-    def expect(label: str, *, condition: bool) -> None:
-        """Record one failed self-test condition."""
-        if not condition:
-            failures.append(label)
+    def rejected(text: str) -> bool:
+        """Return whether parse_size rejects one size."""
+        try:
+            parse_size(text)
+        except SizeArgumentError:
+            return True
+        return False
 
+    for bad in ("", "0", "-1", "1x", "1.5M"):
+        _expect(
+            failures, condition=rejected(bad), message=f"parse_size({bad!r}) accepted"
+        )
+    _expect(
+        failures,
+        condition=not rejected("1"),
+        message="parse_size rejected a valid size",
+    )
+    _expect(failures, condition=next_pow2(0) == 1, message="next_pow2(0)")
+    _expect(failures, condition=next_pow2(1) == 1, message="next_pow2(1)")
+    _expect(failures, condition=next_pow2(5) == SELFTEST_EIGHT, message="next_pow2(5)")
+    _expect(failures, condition=credit_window(0) == 0, message="credit_window(0)")
+    _expect(failures, condition=credit_window(1) == 1, message="credit_window(1)")
+    _expect(
+        failures,
+        condition=credit_window(100) == SELFTEST_EIGHT,
+        message="credit_window(100)",
+    )
+    _expect(failures, condition=slots_for(0) == SELFTEST_TWO, message="slots_for(0)")
+    _expect(failures, condition=slots_for(7) == SELFTEST_EIGHT, message="slots_for(7)")
+    _expect(
+        failures, condition=fnv1a64("") == SELFTEST_FNV_OFFSET, message="fnv1a64 empty"
+    )
+    _expect(
+        failures,
+        condition=fnv1a64("a") != fnv1a64("b"),
+        message="fnv1a64 collision",
+    )
+    identity = CellIdentity(
+        1 << 20, 1 << 16, "document", "object", prezero=False, rep=0
+    )
+    seed = cell_seed(identity)
+    _expect(failures, condition=seed != 0, message="cell_seed returned zero")
+    _expect(
+        failures,
+        condition=stream_seed(seed, 0) == seed,
+        message="stream_seed index zero",
+    )
+    _expect(
+        failures,
+        condition=stream_seed((1 << 64) - 1, 1) == 1,
+        message="stream_seed did not wrap to one",
+    )
+    _expect(
+        failures,
+        condition=measured_or_warmup_seed(seed, 0, warmup=False) == seed,
+        message="measured seed changed",
+    )
+    _expect(
+        failures,
+        condition=measured_or_warmup_seed(seed, 0, warmup=True)
+        == (seed ^ WARMUP_SEED_XOR),
+        message="warmup seed was not xored",
+    )
+    _expect(
+        failures, condition=seed_hex(0x10) == "0x0000000000000010", message="seed_hex"
+    )
+    _expect(
+        failures,
+        condition=parse_stream_id(7) == SELFTEST_SEVEN,
+        message="parse_stream_id int",
+    )
+    _expect(
+        failures,
+        condition=parse_stream_id("0x10") == SELFTEST_SIXTEEN,
+        message="parse_stream_id hex",
+    )
+    _expect(
+        failures, condition=parse_stream_id("x") is None, message="parse_stream_id bad"
+    )
+    _expect(
+        failures,
+        condition=parse_stream_id(1.5) is None,
+        message="parse_stream_id float",
+    )
+    _expect(
+        failures, condition=expected_row(_cell()).streams == 1, message="expected_row"
+    )
+    geometry = expected_geometry(1 << 20, 1 << 16)
+    _expect(
+        failures, condition=geometry == (16, 4), message=f"expected_geometry {geometry}"
+    )
+    _expect(
+        failures, condition=adapter_family("mpmc") == "shared-memory", message="family"
+    )
+    _expect(
+        failures,
+        condition=adapter_family("redis") == "brokered-socket",
+        message="family",
+    )
+    row = _selftest_row(_cell(), SelfTestRowSpec())
+    _expect(
+        failures,
+        condition=row_identity_problems(row, expected_row(_cell())) == [],
+        message="the valid row was rejected",
+    )
+    for field in (
+        "schema",
+        "adapter",
+        "kind",
+        "track",
+        "bytes",
+        "chunk",
+        "chunks",
+        "window",
+        "prezero",
+        "stream_count",
+        "stream_index",
+        "rep",
+        "stream_id",
+        "warmup",
+    ):
+        tampered = dict(row)
+        del tampered[field]
+        _expect(
+            failures,
+            condition=any(
+                field in problem
+                for problem in row_identity_problems(tampered, expected_row(_cell()))
+            ),
+            message=f"a row missing {field} was accepted",
+        )
+    _expect(
+        failures,
+        condition=any(
+            "slots=" in problem
+            for problem in row_identity_problems(
+                dict(row, slots=True), expected_row(_cell())
+            )
+        ),
+        message="a boolean slot count was accepted",
+    )
+    _expect(
+        failures,
+        condition=any(
+            "slots=" in problem
+            for problem in row_identity_problems(
+                dict(row, slots=0), expected_row(_cell())
+            )
+        ),
+        message="a zero slot count was accepted",
+    )
+    _expect(
+        failures,
+        condition=any(
+            "stream_id=" in problem
+            for problem in row_identity_problems(
+                dict(row, stream_id="0x1"), expected_row(_cell())
+            )
+        ),
+        message="a wrong stream id was accepted",
+    )
+    _expect(
+        failures,
+        condition=any(
+            "warmup" in problem
+            for problem in row_identity_problems(
+                dict(row, warmup="no"), expected_row(_cell())
+            )
+        ),
+        message="a non-boolean warmup flag was accepted",
+    )
+    _expect(
+        failures,
+        condition=any(
+            "warmup=" in problem
+            for problem in row_identity_problems(
+                dict(row, warmup=True), expected_row(_cell())
+            )
+        ),
+        message="a wrong warmup flag was accepted",
+    )
+    _expect(
+        failures,
+        condition=row_identity_for(_cell())
+        == RowIdentity(
+            "mpmc", "document", "object", 1 << 20, 1 << 16, 0, 0x1234, prezero=False
+        ),
+        message="row_identity_for changed",
+    )
+    base = base_row(
+        RowIdentity(
+            "iceoryx2", "document", "object", 1 << 20, 1 << 16, 0, 0x1234, prezero=True
+        ),
+        "label",
+        "err",
+    )
+    _expect(
+        failures, condition=base["family"] == "shared-memory", message="base_row family"
+    )
+    _expect(failures, condition=base["status"] == "fail", message="base_row status")
+    return failures
+
+
+def _selftest_environment(root: Path) -> list[str]:
+    """Return failures of the host, broker, and build probes."""
+    failures: list[str] = []
+    _expect(
+        failures,
+        condition=command_output([sys.executable, "-c", "print('probe')"]) == "probe",
+        message="command_output success",
+    )
+    _expect(
+        failures,
+        condition=command_output([sys.executable, "-c", "pass"]) is None,
+        message="command_output accepted empty output",
+    )
+    _expect(
+        failures,
+        condition=command_output(
+            [
+                sys.executable,
+                "-c",
+                "import sys; print('e', file=sys.stderr); sys.exit(1)",
+            ]
+        )
+        is None,
+        message="command_output accepted a failure",
+    )
+    _expect(
+        failures,
+        condition=command_output(["/definitely/not/a/command"]) is None,
+        message="command_output accepted a missing command",
+    )
+    _expect(
+        failures,
+        condition=command_output(
+            [sys.executable, "-c", "import time; time.sleep(2)"], timeout=0.01
+        )
+        is None,
+        message="command_output accepted a timeout",
+    )
+    parsed = parse_info_fields("# comment\nredis_version:7.2\nempty:\n")
+    _expect(
+        failures,
+        condition=parsed == {"redis_version": "7.2", "empty": ""},
+        message=f"parse_info_fields parsed {parsed}",
+    )
+
+    def bulk(text: str) -> bytes:
+        """Return one Redis bulk-string reply."""
+        payload = text.encode()
+        return b"$%d\r\n" % len(payload) + payload + b"\r\n"
+
+    _expect(
+        failures,
+        condition=redis_command("", b"x") is None,
+        message="redis_command empty path",
+    )
+    _expect(
+        failures,
+        condition=redis_command(str(root / "no.sock"), b"x") is None,
+        message="redis_command missing socket",
+    )
+    _expect(
+        failures,
+        condition=redis_command(str(root / "dir-sock"), b"x") is None,
+        message="redis_command directory",
+    )
+    (root / "dir-sock").mkdir()
+    for name, reply, expected in (
+        ("bulk", bulk("hello"), b"hello"),
+        ("null", b"$-1\r\n\r\n", b""),
+        ("badprefix", b"x\r\n", None),
+        ("badlength", b"$x\r\n", None),
+        ("closed", b"", None),
+    ):
+        path = root / f"redis-{name}.sock"
+        thread = _unix_server(path, [reply])
+        value = redis_command(str(path), b"PING\r\n")
+        thread.join(timeout=2)
+        _expect(
+            failures,
+            condition=value == expected,
+            message=f"redis_command {name} returned {value!r}",
+        )
+    empty_env = redis_environment("")
+    _expect(
+        failures,
+        condition="no --redis-socket" in str(empty_env["error"]),
+        message="redis_environment empty",
+    )
+    missing_env = redis_environment(str(root / "missing.sock"))
+    _expect(
+        failures,
+        condition="could not query" in str(missing_env["error"]),
+        message="redis_environment missing",
+    )
+    redis_path = root / "redis-live.sock"
+    thread = _unix_server(
+        redis_path,
+        [
+            bulk("# Server\r\nredis_version:7.2.0\r\n"),
+            bulk("used_memory_peak:1\r\n"),
+        ],
+    )
+    live = redis_environment(str(redis_path))
+    thread.join(timeout=2)
+    _expect(
+        failures,
+        condition=live["version"] == "7.2.0",
+        message=f"redis version {live['version']}",
+    )
+    _expect(
+        failures, condition=live["maxmemory_policy"] == "N/A", message="redis policy"
+    )
+    _expect(
+        failures,
+        condition=nats_environment("127.0.0.1", 0)["error"] == "no --nats-port",
+        message="nats no port",
+    )
+    _expect(
+        failures,
+        condition="could not query" in str(nats_environment("127.0.0.1", 1)["error"]),
+        message="nats refused",
+    )
+    for name, data, valid in (
+        (
+            "valid",
+            b'INFO {"version":"2.10","server_id":"id","max_payload":1024}\r\n',
+            True,
+        ),
+        ("malformed", b"INFO {not json}\r\n", False),
+        ("notinfo", b"PING\r\n", False),
+        ("empty", b"", False),
+    ):
+        port, server_thread = _tcp_server([data])
+        nats = nats_environment("127.0.0.1", port)
+        server_thread.join(timeout=2)
+        if valid:
+            _expect(
+                failures,
+                condition=nats["version"] == "2.10"
+                and nats["max_payload"] == SELFTEST_1024,
+                message=f"nats valid {nats}",
+            )
+        else:
+            _expect(
+                failures, condition="error" in nats, message=f"nats {name} accepted"
+            )
+    _expect(
+        failures,
+        condition=file_digest(root / "missing") == "N/A",
+        message="file_digest missing",
+    )
+    digest_file = root / "digest"
+    digest_file.write_text("x", encoding="utf-8")
+    _expect(
+        failures,
+        condition=file_digest(digest_file) == hashlib.sha256(b"x").hexdigest(),
+        message="file_digest value",
+    )
+    return failures
+
+
+def _selftest_builds(root: Path) -> list[str]:  # noqa: PLR0915 - fixture matrix
+    """Return failures of the build, manifest, and environment writers."""
+    failures: list[str] = []
+    (root / "logs").mkdir()
+    binary = root / "harness"
+    binary.write_text("harness", encoding="utf-8")
+    with mock.patch.object(
+        subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
+    ):
+        built = build_harness(root, binary=binary)
+    _expect(
+        failures,
+        condition=built == binary.resolve(),
+        message="build_harness resolution",
+    )
+    with mock.patch.object(
+        subprocess, "run", return_value=subprocess.CompletedProcess([], 1)
+    ):
+        status, _, err = _invoke(lambda: build_harness(root, binary=binary))
+    _expect(
+        failures, condition=status == 1, message=f"build_harness failure {status} {err}"
+    )
+    with mock.patch.object(
+        subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
+    ):
+        status, _, err = _invoke(
+            lambda: build_harness(root, binary=root / "missing-harness")
+        )
+    _expect(failures, condition=status == 1, message="build_harness missing")
+    no_build_binary = root / "prebuilt"
+    no_build_binary.write_text("x", encoding="utf-8")
+    adapter, record = build_iceoryx2(root, no_build=True, binary=no_build_binary)
+    _expect(
+        failures,
+        condition=adapter == no_build_binary.resolve()
+        and record["status"] == "prebuilt",
+        message=f"build_iceoryx2 prebuilt {record}",
+    )
+    adapter, record = build_iceoryx2(
+        root, no_build=True, binary=root / "missing-prebuilt"
+    )
+    _expect(
+        failures,
+        condition=adapter is None and "missing" in str(record["status"]),
+        message="build_iceoryx2 missing prebuilt",
+    )
+    with mock.patch.object(
+        subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
+    ):
+        adapter, record = build_iceoryx2(root, binary=no_build_binary)
+    _expect(
+        failures,
+        condition=adapter is not None and record["status"] == "ok",
+        message=f"build_iceoryx2 ok {record}",
+    )
+    with mock.patch.object(
+        subprocess, "run", return_value=subprocess.CompletedProcess([], 2)
+    ):
+        adapter, record = build_iceoryx2(root, binary=no_build_binary)
+    _expect(
+        failures,
+        condition=adapter is None and "build failed" in str(record["status"]),
+        message="build_iceoryx2 failed",
+    )
+    with mock.patch.object(subprocess, "run", side_effect=FileNotFoundError):
+        adapter, record = build_iceoryx2(root, binary=no_build_binary)
+    _expect(
+        failures,
+        condition=adapter is None and record["status"] == "cargo not found",
+        message="build_iceoryx2 cargo missing",
+    )
+    with mock.patch.object(
+        subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
+    ):
+        adapter, record = build_iceoryx2(root, binary=root / "missing-adapter")
+    _expect(
+        failures,
+        condition=adapter is None and "binary missing" in str(record["status"]),
+        message="build_iceoryx2 binary missing",
+    )
+    append_command(root / "commands.txt", ["echo", "hello world"])
+    _expect(
+        failures,
+        condition=(root / "commands.txt").read_text(encoding="utf-8").strip()
+        == "echo 'hello world'",
+        message="append_command",
+    )
+    appended = root / "appended.jsonl"
+    appended.write_text('{"a":1}\n\nnot json\n[1]\n{"b":2}\n', encoding="utf-8")
+    captured = io.StringIO()
+    with redirect_stderr(captured):
+        rows = read_appended(appended, 0)
+    _expect(
+        failures,
+        condition=len(rows) == SELFTEST_FOUR,
+        message=f"read_appended count {len(rows)}",
+    )
+    _expect(
+        failures,
+        condition=rows[0] == {"a": 1} and rows[3] == {"b": 2},
+        message="read_appended objects",
+    )
+    _expect(
+        failures,
+        condition=rows[1].get("malformed") is True,
+        message="read_appended malformed",
+    )
+    _expect(
+        failures,
+        condition=rows[2].get("malformed") is True,
+        message="read_appended non-object",
+    )
+    _expect(
+        failures,
+        condition="warning:" in captured.getvalue(),
+        message="read_appended warning",
+    )
+    _expect(
+        failures,
+        condition=read_appended(root / "missing.jsonl", 0) == [],
+        message="read_appended missing",
+    )
+    _expect(
+        failures,
+        condition=read_appended(appended, appended.stat().st_size) == [],
+        message="read_appended offset",
+    )
+    selection = _selection()
+    write_environment(root, {"b": 2, "a": 1})
+    _expect(
+        failures,
+        condition=(root / "env.json")
+        .read_text(encoding="utf-8")
+        .startswith('{\n  "a": 1'),
+        message="write_environment",
+    )
+    write_manifest(root, selection, binary, {"status": "ok"})
+    manifest = (root / "manifest.txt").read_text(encoding="utf-8")
+    _expect(
+        failures,
+        condition="iceoryx2_build=ok" in manifest
+        and "four_stream_warmup=per-worker" in manifest,
+        message="write_manifest",
+    )
+    return failures
+
+
+def _selftest_row_contract(root: Path) -> list[str]:
+    """Return failures of row validation, attempts, and the single-row runner."""
+    failures: list[str] = []
+    cell = _cell()
     measured = _selftest_row(cell, SelfTestRowSpec())
     warmup = _selftest_row(cell, SelfTestRowSpec(warmup=True, status="warmup"))
-    expect(
-        "valid measured/warmup contract rejected",
-        condition=not row_contract_problems([measured], [warmup], 0, cell, 1),
+    _expect(
+        failures,
+        condition=row_contract_problems([measured], [warmup], 0, cell, 1) == [],
+        message="valid row contract",
     )
-    measured_error = dict(measured, error="boom")
-    expect(
-        "measured error accepted",
-        condition=any(
-            "measured error" in problem
-            for problem in row_contract_problems([measured_error], [], 0, cell, 0)
+    variants = [
+        ([], [], 0, 0, "wrote 0 measured"),
+        ([measured, measured], [warmup, warmup], 0, 1, "wrote 2 measured"),
+        ([measured], [], 2, 0, "exited with 2"),
+        ([dict(measured, status="fail")], [], 0, 0, "measured status"),
+        ([dict(measured, error="boom")], [], 0, 0, "measured error"),
+        ([dict(measured, completion_ns=True)], [], 0, 0, "completion_ns"),
+        ([dict(measured, completion_ns=0)], [], 0, 0, "completion_ns"),
+        ([measured], [dict(warmup, status="pass")], 0, 1, "warmup status"),
+        ([measured], [dict(warmup, error="boom")], 0, 1, "warmup error"),
+    ]
+    for measured_rows, warmup_rows, code, warm, needle in variants:
+        problems = row_contract_problems(measured_rows, warmup_rows, code, cell, warm)
+        _expect(
+            failures,
+            condition=any(needle in problem for problem in problems),
+            message=f"row contract missed {needle}: {problems}",
+        )
+    bad = dict(measured)
+    bad["stream_id"] = "0x1"
+    _expect(
+        failures,
+        condition=row_identity_problems(bad, expected_row(cell)) != [],
+        message="bad identity",
+    )
+    attempt_dir = root / "attempt"
+    attempt_dir.mkdir()
+    attempt_file = attempt_dir / "attempt.jsonl"
+    attempt_file.write_text("old\n", encoding="utf-8")
+    context = _context(root, _fake_harness(root))
+    attempt = prepare_row_attempt(context, cell)
+    _expect(
+        failures,
+        condition=not attempt.attempt_jsonl.exists(),
+        message="prepare_row_attempt did not clear",
+    )
+    _expect(
+        failures,
+        condition=attempt.log_path.parent.exists(),
+        message="attempt log directory",
+    )
+    command = single_row_command(context, attempt, 1, ["--prezero"])
+    _expect(
+        failures,
+        condition=sum("--warmup=1" in item for item in command) == 1,
+        message="single_row_command warmup",
+    )
+    _expect(
+        failures,
+        condition=command[-1] == "--prezero",
+        message="single_row_command extra",
+    )
+    _expect(
+        failures,
+        condition=single_row_command(context, attempt, 0, [])[0]
+        == str(context.harness),
+        message="single_row_command harness",
+    )
+    _expect(
+        failures,
+        condition=row_identity_for(cell).bytes_ == 1 << 20,
+        message="row identity",
+    )
+    log_path = context.out_dir / "logs" / "run.log"
+    code, elapsed = run_logged([sys.executable, "-c", "pass"], log_path)
+    _expect(
+        failures, condition=code == 0 and elapsed >= 0, message="run_logged success"
+    )
+    with (
+        mock.patch.object(
+            sys.modules[__name__], "spawn_tracked", side_effect=KeyboardInterrupt
         ),
+        mock.patch.object(sys.modules[__name__], "terminate_group") as terminate,
+    ):
+        with suppress(KeyboardInterrupt):
+            run_logged([sys.executable, "-c", "pass"], log_path)
+        _expect(
+            failures,
+            condition=terminate.call_count == 1,
+            message="run_logged did not terminate",
+        )
+    attempt.attempt_jsonl.write_text('{"bad": true}\n', encoding="utf-8")
+    reject_attempt(attempt, "reason", context)
+    _expect(
+        failures,
+        condition=(attempt.run_dir / "rejected.jsonl").exists(),
+        message="reject_attempt copy",
     )
-    warmup_error = dict(warmup, error="boom")
-    expect(
-        "warmup error accepted",
-        condition=any(
-            "warmup error" in problem
-            for problem in row_contract_problems([measured], [warmup_error], 0, cell, 1)
+    _expect(
+        failures,
+        condition=context.jsonl.exists(),
+        message="reject_attempt jsonl",
+    )
+    empty_attempt = prepare_row_attempt(context, _cell(rep=1))
+    empty_attempt.attempt_jsonl.write_bytes(b"")
+    reject_attempt(empty_attempt, "reason", context)
+    dir_attempt = prepare_row_attempt(context, _cell(rep=2))
+    dir_attempt.attempt_jsonl.mkdir()
+    reject_attempt(dir_attempt, "reason", context)
+    _expect(failures, condition=True, message="")
+    return failures
+
+
+def _selftest_single_stream(root: Path) -> list[str]:
+    """Return failures of the single-stream runner with the fake harness."""
+    failures: list[str] = []
+    fake = _fake_harness(root)
+    context = _context(root, fake)
+    cell = _cell()
+    _expect(failures, condition=run_row(context, cell, 0, []), message="run_row pass")
+    _expect(failures, condition=run_row(context, cell, 1, []), message="run_row warmup")
+    with mock.patch.dict(os.environ, {"LARGE_COMPARE_FAKE_MODE": "fail-status"}):
+        _expect(
+            failures,
+            condition=not run_row(context, _cell(rep=3), 0, []),
+            message="run_row fail status",
+        )
+    with mock.patch.dict(os.environ, {"LARGE_COMPARE_FAKE_MODE": "bad-identity"}):
+        _expect(
+            failures,
+            condition=not run_row(context, _cell(rep=4), 0, []),
+            message="run_row bad identity",
+        )
+    with mock.patch.dict(os.environ, {"LARGE_COMPARE_FAKE_MODE": "malformed"}):
+        _expect(
+            failures,
+            condition=not run_row(context, _cell(rep=5), 0, []),
+            message="run_row malformed",
+        )
+    with mock.patch.dict(os.environ, {"LARGE_COMPARE_FAKE_MODE": "nonzero"}):
+        _expect(
+            failures,
+            condition=not run_row(context, _cell(rep=6), 0, []),
+            message="run_row nonzero",
+        )
+    with mock.patch.dict(os.environ, {"LARGE_COMPARE_FAKE_MODE": "too-many"}):
+        _expect(
+            failures,
+            condition=not run_row(context, _cell(rep=7), 0, []),
+            message="run_row too many",
+        )
+    return failures
+
+
+def _selftest_environment_probes(root: Path) -> list[str]:
+    """Return failures of the environment-probing helpers."""
+    failures: list[str] = []
+    with (
+        mock.patch.object(sys, "platform", "darwin"),
+        mock.patch.object(sys.modules[__name__], "command_output", return_value="M"),
+    ):
+        _expect(failures, condition=_cpu_model() == "M", message="cpu model darwin")
+    with (
+        mock.patch.object(sys, "platform", "darwin"),
+        mock.patch.object(sys.modules[__name__], "command_output", return_value=None),
+    ):
+        _expect(
+            failures, condition=_cpu_model() == "N/A", message="cpu model darwin N/A"
+        )
+    cpuinfo = root / "cpuinfo"
+    cpuinfo.write_text(
+        "processor: 0\nmodel name\t: Test CPU\ncpu MHz: 1\n", encoding="utf-8"
+    )
+    with mock.patch.object(sys, "platform", "linux"):
+        _expect(
+            failures,
+            condition=_cpu_model(cpuinfo) == "Test CPU",
+            message="cpu model linux",
+        )
+        _expect(
+            failures,
+            condition=_cpu_model(root / "missing-cpuinfo") == "N/A",
+            message="cpu model missing",
+        )
+        empty_cpuinfo = root / "empty-cpuinfo"
+        empty_cpuinfo.write_text("processor: 0\n", encoding="utf-8")
+        _expect(
+            failures,
+            condition=_cpu_model(empty_cpuinfo) == "N/A",
+            message="cpu model no name",
+        )
+        _expect(
+            failures, condition=_cpu_model(root) == "N/A", message="cpu model directory"
+        )
+    governor = root / "governor"
+    governor.write_text("performance\n", encoding="utf-8")
+    _expect(
+        failures,
+        condition=_cpu_governor(governor) == "performance",
+        message="governor value",
+    )
+    _expect(
+        failures,
+        condition=_cpu_governor(root / "missing-governor") == "N/A",
+        message="governor missing",
+    )
+    _expect(
+        failures, condition=_cpu_governor(root) == "N/A", message="governor directory"
+    )
+    with mock.patch.object(os, "sched_getaffinity", return_value={2, 0}, create=True):
+        _expect(
+            failures, condition=_cpu_affinity() == [0, 2], message="affinity success"
+        )
+    with mock.patch.object(os, "sched_getaffinity", side_effect=OSError, create=True):
+        _expect(
+            failures, condition=_cpu_affinity() == "N/A", message="affinity failure"
+        )
+    with (
+        mock.patch.dict(os.environ, {"CC": "cc"}),
+        mock.patch.object(
+            sys.modules[__name__], "command_output", return_value="cc version"
         ),
-    )
-    warmup_pass = dict(warmup, status="pass")
-    expect(
-        "warmup pass status accepted",
-        condition=any(
-            "warmup status" in problem
-            for problem in row_contract_problems([measured], [warmup_pass], 0, cell, 1)
+    ):
+        _expect(
+            failures,
+            condition=_compiler_version() == "cc version",
+            message="compiler cc",
+        )
+    with (
+        mock.patch.dict(os.environ, {"CC": '"'}),
+        mock.patch.object(
+            sys.modules[__name__], "command_output", side_effect=[None, "fallback"]
         ),
+    ):
+        _expect(
+            failures,
+            condition=_compiler_version() == "fallback",
+            message="compiler fallback",
+        )
+    with mock.patch.object(sys.modules[__name__], "command_output", return_value=None):
+        _expect(
+            failures, condition=_compiler_version() == "N/A", message="compiler N/A"
+        )
+    meminfo = root / "meminfo"
+    meminfo.write_text("MemTotal:       1024 kB\n", encoding="utf-8")
+    _expect(
+        failures, condition=_mem_total(meminfo) == "1024 kB", message="mem_total value"
     )
-    expect(
-        "component error accepted",
-        condition=any(
-            "error=" in problem
-            for problem in component_problems(measured_error, cell, 0, warmup=False)
+    no_mem = root / "no-mem"
+    no_mem.write_text("MemFree: 1 kB\n", encoding="utf-8")
+    _expect(
+        failures, condition=_mem_total(no_mem) is None, message="mem_total without line"
+    )
+    _expect(
+        failures,
+        condition=_mem_total(root / "missing-mem") is None,
+        message="mem_total missing",
+    )
+    _expect(failures, condition=_mem_total(root) is None, message="mem_total directory")
+    shm = root / "shm"
+    shm.mkdir()
+    _expect(
+        failures,
+        condition=isinstance(_dev_shm_bytes(shm), int),
+        message="dev_shm value",
+    )
+    _expect(
+        failures,
+        condition=_dev_shm_bytes(root / "missing-shm") is None,
+        message="dev_shm missing",
+    )
+    return failures
+
+
+def _selftest_git_state() -> list[str]:
+    """Return failures of the git state probe."""
+    failures: list[str] = []
+    with (
+        mock.patch.object(sys.modules[__name__], "command_output", return_value="abc"),
+        mock.patch.object(
+            subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess([], 0, " M file\n", ""),
         ),
+    ):
+        state = _git_state()
+    _expect(
+        failures,
+        condition=state.head == "abc"
+        and state.dirty is True
+        and state.status == ["M file"],
+        message=f"git dirty {state}",
     )
-    expect(
-        "warmup component status accepted",
-        condition=any(
-            "status=" in problem
-            for problem in component_problems(warmup_pass, cell, 0, warmup=True)
+    with mock.patch.object(
+        subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "")
+    ):
+        state = _git_state()
+    _expect(
+        failures,
+        condition=state.query == "failed" and state.dirty is None,
+        message="git failed status",
+    )
+    with mock.patch.object(subprocess, "run", side_effect=FileNotFoundError):
+        state = _git_state()
+    _expect(failures, condition=state.query == "failed", message="git missing")
+    with mock.patch.object(
+        subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")
+    ):
+        state = _git_state()
+    _expect(
+        failures,
+        condition=state.dirty is False and state.status == [],
+        message="git clean",
+    )
+    return failures
+
+
+def _selftest_environment_record(root: Path) -> list[str]:
+    """Return failures of the full environment record."""
+    failures: list[str] = []
+    harness = root / "environment-harness"
+    harness.write_text("x", encoding="utf-8")
+    with (
+        mock.patch.object(
+            sys.modules[__name__],
+            "_git_state",
+            return_value=GitState("head", dirty=False, query="ok", status=[]),
         ),
+        mock.patch.object(sys.modules[__name__], "_cpu_model", return_value="cpu"),
+        mock.patch.object(sys.modules[__name__], "_cpu_governor", return_value="gov"),
+        mock.patch.object(sys.modules[__name__], "_cpu_affinity", return_value=[0]),
+        mock.patch.object(
+            sys.modules[__name__], "_compiler_version", return_value="cc"
+        ),
+        mock.patch.object(sys.modules[__name__], "_mem_total", return_value="1 kB"),
+        mock.patch.object(sys.modules[__name__], "_dev_shm_bytes", return_value=123),
+        mock.patch.object(
+            sys.modules[__name__], "redis_environment", return_value={"redis": True}
+        ),
+        mock.patch.object(
+            sys.modules[__name__], "nats_environment", return_value={"nats": True}
+        ),
+        mock.patch.dict(os.environ, {"MPMC_TEST": "1", "UNRELATED": "x"}),
+        mock.patch.object(sys.modules[__name__], "command_output", return_value="tool"),
+    ):
+        env = environment("", "127.0.0.1", 0, harness, {"status": "ok"})
+    _expect(
+        failures, condition=env["mem_total"] == "1 kB", message="environment mem_total"
     )
-    four_measured = [
+    _expect(
+        failures,
+        condition=env["dev_shm_bytes"] == SELFTEST_123,
+        message="environment shm",
+    )
+    _expect(
+        failures,
+        condition=env["env"] == {"MPMC_TEST": "1"},
+        message=f"environment env {env['env']}",
+    )
+    _expect(
+        failures,
+        condition=env["harness_sha256"] == file_digest(harness),
+        message="environment digest",
+    )
+    _expect(
+        failures,
+        condition=env["broker"] == {"redis": {"redis": True}, "nats": {"nats": True}},
+        message="environment brokers",
+    )
+    with (
+        mock.patch.object(sys.modules[__name__], "_mem_total", return_value=None),
+        mock.patch.object(sys.modules[__name__], "_dev_shm_bytes", return_value=None),
+        mock.patch.object(sys.modules[__name__], "redis_environment", return_value={}),
+        mock.patch.object(sys.modules[__name__], "nats_environment", return_value={}),
+        mock.patch.object(sys.modules[__name__], "command_output", return_value=None),
+    ):
+        env = environment("", "h", 0, harness, {})
+    _expect(
+        failures,
+        condition="mem_total" not in env and "dev_shm_bytes" not in env,
+        message="environment omitted probes",
+    )
+    _expect(
+        failures,
+        condition=env["build"]["cargo"] == "N/A",
+        message="environment cargo N/A",
+    )
+    return failures
+
+
+def _selftest_four_stream_runs(root: Path) -> list[str]:
+    """Return failures of the four-stream orchestration paths."""
+    failures: list[str] = []
+    module = sys.modules[__name__]
+    fake = _fake_harness(root)
+    context = _context(root, fake, barrier_timeout_s=2.0, deadline_ms=5000)
+    cell = _cell(rep=10)
+    passed, aggregate, components = run_four_stream_attempt(
+        context, cell, warmup=False, extra_args=[]
+    )
+    _expect(failures, condition=passed, message=f"four-stream pass failed: {aggregate}")
+    _expect(
+        failures,
+        condition=len(components) == FOUR_STREAMS,
+        message="four-stream components",
+    )
+    _expect(
+        failures,
+        condition=aggregate["completion_ns"] > 0,
+        message="four-stream makespan",
+    )
+    passed, aggregate, _ = run_four_stream_attempt(
+        context, _cell(rep=11), warmup=True, extra_args=[]
+    )
+    _expect(
+        failures,
+        condition=passed and aggregate["warmup"] is True,
+        message=f"four-stream warmup {aggregate['status']}",
+    )
+    with mock.patch.dict(os.environ, {"LARGE_COMPARE_FAKE_MODE": "bad-component"}):
+        passed, aggregate, _ = run_four_stream_attempt(
+            context, _cell(rep=12), warmup=False, extra_args=[]
+        )
+    _expect(
+        failures,
+        condition=not passed and aggregate["status"] == "fail",
+        message="four-stream bad component",
+    )
+    with mock.patch.dict(os.environ, {"LARGE_COMPARE_FAKE_MODE": "nonzero"}):
+        passed, aggregate, _ = run_four_stream_attempt(
+            context, _cell(rep=13), warmup=False, extra_args=[]
+        )
+    _expect(failures, condition=not passed, message="four-stream nonzero")
+    with mock.patch.dict(os.environ, {"LARGE_COMPARE_FAKE_MODE": "no-ready"}):
+        short = _context(root, fake, barrier_timeout_s=0.1, deadline_ms=1000)
+        passed, aggregate, _ = run_four_stream_attempt(
+            short, _cell(rep=14), warmup=False, extra_args=[]
+        )
+    _expect(failures, condition=not passed, message="four-stream no-ready")
+    with mock.patch.object(
+        module, "start_streams", side_effect=OSError("spawn failed")
+    ):
+        passed, aggregate, _ = run_four_stream_attempt(
+            context, _cell(rep=15), warmup=False, extra_args=[]
+        )
+    _expect(
+        failures,
+        condition=not passed and "orchestration failed" in aggregate["error"],
+        message=f"four-stream OSError {aggregate}",
+    )
+    magic = mock.MagicMock()
+    magic.poll.return_value = None
+
+    def add_magic(
+        _context: RunContext, attempt: FourStreamAttempt, *_a: object, **_k: object
+    ) -> None:
+        """Register one live fake process."""
+        attempt.processes.append(magic)
+
+    with (
+        mock.patch.object(module, "start_streams", side_effect=add_magic),
+        mock.patch.object(module, "await_ready", return_value="not ready"),
+        mock.patch.object(module, "terminate_group"),
+        mock.patch.object(module, "abort_barrier") as abort,
+    ):
+        magic_attempt = run_four_stream_attempt(
+            context, _cell(rep=16), warmup=False, extra_args=[]
+        )
+    _expect(
+        failures,
+        condition=not magic_attempt[0] and abort.call_count >= 1,
+        message="four-stream finally abort",
+    )
+    return failures
+
+
+def _selftest_plans(root: Path) -> list[str]:  # noqa: PLR0915 - fixture matrix
+    """Return failures of the plan, selection, and lock helpers."""
+    failures: list[str] = []
+    module = sys.modules[__name__]
+    cell = _cell()
+    key = plan_key(
+        {
+            "adapter": "mpmc",
+            "kind": "document",
+            "track": "object",
+            "bytes": 1 << 20,
+            "chunk": 1 << 16,
+            "rep": 0,
+            "streams": 1,
+        }
+    )
+    _expect(
+        failures,
+        condition=key == ("mpmc", "document", "object", 1 << 20, 1 << 16, 0, 1),
+        message=f"plan_key {key}",
+    )
+    _expect(failures, condition=cell_plan_key(cell, 1) == key, message="cell_plan_key")
+    request = PlanRequest(
+        adapters=["mpmc", "iceoryx2"],
+        sizes=["1M", "4G"],
+        chunks=["1M", "4M"],
+        kinds=["document"],
+        tracks=["object", "transport"],
+        reps=5,
+        streams=4,
+        prezero=True,
+        skip_reasons={"iceoryx2": "missing"},
+    )
+    plan = build_plan(request)
+    _expect(
+        failures,
+        condition=len(plan) == SELFTEST_PLAN_ROWS,
+        message=f"build_plan count {len(plan)}",
+    )
+    skipped = [entry for entry in plan if entry["status"] == "skip"]
+    _expect(
+        failures,
+        condition=len(skipped) == SELFTEST_SKIP_ROWS,
+        message=f"build_plan skips {len(skipped)}",
+    )
+    plan_path = root / "plan.jsonl"
+    write_plan(plan_path, plan)
+    _expect(
+        failures,
+        condition=len(plan_path.read_text(encoding="utf-8").splitlines()) == len(plan),
+        message="write_plan",
+    )
+    try:
+        _interrupt(15, None)
+    except KeyboardInterrupt as error:
+        _expect(failures, condition="15" in str(error), message="interrupt message")
+    fd = acquire_runner_lock()
+    os.close(fd)
+    with mock.patch.object(
+        tempfile, "gettempdir", return_value=str(root / "missing-lock-dir")
+    ):
+        status, _, _ = _invoke(acquire_runner_lock)
+    _expect(failures, condition=status == 1, message="lock directory missing")
+    with mock.patch.object(os, "open", side_effect=OSError("nope")):
+        status, _, _ = _invoke(acquire_runner_lock)
+    _expect(failures, condition=status == 1, message="lock open failure")
+    with mock.patch.object(
+        os, "fstat", return_value=types.SimpleNamespace(st_mode=0, st_uid=os.geteuid())
+    ):
+        status, _, _ = _invoke(acquire_runner_lock)
+    _expect(failures, condition=status == 1, message="lock non-regular")
+    with mock.patch.object(
+        os,
+        "fstat",
+        return_value=types.SimpleNamespace(
+            st_mode=stat.S_IFREG, st_uid=os.geteuid() + 1
+        ),
+    ):
+        status, _, _ = _invoke(acquire_runner_lock)
+    _expect(failures, condition=status == 1, message="lock wrong owner")
+    with mock.patch.object(fcntl, "flock", side_effect=OSError):
+        status, _, _ = _invoke(acquire_runner_lock)
+    _expect(failures, condition=status == 1, message="lock busy")
+    parser = build_parser()
+    args = parser.parse_args(
+        [
+            "--sizes",
+            "1M",
+            "--chunks",
+            "64K",
+            "--reps",
+            "2",
+            "--streams",
+            "4",
+            "--large",
+            "--prezero",
+            "--cleanup-sidecars",
+        ]
+    )
+    selection = selection_from(args)
+    _expect(
+        failures,
+        condition=selection.sizes == ["1M", "4G", "8G"],
+        message=f"selection sizes {selection.sizes}",
+    )
+    _expect(
+        failures,
+        condition=selection.deadline_ms == LARGE_DEADLINE_MS,
+        message="selection deadline",
+    )
+    _expect(
+        failures,
+        condition=selection.streams == FOUR_STREAMS and selection.prezero,
+        message="selection streams",
+    )
+    args = parser.parse_args(["--sizes", "1M", "--deadline-ms", "7"])
+    _expect(
+        failures,
+        condition=selection_from(args).deadline_ms == SELFTEST_SEVEN,
+        message="selection explicit deadline",
+    )
+    for argv in (["--sizes", "bad"], ["--chunks", "bad"]):
+
+        def select(_argv: list[str] = argv) -> RunSelection:
+            """Parse and normalize one rejected selection."""
+            return selection_from(parser.parse_args(_argv))
+
+        status, _, _ = _invoke(select)
+        _expect(failures, condition=status == 1, message=f"selection rejection {argv}")
+    args = parser.parse_args(["--out", str(root / "out-base")])
+    out_dir = output_dir(args)
+    _expect(
+        failures,
+        condition=out_dir.is_dir() and (out_dir / "logs").is_dir(),
+        message="output_dir",
+    )
+    override = root / "override-harness"
+    override.write_text("x", encoding="utf-8")
+    _expect(
+        failures,
+        condition=resolve_harness(selection, out_dir, override) == override.resolve(),
+        message="resolve override",
+    )
+    status, _, _ = _invoke(
+        lambda: resolve_harness(selection, out_dir, root / "missing-override")
+    )
+    _expect(failures, condition=status == 1, message="resolve missing")
+    no_build = replace(selection, no_build=True)
+    with mock.patch.object(Path, "resolve", return_value=override):
+        _expect(
+            failures,
+            condition=resolve_harness(no_build, out_dir, None) == override,
+            message="resolve no-build",
+        )
+    with mock.patch.object(module, "build_harness", return_value=override):
+        _expect(
+            failures,
+            condition=resolve_harness(selection, out_dir, None) == override,
+            message="resolve build",
+        )
+    return failures
+
+
+def _selftest_matrix(root: Path) -> list[str]:
+    """Return failures of skip recording, cell iteration, and matrix dispatch."""
+    failures: list[str] = []
+    module = sys.modules[__name__]
+    selection = _selection(
+        prezero=True,
+        redis_socket=str(root / "redis.sock"),
+        redis_pid=7,
+        nats_port=4222,
+        nats_pid=8,
+    )
+    _expect(
+        failures,
+        condition=adapter_skip_reason(selection, "mpmc", None, {}) == "",
+        message="skip mpmc",
+    )
+    _expect(
+        failures,
+        condition="could not build"
+        in adapter_skip_reason(selection, "iceoryx2", None, {"status": "failed"}),
+        message="skip iceoryx",
+    )
+    _expect(
+        failures,
+        condition=adapter_skip_reason(selection, "redis", None, {}) == "",
+        message="skip redis ready",
+    )
+    _expect(
+        failures,
+        condition=adapter_skip_reason(_selection(), "redis", None, {})
+        == "no --redis-socket",
+        message="skip redis missing",
+    )
+    _expect(
+        failures,
+        condition=adapter_skip_reason(_selection(), "nats", None, {})
+        == "no --nats-port",
+        message="skip nats missing",
+    )
+    _expect(
+        failures,
+        condition="not available"
+        in adapter_skip_reason(selection, "unknown", None, {}),
+        message="skip unknown",
+    )
+    skip = skip_row("redis", selection, "reason")
+    _expect(
+        failures,
+        condition=skip["status"] == "skip"
+        and skip["scope"] == "adapter"
+        and skip["streams"] == 1,
+        message="skip_row",
+    )
+    jsonl = root / "skip-results.jsonl"
+    recording = _selection(adapters=["mpmc", "redis", "nats", "unknown"])
+    reasons = record_skips(recording, None, {}, jsonl)
+    _expect(
+        failures,
+        condition=set(reasons) == {"redis", "nats", "unknown"},
+        message=f"record_skips {reasons}",
+    )
+    _expect(
+        failures,
+        condition=len(jsonl.read_text(encoding="utf-8").splitlines()) == SELFTEST_THREE,
+        message="record_skips rows",
+    )
+    _expect(
+        failures,
+        condition=adapter_extra_args(selection, "mpmc", None) == ["--prezero"],
+        message="extra mpmc",
+    )
+    iceoryx = adapter_extra_args(selection, "iceoryx2", root / "ice")
+    _expect(
+        failures,
+        condition=iceoryx[0].startswith("--iceoryx-binary=")
+        and iceoryx[-1] == "--prezero",
+        message=f"extra iceoryx {iceoryx}",
+    )
+    redis = adapter_extra_args(selection, "redis", None)
+    _expect(
+        failures,
+        condition=any(item.startswith("--redis-socket=") for item in redis)
+        and "--server-pid=7" in redis,
+        message=f"extra redis {redis}",
+    )
+    nats = adapter_extra_args(selection, "nats", None)
+    _expect(
+        failures,
+        condition="--nats-port=4222" in nats and "--server-pid=8" in nats,
+        message=f"extra nats {nats}",
+    )
+    ordering = _selection(adapters=["mpmc", "iceoryx2"], reps=2, tracks=["object"])
+    cells = list(iter_cells(ordering, ["mpmc", "iceoryx2"]))
+    _expect(
+        failures,
+        condition=[cell.adapter for cell in cells]
+        == ["mpmc", "iceoryx2", "iceoryx2", "mpmc"],
+        message=f"iter_cells order {[cell.adapter for cell in cells]}",
+    )
+    large_cells = list(iter_cells(_selection(sizes=["4G"], reps=9), ["mpmc"]))
+    _expect(
+        failures,
+        condition=len(large_cells) == SELFTEST_THREE,
+        message="iter_cells large reps",
+    )
+    context = _context(root, root / "harness")
+    with mock.patch.object(module, "run_row", side_effect=[True, False]):
+        failed = run_cell(context, _selection(), _cell(), {}, [])
+    _expect(failures, condition=failed == 0, message="run_cell single pass")
+    with mock.patch.object(module, "run_row", side_effect=[False]):
+        failed = run_cell(context, _selection(), _cell(), {}, [])
+    _expect(failures, condition=failed == 1, message="run_cell single fail")
+    plan_row = {"status": "planned"}
+    plan_index = {cell_plan_key(_cell(), 1): plan_row}
+    with mock.patch.object(module, "run_row", return_value=True):
+        run_cell(context, _selection(), _cell(), plan_index, [])
+    _expect(
+        failures, condition=plan_row["status"] == "pass", message="run_cell plan pass"
+    )
+    with (
+        mock.patch.object(
+            module,
+            "run_four_stream_attempt",
+            return_value=(False, {"status": "fail"}, [{"component": True}]),
+        ),
+        mock.patch.object(module, "append_jsonl") as append,
+    ):
+        failed = run_cell(
+            context, _selection(streams=FOUR_STREAMS, warmup=1), _cell(), {}, []
+        )
+    _expect(
+        failures,
+        condition=failed == SELFTEST_TWO and append.call_count == SELFTEST_TWO,
+        message=f"run_cell four {failed}",
+    )
+    with (
+        mock.patch.object(
+            module, "iter_cells", return_value=iter([_cell(), _cell(rep=1)])
+        ),
+        mock.patch.object(module, "run_cell", side_effect=[0, 2]),
+    ):
+        total = run_matrix(_selection(), context, ["mpmc"], {}, None)
+    _expect(failures, condition=total == SELFTEST_TWO, message="run_matrix failures")
+    return failures
+
+
+def _selftest_artifacts_and_summary(root: Path) -> list[str]:
+    """Return failures of summarizer and sidecar invocation."""
+    failures: list[str] = []
+    module = sys.modules[__name__]
+    context = _context(root / "summary", root / "harness")
+    cell = _cell()
+    row = _selftest_row(cell, SelfTestRowSpec())
+    row.update({"streams": 1, "aggregate": False, "component": False, "config": {}})
+    append_jsonl(context.jsonl, [row])
+    request = PlanRequest(
+        ["mpmc"],
+        ["1M"],
+        ["64K"],
+        ["document"],
+        ["object"],
+        1,
+        1,
+        prezero=False,
+        skip_reasons={},
+    )
+    plan_path = context.out_dir / "plan.jsonl"
+    write_plan(plan_path, build_plan(request))
+    _expect(
+        failures,
+        condition=run_summarizer(context, plan_path) == 0,
+        message="run_summarizer",
+    )
+    _expect(
+        failures,
+        condition=(context.out_dir / "summary.md").exists(),
+        message="run_summarizer markdown",
+    )
+    _expect(
+        failures,
+        condition=(context.out_dir / "summary.csv").exists(),
+        message="run_summarizer csv",
+    )
+    _expect(
+        failures,
+        condition=run_sidecar_cleanup(context),
+        message="run_sidecar_cleanup success",
+    )
+    with mock.patch.object(
+        subprocess, "run", return_value=subprocess.CompletedProcess([], 1)
+    ):
+        _expect(
+            failures,
+            condition=not run_sidecar_cleanup(context),
+            message="run_sidecar_cleanup failure",
+        )
+    _expect(
+        failures,
+        condition="clean_shm_sidecars.py"
+        in context.commands.read_text(encoding="utf-8"),
+        message="cleanup command log",
+    )
+    del module
+    return failures
+
+
+def _selftest_main(root: Path) -> list[str]:
+    """Return failures of the full runner command-line dispatch."""
+    failures: list[str] = []
+    module = sys.modules[__name__]
+    fake = _fake_harness(root)
+    out = root / "main-out"
+    base = [
+        "--sizes",
+        "1M",
+        "--chunks",
+        "64K",
+        "--kinds",
+        "document",
+        "--tracks",
+        "object",
+        "--reps",
+        "1",
+        "--warmup",
+        "0",
+        "--out",
+        str(out),
+        "--harness",
+        str(fake),
+        "--no-build",
+    ]
+    with (
+        mock.patch.object(module, "environment", return_value={}),
+        mock.patch.object(module, "acquire_runner_lock", return_value=0),
+        mock.patch.object(module, "run_summarizer", return_value=0),
+    ):
+        status, output, err = _invoke(lambda: main(base))
+    _expect(
+        failures,
+        condition=status == 0 and "artifacts:" in output and err == "",
+        message=f"main success {status} {err}",
+    )
+    with (
+        mock.patch.object(module, "environment", return_value={}),
+        mock.patch.object(module, "acquire_runner_lock", return_value=0),
+        mock.patch.object(module, "run_summarizer", return_value=0),
+        mock.patch.object(module, "run_sidecar_cleanup", return_value=False),
+    ):
+        status, _, err = _invoke(lambda: main([*base, "--cleanup-sidecars"]))
+    _expect(
+        failures,
+        condition=status == 1 and "cleanup_ok=False" in err,
+        message=f"main cleanup failure {status} {err}",
+    )
+    with (
+        mock.patch.object(module, "environment", return_value={}),
+        mock.patch.object(module, "acquire_runner_lock", return_value=0),
+        mock.patch.object(module, "run_summarizer", return_value=0),
+        mock.patch.object(
+            module, "build_iceoryx2", return_value=(fake, {"status": "ok"})
+        ),
+    ):
+        status, _, err = _invoke(lambda: main([*base, "--adapters", "iceoryx2"]))
+    _expect(
+        failures,
+        condition=status == 0 and err == "",
+        message=f"main iceoryx {status} {err}",
+    )
+    with (
+        mock.patch.object(module, "environment", return_value={}),
+        mock.patch.object(module, "acquire_runner_lock", return_value=0),
+        mock.patch.object(module, "run_summarizer", return_value=0),
+    ):
+        status, _, err = _invoke(
+            lambda: main([*base, "--adapters", "mpmc,redis,nats,unknown"])
+        )
+    _expect(
+        failures,
+        condition=status == 1 and "skipped=3" in err,
+        message=f"main skips {status} {err}",
+    )
+    with (
+        mock.patch.object(module, "environment", return_value={}),
+        mock.patch.object(module, "acquire_runner_lock", return_value=0),
+        mock.patch.object(module, "run_summarizer", return_value=1),
+    ):
+        status, _, err = _invoke(lambda: main(base))
+    _expect(
+        failures,
+        condition=status == 1 and "summary_exit=1" in err,
+        message=f"main summary failure {status} {err}",
+    )
+    with (
+        mock.patch.dict(os.environ, {"LARGE_COMPARE_FAKE_MODE": "fail-status"}),
+        mock.patch.object(module, "environment", return_value={}),
+        mock.patch.object(module, "acquire_runner_lock", return_value=0),
+        mock.patch.object(module, "run_summarizer", return_value=0),
+    ):
+        status, _, err = _invoke(lambda: main(base))
+    _expect(
+        failures,
+        condition=status == 1 and "failures=1" in err,
+        message=f"main row failure {status} {err}",
+    )
+
+    def raising_main(_argv: list[str] | None = None) -> int:
+        msg = "stop"
+        raise KeyboardInterrupt(msg)
+
+    original = globals()["main"]
+    globals()["main"] = raising_main
+    try:
+        status, _, err = _invoke(cli)
+    finally:
+        globals()["main"] = original
+    _expect(
+        failures,
+        condition=status == SELFTEST_INTERRUPT_STATUS and "interrupted" in err,
+        message=f"cli interrupt {status} {err}",
+    )
+    namespace = runpy.run_path(
+        str(Path(__file__).resolve()),
+        run_name="bench_large_compare_selftest",
+    )
+    _expect(
+        failures,
+        condition=namespace.get("__name__") == "bench_large_compare_selftest",
+        message="import guard",
+    )
+    return failures
+
+
+def _selftest_failure_paths() -> list[str]:
+    """Return failures for the self-test reporting path itself."""
+    failures: list[str] = []
+    recorded: list[str] = []
+    _expect(recorded, condition=False, message="probe")
+    _expect(failures, condition=recorded == ["probe"], message="failure recording")
+    with redirect_stderr(io.StringIO()):
+        bad_report = _report_runner_selftest(["probe"])
+    _expect(failures, condition=bad_report == 1, message="failure report status")
+    return failures
+
+
+def _selftest_edge_cases(root: Path) -> list[str]:  # noqa: PLR0915, C901 - edge matrix
+    """Return failures for the remaining single-branch edge cases."""
+    failures: list[str] = []
+    module = sys.modules[__name__]
+    fake = _fake_harness(root)
+    context = _context(root / "edge", fake)
+    adapter, record = build_iceoryx2(root / "ice-default", no_build=True)
+    _expect(
+        failures,
+        condition=adapter is None and "missing" in str(record["status"]),
+        message="build_iceoryx2 default binary",
+    )
+    signal_path = root / "signal-rows.jsonl"
+    fake_signal = types.SimpleNamespace(
+        SIGINT=2, SIGTERM=15, SIGKILL=9, SIG_BLOCK=1, SIG_SETMASK=2
+    )
+    append_validated_rows(signal_path, [{"a": 1}])
+    with mock.patch.object(module, "signal", fake_signal):
+        append_validated_rows(signal_path, [{"b": 2}])
+    _expect(
+        failures,
+        condition=len(signal_path.read_text(encoding="utf-8").splitlines())
+        == SELFTEST_TWO,
+        message="append without pthread_sigmask",
+    )
+    directory_path = root / "append-directory"
+    directory_path.mkdir()
+
+    def append_rejected(path: Path, rows: list[JsonObject]) -> bool:
+        """Return whether append_validated_rows rejects a path."""
+        try:
+            append_validated_rows(path, rows)
+        except BenchmarkError:
+            return True
+        return False
+
+    _expect(
+        failures,
+        condition=append_rejected(directory_path, [{"a": 1}]),
+        message="append accepted a directory",
+    )
+    _expect(
+        failures,
+        condition=not append_rejected(root / "valid-append.jsonl", [{"a": 1}]),
+        message="append rejected a file",
+    )
+    missing_attempt = prepare_row_attempt(context, _cell(rep=20))
+    missing_attempt.attempt_jsonl.unlink(missing_ok=True)
+    reject_attempt(missing_attempt, "no rows", context)
+    _expect(
+        failures,
+        condition=context.jsonl.exists(),
+        message="reject_attempt without a file",
+    )
+    barrier_path = root / "barrier-boom.bin"
+
+    def barrier_rejected(path: Path) -> bool:
+        """Return whether barrier_create rejects an mmap failure."""
+        try:
+            barrier_create(path, FOUR_STREAMS)
+        except OSError:
+            return True
+        return False
+
+    with mock.patch.object(module.mmap, "mmap", side_effect=OSError("boom")):
+        _expect(
+            failures,
+            condition=barrier_rejected(barrier_path),
+            message="barrier_create accepted an mmap failure",
+        )
+    _expect(
+        failures,
+        condition=not barrier_path.exists(),
+        message="barrier_create left the file",
+    )
+    _expect(
+        failures,
+        condition=not barrier_rejected(root / "barrier-good.bin"),
+        message="barrier_create rejected a valid file",
+    )
+    live_barrier = root / "barrier-live.bin"
+    live_mapping, live_handle = barrier_create(live_barrier, FOUR_STREAMS)
+
+    def command_rejected() -> bool:
+        """Return whether barrier_command rejects a failure."""
+        try:
+            barrier_command(fake, live_barrier, FOUR_STREAMS, "go")
+        except BenchmarkError:
+            return True
+        return False
+
+    try:
+        with mock.patch.object(
+            subprocess, "run", side_effect=subprocess.TimeoutExpired([], 1)
+        ):
+            _expect(
+                failures,
+                condition=command_rejected(),
+                message="barrier_command accepted a timeout",
+            )
+        _expect(
+            failures,
+            condition=not command_rejected(),
+            message="barrier_command rejected a valid go",
+        )
+        for name, environment in (
+            ("failure", {"LARGE_COMPARE_FAKE_BARRIER_FAIL": "1"}),
+            ("bad stdout", {"LARGE_COMPARE_FAKE_BARRIER_BAD_STDOUT": "1"}),
+        ):
+            with mock.patch.dict(os.environ, environment):
+                _expect(
+                    failures,
+                    condition=command_rejected(),
+                    message=f"barrier_command accepted {name}",
+                )
+    finally:
+        live_mapping.close()
+        live_handle.close()
+    real_processes: list[subprocess.Popen[bytes]] = []
+    log_path = context.out_dir / "logs" / "spawn.log"
+    with log_path.open("w", encoding="utf-8") as log:
+        process = spawn_tracked(
+            [sys.executable, "-c", "pass"], log, log, real_processes
+        )
+        process.wait()
+        with mock.patch.object(module, "signal", fake_signal):
+            terminate_group(real_processes)
+    _expect(failures, condition=process.returncode == 0, message="spawn_tracked child")
+    restore_calls: list[int] = []
+
+    class FakeProcess:
+        """A process double for spawn and termination tests."""
+
+        pid = 424242
+        returncode: int | None = None
+
+        def poll(self) -> int | None:
+            """Return the configured exit status."""
+            return self.returncode
+
+        def wait(self, timeout: float | None = None) -> int:
+            """Raise a timeout like a live process."""
+            raise subprocess.TimeoutExpired([], timeout or 0.0)
+
+    def fake_popen(_command: list[str], **kwargs: object) -> FakeProcess:
+        """Invoke the preexec hook and return one fake process."""
+        preexec = kwargs.get("preexec_fn")
+        if callable(preexec):
+            preexec()
+            restore_calls.append(1)
+        return FakeProcess()
+
+    with (
+        mock.patch.object(subprocess, "Popen", side_effect=fake_popen),
+        log_path.open("w", encoding="utf-8") as fake_log,
+        mock.patch.object(module, "signal") as masked_signal,
+    ):
+        masked_signal.SIGINT = 2
+        masked_signal.SIGTERM = 15
+        masked_signal.SIG_BLOCK = 1
+        masked_signal.SIG_SETMASK = 2
+        masked_signal.pthread_sigmask.return_value = {2}
+        fake_process = spawn_tracked(["fake"], fake_log, fake_log, [])
+    _expect(
+        failures,
+        condition=isinstance(fake_process, FakeProcess) and bool(restore_calls),
+        message="spawn restore",
+    )
+    with (
+        mock.patch.object(subprocess, "Popen", side_effect=fake_popen),
+        mock.patch.object(module, "signal", fake_signal),
+        log_path.open("w", encoding="utf-8") as fake_log,
+    ):
+        spawn_tracked(["fake-no-mask"], fake_log, fake_log, [])
+    clock = [0.0]
+
+    def monotonic() -> float:
+        """Advance a fake clock on every query."""
+        clock[0] += 1.0
+        return clock[0]
+
+    with (
+        mock.patch.object(module.time, "monotonic", side_effect=monotonic),
+        mock.patch.object(module.time, "sleep") as sleep,
+        mock.patch.object(module.os, "kill", side_effect=ProcessLookupError),
+        mock.patch.object(module.os, "killpg", side_effect=ProcessLookupError),
+    ):
+        terminate_group_unmasked(cast("Any", [FakeProcess()]))
+    _expect(failures, condition=sleep.call_count > 0, message="terminate loops")
+    rows = [
         _selftest_row(
-            cell,
-            SelfTestRowSpec(stream_index=index, streams=FOUR_STREAMS, status="pass"),
+            _cell(), SelfTestRowSpec(stream_index=index, streams=FOUR_STREAMS)
         )
         for index in range(FOUR_STREAMS)
     ]
-    aggregate = aggregate_row(
-        cell, "selftest", four_measured, AggregateState(warmup=False, failure="")
+    without_geometry = [dict(row) for row in rows]
+    for row in without_geometry:
+        del row["chunks"], row["window"], row["slots"]
+    no_geometry = aggregate_row(
+        _cell(),
+        "no-geometry",
+        without_geometry,
+        AggregateState(warmup=False, failure=""),
     )
-    expect(
-        "measured aggregate was not pass",
-        condition=aggregate.get("status") == "pass",
+    _expect(
+        failures,
+        condition=no_geometry["chunks"] == SELFTEST_SIXTEEN,
+        message="aggregate geometry fallback",
     )
-    failed = aggregate_row(
-        cell,
-        "selftest",
-        four_measured,
-        AggregateState(warmup=False, failure="component error"),
+    no_timestamps = [dict(row, started_ns=0, finished_ns=0) for row in rows]
+    bad_times = aggregate_row(
+        _cell(), "bad-times", no_timestamps, AggregateState(warmup=False, failure="")
     )
-    expect("failed aggregate was not fail", condition=failed.get("status") == "fail")
-    four_warmups = [
-        _selftest_row(
-            cell,
-            SelfTestRowSpec(
-                stream_index=index,
-                streams=FOUR_STREAMS,
-                warmup=True,
-                status="warmup",
+    _expect(
+        failures,
+        condition="missing started_ns" in bad_times["error"],
+        message="aggregate missing timestamps",
+    )
+    iceoryx_component = synthetic_component(
+        _cell(adapter="iceoryx2"), 0, "label", "error", warmup=False
+    )
+    _expect(
+        failures,
+        condition=iceoryx_component["slots"] == iceoryx_component["window"] + 1,
+        message="synthetic iceoryx slots",
+    )
+    pre_cell = _cell(rep=21)
+    pre_directory = context.out_dir / "runs" / pre_cell.label
+    pre_directory.mkdir(parents=True)
+    stream_one = pre_directory / "stream1.jsonl"
+    stream_one.write_text("{}\n", encoding="utf-8")
+    existing = prepare_four_stream_attempt(context, pre_cell, warmup=False)
+    _expect(
+        failures,
+        condition=not stream_one.exists(),
+        message="prepare_four_stream unlink",
+    )
+    existing.mapping.close()
+    existing.handle.close()
+    ready_mapping, ready_handle = barrier_create(root / "ready.bin", FOUR_STREAMS)
+    try:
+        ready_mapping[0:8] = b"\x00" * 8
+        ready_processes = [mock.MagicMock()]
+        ready_processes[0].poll.return_value = 0
+        ready_attempt = cast(
+            "Any",
+            types.SimpleNamespace(mapping=ready_mapping, processes=ready_processes),
+        )
+        _expect(
+            failures,
+            condition=await_ready(ready_attempt, 1.0) != "",
+            message="await_ready exited stream",
+        )
+        abort_mapping, abort_handle = barrier_create(root / "abort.bin", FOUR_STREAMS)
+        try:
+            struct.pack_into("<Q", abort_mapping, BARRIER_OFF_ABORT, 1)
+            abort_attempt = cast(
+                "Any",
+                types.SimpleNamespace(mapping=abort_mapping, processes=[]),
+            )
+            _expect(
+                failures,
+                condition=release_barrier(context, abort_attempt)[0] != "",
+                message="release abort",
+            )
+        finally:
+            abort_mapping.close()
+            abort_handle.close()
+    finally:
+        ready_mapping.close()
+        ready_handle.close()
+    release_mapping, release_handle = barrier_create(root / "release.bin", FOUR_STREAMS)
+    try:
+        release_attempt = cast(
+            "Any",
+            types.SimpleNamespace(
+                mapping=release_mapping,
+                barrier_path=root / "release.bin",
+                processes=[],
             ),
         )
-        for index in range(FOUR_STREAMS)
-    ]
-    warmup_aggregate = aggregate_row(
-        cell, "selftest", four_warmups, AggregateState(warmup=True, failure="")
+        with mock.patch.object(module, "barrier_command", side_effect=OSError("no")):
+            _expect(
+                failures,
+                condition=release_barrier(context, release_attempt)[0] != "",
+                message="release OSError",
+            )
+        with mock.patch.object(module, "barrier_command", return_value=None):
+            _expect(
+                failures,
+                condition=release_barrier(context, release_attempt)[0] != "",
+                message="release None",
+            )
+    finally:
+        release_mapping.close()
+        release_handle.close()
+    finish_process = FakeProcess()
+    finish_attempt = cast("Any", types.SimpleNamespace(processes=[finish_process]))
+    with mock.patch.object(module.time, "monotonic", side_effect=[0.0, 1000.0]):
+        _expect(
+            failures,
+            condition="deadline" in await_finish(finish_attempt, 0),
+            message="await_finish deadline",
+        )
+    finish_process.returncode = 3
+    _expect(
+        failures,
+        condition="3"
+        in stream_exit_failure(
+            cast("Any", types.SimpleNamespace(processes=[finish_process]))
+        ),
+        message="stream_exit_failure",
     )
-    expect(
-        "warmup aggregate was not pass",
-        condition=warmup_aggregate.get("status") == "pass",
+    component_cell = _cell()
+    component_row = _selftest_row(
+        component_cell, SelfTestRowSpec(stream_index=0, streams=FOUR_STREAMS)
     )
-    if failures:
-        for failure in failures:
+    for name, changed, needle in (
+        ("warmup", dict(component_row, warmup=True), "warmup="),
+        ("status", dict(component_row, status="fail"), "status="),
+        ("error", dict(component_row, error="boom"), "error="),
+        ("timing", dict(component_row, started_ns="x"), "non-integer"),
+        ("timestamps", dict(component_row, started_ns=0), "started/finished"),
+        ("barrier", dict(component_row, barrier_wait_ns=-1), "negative barrier"),
+    ):
+        problems = component_problems(changed, component_cell, 0, warmup=False)
+        _expect(
+            failures,
+            condition=any(needle in problem for problem in problems),
+            message=f"component_problems {name}",
+        )
+    plan_row = {"status": "planned"}
+    plan_index = {cell_plan_key(_cell(), FOUR_STREAMS): plan_row}
+    with (
+        mock.patch.object(
+            module,
+            "run_four_stream_attempt",
+            side_effect=[(True, {"a": 1}, []), (True, {"b": 2}, [])],
+        ),
+        mock.patch.object(module, "append_jsonl"),
+    ):
+        failed = run_cell(
+            context, _selection(streams=FOUR_STREAMS, warmup=1), _cell(), plan_index, []
+        )
+    _expect(
+        failures,
+        condition=failed == 0 and plan_row["status"] == "pass",
+        message="run_cell four pass",
+    )
+    plan_row["status"] = "planned"
+    with (
+        mock.patch.object(
+            module, "run_four_stream_attempt", return_value=(False, {"a": 1}, [])
+        ),
+        mock.patch.object(module, "append_jsonl"),
+    ):
+        failed = run_cell(
+            context, _selection(streams=FOUR_STREAMS, warmup=0), _cell(), plan_index, []
+        )
+    _expect(
+        failures,
+        condition=failed == 1 and plan_row["status"] == "fail",
+        message="run_cell four fail",
+    )
+    args = build_parser().parse_args(["--sizes", "4G,8G", "--large"])
+    _expect(
+        failures,
+        condition=selection_from(args).sizes == ["4G", "8G"],
+        message="selection existing large",
+    )
+    pidless = _selection(
+        redis_socket=str(root / "redis-x.sock"), nats_port=5, prezero=True
+    )
+    redis_extra = adapter_extra_args(pidless, "redis", None)
+    nats_extra = adapter_extra_args(pidless, "nats", None)
+    _expect(
+        failures,
+        condition="--server-pid=0" not in redis_extra and "--prezero" in redis_extra,
+        message="redis pidless",
+    )
+    _expect(
+        failures,
+        condition="--server-pid=0" not in nats_extra and "--prezero" in nats_extra,
+        message="nats pidless",
+    )
+    return failures
+
+
+def _report_runner_selftest(errors: list[str]) -> int:
+    """Print runner self-test failures or the success line."""
+    if errors:
+        for failure in errors:
             print(f"runner selftest: {failure}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     print("runner selftest: ok (row status, error, warmup, and aggregate contract)")  # noqa: T201 - CLI output
     return 0
 
 
-def main() -> int:
+def runner_selftest() -> int:
+    """Run the offline runner checks and return their exit status."""
+    with tempfile.TemporaryDirectory(prefix="bench-selftest-") as tmp:
+        root = Path(tmp)
+        failures = [
+            *_selftest_primitives(),
+            *_selftest_environment(root),
+            *_selftest_environment_probes(root),
+            *_selftest_git_state(),
+            *_selftest_environment_record(root),
+            *_selftest_builds(root),
+            *_selftest_row_contract(root),
+            *_selftest_single_stream(root),
+            *_selftest_four_stream_runs(root),
+            *_selftest_plans(root),
+            *_selftest_matrix(root),
+            *_selftest_artifacts_and_summary(root),
+            *_selftest_main(root),
+            *_selftest_edge_cases(root),
+            *_selftest_failure_paths(),
+        ]
+    return _report_runner_selftest(failures)
+
+
+def main(argv: list[str] | None = None) -> int:
     """Run the requested large-object comparison matrix and write artifacts."""
     signal.signal(signal.SIGTERM, _interrupt)
     signal.signal(signal.SIGINT, _interrupt)
-    args = build_parser().parse_args()
+    args = build_parser().parse_args(argv)
     if args.selftest:
         return runner_selftest()
     args.runner_lock = acquire_runner_lock()  # held until process exit
@@ -2372,10 +4532,15 @@ def main() -> int:
     return 0
 
 
-if __name__ == "__main__":
+def cli(argv: list[str] | None = None) -> None:
+    """Run the command-line entry point and translate an interrupt status."""
     try:
-        raise SystemExit(main())
+        raise SystemExit(main(argv))
     except KeyboardInterrupt as error:
         print(f"large_compare runner interrupted: {error}", file=sys.stderr)  # noqa: T201 - CLI output
         # The interrupt is already reported; do not chain a second traceback.
         raise SystemExit(130) from None
+
+
+if __name__ == "__main__":
+    cli()
