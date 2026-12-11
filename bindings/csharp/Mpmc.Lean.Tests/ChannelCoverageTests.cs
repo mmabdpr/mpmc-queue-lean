@@ -8,7 +8,6 @@
 
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
-using Mpmc.Lean.Interop;
 using NUnit.Framework;
 
 namespace Mpmc.Lean.Tests;
@@ -46,11 +45,11 @@ public sealed class ChannelCoverageTests
         using NativeHookScope hooks = new();
         foreach (ShmAtomicBackend expected in Enum.GetValues<ShmAtomicBackend>())
         {
-            NativeMethods.TestHooks.ShmAtomicBackendClass = () => (int)expected;
+            Interop.NativeMethods.TestHooks.ShmAtomicBackendClass = () => (int)expected;
             Assert.That(ShmChannel.AtomicBackend, Is.EqualTo(expected));
         }
 
-        NativeMethods.TestHooks.ShmAtomicBackendClass = static () => 42;
+        Interop.NativeMethods.TestHooks.ShmAtomicBackendClass = static () => 42;
         _ = Assert.Throws<PlatformNotSupportedException>(() => _ = ShmChannel.AtomicBackend);
     }
 
@@ -78,7 +77,7 @@ public sealed class ChannelCoverageTests
         using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
         using NativeHookScope hooks = new();
 
-        NativeMethods.TestHooks.ShmConnect = ConnectNotFound;
+        Interop.NativeMethods.TestHooks.ShmConnect = ConnectNotFound;
         ShmChannel? channel = null;
         try
         {
@@ -88,7 +87,7 @@ public sealed class ChannelCoverageTests
             Assert.That(channel, Is.Null);
             Assert.That(status, Is.EqualTo(ShmStatus.NotFound));
 
-            NativeMethods.TestHooks.ShmConnect = ConnectWithoutError;
+            Interop.NativeMethods.TestHooks.ShmConnect = ConnectWithoutError;
             Assert.That(
                 ShmChannel.TryConnect(name, Options(), out channel, out status),
                 Is.False);
@@ -155,9 +154,9 @@ public sealed class ChannelCoverageTests
         AssertSendStatus(channel, ShmStatus.Exhausted, ShmSendStatus.Exhausted, ShmCleanupOutcome.Unknown);
         AssertSendStatus(channel, ShmStatus.Corrupt, ShmSendStatus.Corrupt, ShmCleanupOutcome.Unknown);
 
-        NativeMethods.TestHooks.ShmSend = static (_, _, _) => (int)ShmStatus.Invalid;
+        Interop.NativeMethods.TestHooks.ShmSend = static (_, _, _) => (int)ShmStatus.Invalid;
         _ = Assert.Throws<InvalidOperationException>(() => channel.TrySend([]));
-        NativeMethods.TestHooks.ShmSend = static (_, _, _) => (int)ShmStatus.Forked;
+        Interop.NativeMethods.TestHooks.ShmSend = static (_, _, _) => (int)ShmStatus.Forked;
         _ = Assert.Throws<InvalidOperationException>(() => channel.TrySend([]));
     }
 
@@ -169,7 +168,7 @@ public sealed class ChannelCoverageTests
         using ShmChannel channel = ShmChannel.Connect(name, Options());
         using NativeHookScope hooks = new();
 
-        NativeMethods.TestHooks.ShmTryReserve = static (nint _, out nint buffer, out ulong capacity, out ShmTicket ticket) =>
+        Interop.NativeMethods.TestHooks.ShmTryReserve = static (nint _, out nint buffer, out ulong capacity, out Interop.ShmTicket ticket) =>
         {
             buffer = 0;
             capacity = 0;
@@ -190,21 +189,21 @@ public sealed class ChannelCoverageTests
         using ShmChannel channel = ShmChannel.Connect(name, Options());
         using NativeHookScope hooks = new();
 
-        NativeMethods.TestHooks.ShmTryReserve = static (nint _, out nint buffer, out ulong capacity, out ShmTicket ticket) =>
+        Interop.NativeMethods.TestHooks.ShmTryReserve = static (nint _, out nint buffer, out ulong capacity, out Interop.ShmTicket ticket) =>
         {
             buffer = 0;
             capacity = 16;
             ticket = default;
             return (int)ShmStatus.Ok;
         };
-        NativeMethods.TestHooks.ShmCancel = static (nint _, ref ShmTicket _) => (int)ShmStatus.Ok;
+        Interop.NativeMethods.TestHooks.ShmCancel = static (nint _, ref Interop.ShmTicket _) => (int)ShmStatus.Ok;
 
         long baseline = channel.RecycleFailures;
         _ = Assert.Throws<InvalidOperationException>(
             () => channel.TrySendWith(0, static (_, _) => ShmWriteDecision.Cancel));
         Assert.That(channel.RecycleFailures, Is.EqualTo(baseline));
 
-        NativeMethods.TestHooks.ShmCancel = static (nint _, ref ShmTicket _) => (int)ShmStatus.Corrupt;
+        Interop.NativeMethods.TestHooks.ShmCancel = static (nint _, ref Interop.ShmTicket _) => (int)ShmStatus.Corrupt;
         _ = Assert.Throws<InvalidOperationException>(
             () => channel.TrySendWith(0, static (_, _) => ShmWriteDecision.Cancel));
         Assert.That(channel.RecycleFailures, Is.EqualTo(baseline + 1));
@@ -212,14 +211,14 @@ public sealed class ChannelCoverageTests
         nint buffer = Marshal.AllocHGlobal(16);
         try
         {
-            NativeMethods.TestHooks.ShmTryReserve = (nint _, out nint reserved, out ulong capacity, out ShmTicket ticket) =>
+            Interop.NativeMethods.TestHooks.ShmTryReserve = (nint _, out nint reserved, out ulong capacity, out Interop.ShmTicket ticket) =>
             {
                 reserved = buffer;
                 capacity = (ulong)int.MaxValue + 1;
                 ticket = default;
                 return (int)ShmStatus.Ok;
             };
-            NativeMethods.TestHooks.ShmCancel = static (nint _, ref ShmTicket _) => (int)ShmStatus.Ok;
+            Interop.NativeMethods.TestHooks.ShmCancel = static (nint _, ref Interop.ShmTicket _) => (int)ShmStatus.Ok;
             _ = Assert.Throws<InvalidOperationException>(
                 () => channel.TrySendWith(0, static (_, _) => ShmWriteDecision.Cancel));
         }
@@ -241,14 +240,14 @@ public sealed class ChannelCoverageTests
         try
         {
             long baseline = channel.RecycleFailures;
-            NativeMethods.TestHooks.ShmCancel = static (nint _, ref ShmTicket _) => (int)ShmStatus.Ok;
+            Interop.NativeMethods.TestHooks.ShmCancel = static (nint _, ref Interop.ShmTicket _) => (int)ShmStatus.Ok;
             _ = Assert.Throws<InvalidOperationException>(
                 () => channel.TrySendWith(
                     0,
                     static (_, _) => throw new InvalidOperationException("writer")));
             Assert.That(channel.RecycleFailures, Is.EqualTo(baseline));
 
-            NativeMethods.TestHooks.ShmCancel = static (nint _, ref ShmTicket _) => (int)ShmStatus.Corrupt;
+            Interop.NativeMethods.TestHooks.ShmCancel = static (nint _, ref Interop.ShmTicket _) => (int)ShmStatus.Corrupt;
             _ = Assert.Throws<InvalidOperationException>(
                 () => channel.TrySendWith(
                     0,
@@ -273,24 +272,24 @@ public sealed class ChannelCoverageTests
         try
         {
             long baseline = channel.RecycleFailures;
-            NativeMethods.TestHooks.ShmCancel = static (nint _, ref ShmTicket _) => (int)ShmStatus.Ok;
+            Interop.NativeMethods.TestHooks.ShmCancel = static (nint _, ref Interop.ShmTicket _) => (int)ShmStatus.Ok;
             ShmSendResult canceled = channel.TrySendWith(0, static (_, _) => ShmWriteDecision.Cancel);
             Assert.That(canceled.Disposition, Is.EqualTo(ShmSendDisposition.Canceled));
             Assert.That(canceled.Status, Is.EqualTo(ShmSendStatus.Ok));
             Assert.That(canceled.Cleanup, Is.EqualTo(ShmCleanupOutcome.Succeeded));
             Assert.That(channel.RecycleFailures, Is.EqualTo(baseline));
 
-            NativeMethods.TestHooks.ShmCancel = static (nint _, ref ShmTicket _) => (int)ShmStatus.Corrupt;
+            Interop.NativeMethods.TestHooks.ShmCancel = static (nint _, ref Interop.ShmTicket _) => (int)ShmStatus.Corrupt;
             ShmSendResult failed = channel.TrySendWith(0, static (_, _) => ShmWriteDecision.Cancel);
             Assert.That(failed.Disposition, Is.EqualTo(ShmSendDisposition.Canceled));
             Assert.That(failed.Cleanup, Is.EqualTo(ShmCleanupOutcome.Failed));
             Assert.That(failed.CleanupStatus, Is.EqualTo(ShmStatus.Corrupt));
             Assert.That(channel.RecycleFailures, Is.EqualTo(baseline + 1));
 
-            NativeMethods.TestHooks.ShmCancel = static (nint _, ref ShmTicket _) => (int)ShmStatus.Invalid;
+            Interop.NativeMethods.TestHooks.ShmCancel = static (nint _, ref Interop.ShmTicket _) => (int)ShmStatus.Invalid;
             _ = Assert.Throws<InvalidOperationException>(
                 () => channel.TrySendWith(0, static (_, _) => ShmWriteDecision.Cancel));
-            NativeMethods.TestHooks.ShmCancel = static (nint _, ref ShmTicket _) => (int)ShmStatus.Forked;
+            Interop.NativeMethods.TestHooks.ShmCancel = static (nint _, ref Interop.ShmTicket _) => (int)ShmStatus.Forked;
             _ = Assert.Throws<InvalidOperationException>(
                 () => channel.TrySendWith(0, static (_, _) => ShmWriteDecision.Cancel));
             Assert.That(channel.RecycleFailures, Is.EqualTo(baseline + 3));
@@ -313,7 +312,7 @@ public sealed class ChannelCoverageTests
         try
         {
             long baseline = channel.RecycleFailures;
-            NativeMethods.TestHooks.ShmCancel = static (nint _, ref ShmTicket _) => (int)ShmStatus.Ok;
+            Interop.NativeMethods.TestHooks.ShmCancel = static (nint _, ref Interop.ShmTicket _) => (int)ShmStatus.Ok;
             ShmSendResult tooLarge = channel.TrySendWith(
                 0,
                 static (_, _) => ShmWriteDecision.Publish(5));
@@ -321,7 +320,7 @@ public sealed class ChannelCoverageTests
             Assert.That(tooLarge.Status, Is.EqualTo(ShmSendStatus.TooLarge));
             Assert.That(tooLarge.Cleanup, Is.EqualTo(ShmCleanupOutcome.Succeeded));
 
-            NativeMethods.TestHooks.ShmCancel = static (nint _, ref ShmTicket _) => (int)ShmStatus.Corrupt;
+            Interop.NativeMethods.TestHooks.ShmCancel = static (nint _, ref Interop.ShmTicket _) => (int)ShmStatus.Corrupt;
             ShmSendResult cleanupFailed = channel.TrySendWith(
                 0,
                 static (_, _) => ShmWriteDecision.Publish(5));
@@ -329,10 +328,10 @@ public sealed class ChannelCoverageTests
             Assert.That(cleanupFailed.CleanupStatus, Is.EqualTo(ShmStatus.Corrupt));
             Assert.That(channel.RecycleFailures, Is.EqualTo(baseline + 1));
 
-            NativeMethods.TestHooks.ShmCancel = static (nint _, ref ShmTicket _) => (int)ShmStatus.Invalid;
+            Interop.NativeMethods.TestHooks.ShmCancel = static (nint _, ref Interop.ShmTicket _) => (int)ShmStatus.Invalid;
             _ = Assert.Throws<InvalidOperationException>(
                 () => channel.TrySendWith(0, static (_, _) => ShmWriteDecision.Publish(5)));
-            NativeMethods.TestHooks.ShmCancel = static (nint _, ref ShmTicket _) => (int)ShmStatus.Forked;
+            Interop.NativeMethods.TestHooks.ShmCancel = static (nint _, ref Interop.ShmTicket _) => (int)ShmStatus.Forked;
             _ = Assert.Throws<InvalidOperationException>(
                 () => channel.TrySendWith(0, static (_, _) => ShmWriteDecision.Publish(5)));
             Assert.That(channel.RecycleFailures, Is.EqualTo(baseline + 3));
@@ -354,7 +353,7 @@ public sealed class ChannelCoverageTests
         ReserveBytes(out nint buffer, 4);
         try
         {
-            NativeMethods.TestHooks.ShmPublish = static (nint _, ref ShmTicket _, ulong _) => (int)ShmStatus.Ok;
+            Interop.NativeMethods.TestHooks.ShmPublish = static (nint _, ref Interop.ShmTicket _, ulong _) => (int)ShmStatus.Ok;
             ShmSendResult published = channel.TrySendWith(
                 0,
                 static (_, slot) =>
@@ -366,7 +365,7 @@ public sealed class ChannelCoverageTests
             Assert.That(published.Status, Is.EqualTo(ShmSendStatus.Ok));
             Assert.That(published.Cleanup, Is.EqualTo(ShmCleanupOutcome.NotAttempted));
 
-            NativeMethods.TestHooks.ShmPublish = static (nint _, ref ShmTicket _, ulong _) => (int)ShmStatus.NoBuffer;
+            Interop.NativeMethods.TestHooks.ShmPublish = static (nint _, ref Interop.ShmTicket _, ulong _) => (int)ShmStatus.NoBuffer;
             ShmSendResult noBuffer = channel.TrySendWith(
                 0,
                 static (_, _) => ShmWriteDecision.Publish(1));
@@ -374,16 +373,16 @@ public sealed class ChannelCoverageTests
             Assert.That(noBuffer.Status, Is.EqualTo(ShmSendStatus.NoBuffer));
             Assert.That(noBuffer.Cleanup, Is.EqualTo(ShmCleanupOutcome.Unknown));
 
-            NativeMethods.TestHooks.ShmPublish = static (nint _, ref ShmTicket _, ulong _) => (int)ShmStatus.Corrupt;
+            Interop.NativeMethods.TestHooks.ShmPublish = static (nint _, ref Interop.ShmTicket _, ulong _) => (int)ShmStatus.Corrupt;
             ShmSendResult corrupt = channel.TrySendWith(
                 0,
                 static (_, _) => ShmWriteDecision.Publish(1));
             Assert.That(corrupt.Status, Is.EqualTo(ShmSendStatus.Corrupt));
 
-            NativeMethods.TestHooks.ShmPublish = static (nint _, ref ShmTicket _, ulong _) => (int)ShmStatus.Invalid;
+            Interop.NativeMethods.TestHooks.ShmPublish = static (nint _, ref Interop.ShmTicket _, ulong _) => (int)ShmStatus.Invalid;
             _ = Assert.Throws<InvalidOperationException>(
                 () => channel.TrySendWith(0, static (_, _) => ShmWriteDecision.Publish(1)));
-            NativeMethods.TestHooks.ShmPublish = static (nint _, ref ShmTicket _, ulong _) => (int)ShmStatus.Forked;
+            Interop.NativeMethods.TestHooks.ShmPublish = static (nint _, ref Interop.ShmTicket _, ulong _) => (int)ShmStatus.Forked;
             _ = Assert.Throws<InvalidOperationException>(
                 () => channel.TrySendWith(0, static (_, _) => ShmWriteDecision.Publish(1)));
         }
@@ -407,7 +406,7 @@ public sealed class ChannelCoverageTests
         AssertReceiveStatus(channel, ShmStatus.Corrupt, ShmReceiveStatus.Corrupt);
         AssertReceiveStatus(channel, ShmStatus.Forked, ShmReceiveStatus.Forked);
 
-        NativeMethods.TestHooks.ShmTryRecv = static (nint _, out ShmMessage message) =>
+        Interop.NativeMethods.TestHooks.ShmTryRecv = static (nint _, out Interop.ShmMessage message) =>
         {
             message = default;
             return (int)ShmStatus.Invalid;
@@ -437,13 +436,13 @@ public sealed class ChannelCoverageTests
             {
                 foreach (ShmStatus release in new[] { ShmStatus.Ok, ShmStatus.Corrupt })
                 {
-                    ReceiveMessage(out ShmMessage message, data, length);
-                    NativeMethods.TestHooks.ShmTryRecv = (nint _, out ShmMessage received) =>
+                    ReceiveMessage(out Interop.ShmMessage message, data, length);
+                    Interop.NativeMethods.TestHooks.ShmTryRecv = (nint _, out Interop.ShmMessage received) =>
                     {
                         received = message;
                         return (int)ShmStatus.Ok;
                     };
-                    NativeMethods.TestHooks.ShmRelease = (nint _, ref ShmMessage _) => (int)release;
+                    Interop.NativeMethods.TestHooks.ShmRelease = (nint _, ref Interop.ShmMessage _) => (int)release;
 
                     long baseline = channel.RecycleFailures;
                     ShmReceiveResult result = channel.TryReceive(
@@ -478,22 +477,22 @@ public sealed class ChannelCoverageTests
         nint buffer = Marshal.AllocHGlobal(4);
         try
         {
-            ReceiveMessage(out ShmMessage message, buffer, 4);
-            NativeMethods.TestHooks.ShmTryRecv = (nint _, out ShmMessage received) =>
+            ReceiveMessage(out Interop.ShmMessage message, buffer, 4);
+            Interop.NativeMethods.TestHooks.ShmTryRecv = (nint _, out Interop.ShmMessage received) =>
             {
                 received = message;
                 return (int)ShmStatus.Ok;
             };
 
             long baseline = channel.RecycleFailures;
-            NativeMethods.TestHooks.ShmRelease = static (nint _, ref ShmMessage _) => (int)ShmStatus.Ok;
+            Interop.NativeMethods.TestHooks.ShmRelease = static (nint _, ref Interop.ShmMessage _) => (int)ShmStatus.Ok;
             _ = Assert.Throws<InvalidOperationException>(
                 () => channel.TryReceive(
                     0,
                     static (_, _) => throw new InvalidOperationException("reader")));
             Assert.That(channel.RecycleFailures, Is.EqualTo(baseline));
 
-            NativeMethods.TestHooks.ShmRelease = static (nint _, ref ShmMessage _) => (int)ShmStatus.Corrupt;
+            Interop.NativeMethods.TestHooks.ShmRelease = static (nint _, ref Interop.ShmMessage _) => (int)ShmStatus.Corrupt;
             _ = Assert.Throws<InvalidOperationException>(
                 () => channel.TryReceive(
                     0,
@@ -519,15 +518,15 @@ public sealed class ChannelCoverageTests
         try
         {
             Marshal.Copy(payload, 0, buffer, payload.Length);
-            ReceiveMessage(out ShmMessage message, buffer, (ulong)payload.Length);
-            NativeMethods.TestHooks.ShmTryRecv = (nint _, out ShmMessage received) =>
+            ReceiveMessage(out Interop.ShmMessage message, buffer, (ulong)payload.Length);
+            Interop.NativeMethods.TestHooks.ShmTryRecv = (nint _, out Interop.ShmMessage received) =>
             {
                 received = message;
                 return (int)ShmStatus.Ok;
             };
 
             long baseline = channel.RecycleFailures;
-            NativeMethods.TestHooks.ShmRelease = static (nint _, ref ShmMessage _) => (int)ShmStatus.Ok;
+            Interop.NativeMethods.TestHooks.ShmRelease = static (nint _, ref Interop.ShmMessage _) => (int)ShmStatus.Ok;
             byte[]? captured = null;
             ShmReceiveResult delivered = channel.TryReceive(
                 0,
@@ -537,7 +536,7 @@ public sealed class ChannelCoverageTests
             Assert.That(captured, Is.EqualTo(payload));
             Assert.That(channel.RecycleFailures, Is.EqualTo(baseline));
 
-            NativeMethods.TestHooks.ShmRelease = static (nint _, ref ShmMessage _) => (int)ShmStatus.Corrupt;
+            Interop.NativeMethods.TestHooks.ShmRelease = static (nint _, ref Interop.ShmMessage _) => (int)ShmStatus.Corrupt;
             ShmReceiveResult cleanupFailed = channel.TryReceive(
                 delivered,
                 static (_, _) => { });
@@ -560,7 +559,7 @@ public sealed class ChannelCoverageTests
         using NativeHookScope hooks = new();
 
         byte[] destination = new byte[channel.SlotSize];
-        NativeMethods.TestHooks.ShmTryRecv = static (nint _, out ShmMessage message) =>
+        Interop.NativeMethods.TestHooks.ShmTryRecv = static (nint _, out Interop.ShmMessage message) =>
         {
             message = default;
             return (int)ShmStatus.Empty;
@@ -574,15 +573,15 @@ public sealed class ChannelCoverageTests
         try
         {
             Marshal.Copy(new byte[] { 9, 8, 7, 6 }, 0, buffer, 4);
-            ReceiveMessage(out ShmMessage message, buffer, 4);
-            NativeMethods.TestHooks.ShmTryRecv = (nint _, out ShmMessage received) =>
+            ReceiveMessage(out Interop.ShmMessage message, buffer, 4);
+            Interop.NativeMethods.TestHooks.ShmTryRecv = (nint _, out Interop.ShmMessage received) =>
             {
                 received = message;
                 return (int)ShmStatus.Ok;
             };
 
             long baseline = channel.RecycleFailures;
-            NativeMethods.TestHooks.ShmRelease = static (nint _, ref ShmMessage _) => (int)ShmStatus.Ok;
+            Interop.NativeMethods.TestHooks.ShmRelease = static (nint _, ref Interop.ShmMessage _) => (int)ShmStatus.Ok;
             ShmReceiveResult ok = channel.TryReceive(destination, out length);
             Assert.That(ok.Status, Is.EqualTo(ShmReceiveStatus.Ok));
             Assert.That(ok.Cleanup, Is.EqualTo(ShmCleanupOutcome.Succeeded));
@@ -590,17 +589,17 @@ public sealed class ChannelCoverageTests
             Assert.That(destination[..4], Is.EqualTo(new byte[] { 9, 8, 7, 6 }));
             Assert.That(channel.RecycleFailures, Is.EqualTo(baseline));
 
-            NativeMethods.TestHooks.ShmRelease = static (nint _, ref ShmMessage _) => (int)ShmStatus.Corrupt;
+            Interop.NativeMethods.TestHooks.ShmRelease = static (nint _, ref Interop.ShmMessage _) => (int)ShmStatus.Corrupt;
             _ = channel.TryReceive(destination, out length);
             Assert.That(channel.RecycleFailures, Is.EqualTo(baseline + 1));
 
-            ReceiveMessage(out ShmMessage invalid, 0, 1);
-            NativeMethods.TestHooks.ShmTryRecv = (nint _, out ShmMessage received) =>
+            ReceiveMessage(out Interop.ShmMessage invalid, 0, 1);
+            Interop.NativeMethods.TestHooks.ShmTryRecv = (nint _, out Interop.ShmMessage received) =>
             {
                 received = invalid;
                 return (int)ShmStatus.Ok;
             };
-            NativeMethods.TestHooks.ShmRelease = static (nint _, ref ShmMessage _) => (int)ShmStatus.Corrupt;
+            Interop.NativeMethods.TestHooks.ShmRelease = static (nint _, ref Interop.ShmMessage _) => (int)ShmStatus.Corrupt;
             ShmReceiveResult corrupt = channel.TryReceive(destination, out length);
             Assert.That(corrupt.Status, Is.EqualTo(ShmReceiveStatus.Corrupt));
             Assert.That(corrupt.Cleanup, Is.EqualTo(ShmCleanupOutcome.Failed));
@@ -630,7 +629,7 @@ public sealed class ChannelCoverageTests
         })
         {
             int status = (int)native;
-            NativeMethods.TestHooks.ShmTryRecv = (nint _, out ShmMessage message) =>
+            Interop.NativeMethods.TestHooks.ShmTryRecv = (nint _, out Interop.ShmMessage message) =>
             {
                 message = default;
                 return status;
@@ -643,7 +642,7 @@ public sealed class ChannelCoverageTests
             Assert.That(result.Cleanup, Is.EqualTo(ShmCleanupOutcome.NotAttempted));
         }
 
-        NativeMethods.TestHooks.ShmTryRecv = static (nint _, out ShmMessage message) =>
+        Interop.NativeMethods.TestHooks.ShmTryRecv = static (nint _, out Interop.ShmMessage message) =>
         {
             message = default;
             return (int)ShmStatus.Invalid;
@@ -660,21 +659,21 @@ public sealed class ChannelCoverageTests
         using ShmChannel channel = ShmChannel.Connect(name, Options());
         using NativeHookScope hooks = new();
 
-        ReceiveMessage(out ShmMessage message, 0, 1);
-        NativeMethods.TestHooks.ShmTryRecv = (nint _, out ShmMessage received) =>
+        ReceiveMessage(out Interop.ShmMessage message, 0, 1);
+        Interop.NativeMethods.TestHooks.ShmTryRecv = (nint _, out Interop.ShmMessage received) =>
         {
             received = message;
             return (int)ShmStatus.Ok;
         };
 
         long baseline = channel.RecycleFailures;
-        NativeMethods.TestHooks.ShmRelease = static (nint _, ref ShmMessage _) => (int)ShmStatus.Ok;
+        Interop.NativeMethods.TestHooks.ShmRelease = static (nint _, ref Interop.ShmMessage _) => (int)ShmStatus.Ok;
         ShmDispositionResult ok = channel.TryReceiveDisposition(0, static (_, _) => ShmDisposition.Requeue);
         Assert.That(ok.Status, Is.EqualTo(ShmReceiveStatus.Corrupt));
         Assert.That(ok.Cleanup, Is.EqualTo(ShmCleanupOutcome.Succeeded));
         Assert.That(channel.RecycleFailures, Is.EqualTo(baseline));
 
-        NativeMethods.TestHooks.ShmRelease = static (nint _, ref ShmMessage _) => (int)ShmStatus.Corrupt;
+        Interop.NativeMethods.TestHooks.ShmRelease = static (nint _, ref Interop.ShmMessage _) => (int)ShmStatus.Corrupt;
         ShmDispositionResult failed = channel.TryReceiveDisposition(
             0,
             static (_, _) => ShmDisposition.Requeue);
@@ -694,22 +693,22 @@ public sealed class ChannelCoverageTests
         nint buffer = Marshal.AllocHGlobal(1);
         try
         {
-            ReceiveMessage(out ShmMessage message, buffer, 1);
-            NativeMethods.TestHooks.ShmTryRecv = (nint _, out ShmMessage received) =>
+            ReceiveMessage(out Interop.ShmMessage message, buffer, 1);
+            Interop.NativeMethods.TestHooks.ShmTryRecv = (nint _, out Interop.ShmMessage received) =>
             {
                 received = message;
                 return (int)ShmStatus.Ok;
             };
 
             long baseline = channel.RecycleFailures;
-            NativeMethods.TestHooks.ShmRelease = static (nint _, ref ShmMessage _) => (int)ShmStatus.Ok;
+            Interop.NativeMethods.TestHooks.ShmRelease = static (nint _, ref Interop.ShmMessage _) => (int)ShmStatus.Ok;
             _ = Assert.Throws<InvalidOperationException>(
                 () => channel.TryReceiveDisposition(
                     0,
                     static (_, _) => throw new InvalidOperationException("reader")));
             Assert.That(channel.RecycleFailures, Is.EqualTo(baseline));
 
-            NativeMethods.TestHooks.ShmRelease = static (nint _, ref ShmMessage _) => (int)ShmStatus.Corrupt;
+            Interop.NativeMethods.TestHooks.ShmRelease = static (nint _, ref Interop.ShmMessage _) => (int)ShmStatus.Corrupt;
             _ = Assert.Throws<InvalidOperationException>(
                 () => channel.TryReceiveDisposition(
                     0,
@@ -733,16 +732,16 @@ public sealed class ChannelCoverageTests
         nint buffer = Marshal.AllocHGlobal(2);
         try
         {
-            ReceiveMessage(out ShmMessage message, buffer, 2);
-            NativeMethods.TestHooks.ShmTryRecv = (nint _, out ShmMessage received) =>
+            ReceiveMessage(out Interop.ShmMessage message, buffer, 2);
+            Interop.NativeMethods.TestHooks.ShmTryRecv = (nint _, out Interop.ShmMessage received) =>
             {
                 received = message;
                 return (int)ShmStatus.Ok;
             };
 
             long baseline = channel.RecycleFailures;
-            NativeMethods.TestHooks.ShmRelease = static (nint _, ref ShmMessage _) => (int)ShmStatus.Ok;
-            NativeMethods.TestHooks.ShmRequeue = static (nint _, ref ShmMessage _) => (int)ShmStatus.Ok;
+            Interop.NativeMethods.TestHooks.ShmRelease = static (nint _, ref Interop.ShmMessage _) => (int)ShmStatus.Ok;
+            Interop.NativeMethods.TestHooks.ShmRequeue = static (nint _, ref Interop.ShmMessage _) => (int)ShmStatus.Ok;
 
             foreach (ShmDisposition disposition in new[]
             {
@@ -759,17 +758,17 @@ public sealed class ChannelCoverageTests
                 Assert.That(result.Cleanup, Is.EqualTo(ShmCleanupOutcome.Succeeded));
             }
 
-            NativeMethods.TestHooks.ShmRelease = static (nint _, ref ShmMessage _) => (int)ShmStatus.Corrupt;
-            NativeMethods.TestHooks.ShmRequeue = static (nint _, ref ShmMessage _) => (int)ShmStatus.Corrupt;
+            Interop.NativeMethods.TestHooks.ShmRelease = static (nint _, ref Interop.ShmMessage _) => (int)ShmStatus.Corrupt;
+            Interop.NativeMethods.TestHooks.ShmRequeue = static (nint _, ref Interop.ShmMessage _) => (int)ShmStatus.Corrupt;
             _ = channel.TryReceiveDisposition(0, static (_, _) => ShmDisposition.Ack);
             _ = channel.TryReceiveDisposition(0, static (_, _) => ShmDisposition.AckAndStop);
             _ = channel.TryReceiveDisposition(0, static (_, _) => ShmDisposition.Requeue);
             Assert.That(channel.RecycleFailures, Is.EqualTo(baseline + 3));
 
-            NativeMethods.TestHooks.ShmRelease = static (nint _, ref ShmMessage _) => (int)ShmStatus.Ok;
+            Interop.NativeMethods.TestHooks.ShmRelease = static (nint _, ref Interop.ShmMessage _) => (int)ShmStatus.Ok;
             _ = Assert.Throws<InvalidOperationException>(
                 () => channel.TryReceiveDisposition(0, static (_, _) => (ShmDisposition)99));
-            NativeMethods.TestHooks.ShmRelease = static (nint _, ref ShmMessage _) => (int)ShmStatus.Corrupt;
+            Interop.NativeMethods.TestHooks.ShmRelease = static (nint _, ref Interop.ShmMessage _) => (int)ShmStatus.Corrupt;
             _ = Assert.Throws<InvalidOperationException>(
                 () => channel.TryReceiveDisposition(0, static (_, _) => (ShmDisposition)99));
             Assert.That(channel.RecycleFailures, Is.EqualTo(baseline + 4));
@@ -818,7 +817,7 @@ public sealed class ChannelCoverageTests
 
     private static unsafe nint ConnectNotFound(
         byte* name,
-        ref ShmConfig config,
+        ref Interop.ShmConfig config,
         out int error)
     {
         _ = name;
@@ -829,7 +828,7 @@ public sealed class ChannelCoverageTests
 
     private static unsafe nint ConnectWithoutError(
         byte* name,
-        ref ShmConfig config,
+        ref Interop.ShmConfig config,
         out int error)
     {
         _ = name;
@@ -846,8 +845,8 @@ public sealed class ChannelCoverageTests
     {
         using TestEnvironment.ChannelScope scope = TestEnvironment.NewChannelScope(out string name);
         using NativeHookScope hooks = new();
-        NativeMethods.TestHooks.ShmCapacity = _ => capacity;
-        NativeMethods.TestHooks.ShmSlotSize = _ => slotSize;
+        Interop.NativeMethods.TestHooks.ShmCapacity = _ => capacity;
+        Interop.NativeMethods.TestHooks.ShmSlotSize = _ => slotSize;
         ShmChannel? channel = null;
         ShmStatus status;
         try
@@ -870,7 +869,7 @@ public sealed class ChannelCoverageTests
         ShmSendStatus expected,
         ShmCleanupOutcome cleanup)
     {
-        NativeMethods.TestHooks.ShmSend = (_, _, _) => (int)native;
+        Interop.NativeMethods.TestHooks.ShmSend = (_, _, _) => (int)native;
         ShmSendResult result = channel.TrySend([]);
         Assert.That(result.Status, Is.EqualTo(expected));
         Assert.That(result.Cleanup, Is.EqualTo(cleanup));
@@ -886,7 +885,7 @@ public sealed class ChannelCoverageTests
         ShmStatus native,
         ShmReceiveStatus expected)
     {
-        NativeMethods.TestHooks.ShmTryRecv = (nint _, out ShmMessage message) =>
+        Interop.NativeMethods.TestHooks.ShmTryRecv = (nint _, out Interop.ShmMessage message) =>
         {
             message = default;
             return (int)native;
@@ -900,7 +899,7 @@ public sealed class ChannelCoverageTests
     {
         buffer = Marshal.AllocHGlobal(size);
         nint reserved = buffer;
-        NativeMethods.TestHooks.ShmTryReserve = (nint _, out nint pointer, out ulong capacity, out ShmTicket ticket) =>
+        Interop.NativeMethods.TestHooks.ShmTryReserve = (nint _, out nint pointer, out ulong capacity, out Interop.ShmTicket ticket) =>
         {
             pointer = reserved;
             capacity = (ulong)size;
@@ -909,9 +908,9 @@ public sealed class ChannelCoverageTests
         };
     }
 
-    private static void ReceiveMessage(out ShmMessage message, nint data, ulong length)
+    private static void ReceiveMessage(out Interop.ShmMessage message, nint data, ulong length)
     {
-        message = new ShmMessage
+        message = new Interop.ShmMessage
         {
             Data = data,
             Len = length,

@@ -3,7 +3,6 @@
 
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
-using Mpmc.Lean.Interop;
 using NUnit.Framework;
 
 namespace Mpmc.Lean.Tests;
@@ -17,14 +16,14 @@ public sealed class NativeBoundaryTests
     [Test]
     public void ValidateExportsReportsMissingExport()
     {
-        _ = NativeLibraryLoader.Handle;
+        _ = Interop.NativeLibraryLoader.Handle;
         DllNotFoundException withHistory = Assert.Throws<DllNotFoundException>(
-            () => NativeLibraryLoader.ValidateExports(["mpmc_missing_export"]))!;
+            () => Interop.NativeLibraryLoader.ValidateExports(["mpmc_missing_export"]))!;
         StringAssert.Contains("does not export", withHistory.Message);
 
-        NativeLibraryLoader.ClearSearchedForTesting();
+        Interop.NativeLibraryLoader.ClearSearchedForTesting();
         DllNotFoundException withoutHistory = Assert.Throws<DllNotFoundException>(
-            () => NativeLibraryLoader.ValidateExports(["mpmc_missing_export"]))!;
+            () => Interop.NativeLibraryLoader.ValidateExports(["mpmc_missing_export"]))!;
         StringAssert.Contains("(no search performed)", withoutHistory.Message);
     }
 
@@ -34,10 +33,10 @@ public sealed class NativeBoundaryTests
     {
         Assert.AreNotEqual(
             (nint)0,
-            NativeLibraryLoader.Resolve(NativeMethods.LibraryName, typeof(NativeLibraryLoader).Assembly, null));
+            Interop.NativeLibraryLoader.Resolve(Interop.NativeMethods.LibraryName, typeof(Interop.NativeLibraryLoader).Assembly, null));
         Assert.AreEqual(
             (nint)0,
-            NativeLibraryLoader.Resolve("other", typeof(NativeLibraryLoader).Assembly, null));
+            Interop.NativeLibraryLoader.Resolve("other", typeof(Interop.NativeLibraryLoader).Assembly, null));
     }
 
     /// <summary>Verifies the loader rejects a relative explicit path.</summary>
@@ -49,7 +48,7 @@ public sealed class NativeBoundaryTests
             () => StringAssert.Contains(
                 "absolute",
                 Assert.Throws<DllNotFoundException>(
-                    () => _ = NativeLibraryLoader.Handle)!.Message));
+                    () => _ = Interop.NativeLibraryLoader.Handle)!.Message));
     }
 
     /// <summary>Verifies the loader rejects a missing explicit path.</summary>
@@ -64,7 +63,7 @@ public sealed class NativeBoundaryTests
             () => StringAssert.Contains(
                 "does not exist",
                 Assert.Throws<DllNotFoundException>(
-                    () => _ = NativeLibraryLoader.Handle)!.Message));
+                    () => _ = Interop.NativeLibraryLoader.Handle)!.Message));
     }
 
     /// <summary>Verifies a loadable path with the wrong file format is wrapped.</summary>
@@ -80,7 +79,7 @@ public sealed class NativeBoundaryTests
                 () => StringAssert.Contains(
                     "could not load",
                     Assert.Throws<DllNotFoundException>(
-                        () => _ = NativeLibraryLoader.Handle)!.Message));
+                        () => _ = Interop.NativeLibraryLoader.Handle)!.Message));
         }
         finally
         {
@@ -97,7 +96,7 @@ public sealed class NativeBoundaryTests
             () =>
             {
                 DllNotFoundException error = Assert.Throws<DllNotFoundException>(
-                    () => _ = NativeLibraryLoader.Handle)!;
+                    () => _ = Interop.NativeLibraryLoader.Handle)!;
                 StringAssert.Contains("was not found for RID", error.Message);
                 StringAssert.Contains("libmpmc.", error.Message);
             });
@@ -111,15 +110,15 @@ public sealed class NativeBoundaryTests
         try
         {
             Environment.SetEnvironmentVariable("MPMC_LIBRARY_PATH", null);
-            NativeLibraryLoader.ResetForTesting();
-            NativeLibraryLoader.TestHostFacts = (false, true, Architecture.X64, "linux-x64");
+            Interop.NativeLibraryLoader.ResetForTesting();
+            Interop.NativeLibraryLoader.TestHostFacts = (false, true, Architecture.X64, "linux-x64");
             DllNotFoundException error = Assert.Throws<DllNotFoundException>(
-                () => _ = NativeLibraryLoader.Handle)!;
+                () => _ = Interop.NativeLibraryLoader.Handle)!;
             StringAssert.Contains("libmpmc.so", error.Message);
         }
         finally
         {
-            NativeLibraryLoader.TestHostFacts = null;
+            Interop.NativeLibraryLoader.TestHostFacts = null;
             Environment.SetEnvironmentVariable("MPMC_LIBRARY_PATH", original);
             ReloadRealLibrary();
         }
@@ -129,7 +128,7 @@ public sealed class NativeBoundaryTests
     [Test]
     public void CandidateConstructionHandlesAnAbsentAssemblyDirectory()
     {
-        List<string> withAssembly = NativeLibraryLoader.BuildCandidates(
+        List<string> withAssembly = Interop.NativeLibraryLoader.BuildCandidates(
             "/base",
             "/assembly",
             "osx-arm64",
@@ -140,10 +139,10 @@ public sealed class NativeBoundaryTests
 
         Assert.AreEqual(
             2,
-            NativeLibraryLoader.BuildCandidates("/base", null, "linux-x64", "libmpmc.so").Count);
+            Interop.NativeLibraryLoader.BuildCandidates("/base", null, "linux-x64", "libmpmc.so").Count);
         Assert.AreEqual(
             2,
-            NativeLibraryLoader.BuildCandidates("/base", string.Empty, "linux-x64", "libmpmc.so").Count);
+            Interop.NativeLibraryLoader.BuildCandidates("/base", string.Empty, "linux-x64", "libmpmc.so").Count);
     }
 
     /// <summary>Verifies the first existing candidate is loaded and a missing set fails.</summary>
@@ -156,13 +155,13 @@ public sealed class NativeBoundaryTests
             $"mpmc-missing-{Guid.NewGuid():N}.dylib");
         Assert.AreNotEqual(
             0,
-            NativeLibraryLoader.LoadFirst(
+            Interop.NativeLibraryLoader.LoadFirst(
                 [missing, library],
                 OperatingSystem.IsMacOS() ? "libmpmc.dylib" : "libmpmc.so",
                 OperatingSystem.IsMacOS() ? "osx-arm64" : "linux-x64"));
 
         DllNotFoundException error = Assert.Throws<DllNotFoundException>(
-            () => NativeLibraryLoader.LoadFirst(
+            () => Interop.NativeLibraryLoader.LoadFirst(
                 [missing],
                 OperatingSystem.IsMacOS() ? "libmpmc.dylib" : "libmpmc.so",
                 OperatingSystem.IsMacOS() ? "osx-arm64" : "linux-x64"))!;
@@ -173,30 +172,30 @@ public sealed class NativeBoundaryTests
     [Test]
     public void SupportedHostMatrixIsClosed()
     {
-        NativeLibraryLoader.EnsureSupportedHost(true, false, Architecture.Arm64, "osx-arm64");
-        NativeLibraryLoader.EnsureSupportedHost(false, true, Architecture.X64, "linux-x64");
-        NativeLibraryLoader.EnsureSupportedHost(false, true, Architecture.Arm64, "linux-arm64");
+        Interop.NativeLibraryLoader.EnsureSupportedHost(true, false, Architecture.Arm64, "osx-arm64");
+        Interop.NativeLibraryLoader.EnsureSupportedHost(false, true, Architecture.X64, "linux-x64");
+        Interop.NativeLibraryLoader.EnsureSupportedHost(false, true, Architecture.Arm64, "linux-arm64");
 
         _ = Assert.Throws<PlatformNotSupportedException>(
-            () => NativeLibraryLoader.EnsureSupportedHost(
+            () => Interop.NativeLibraryLoader.EnsureSupportedHost(
                 false,
                 false,
                 Architecture.X64,
                 "win-x64"));
         _ = Assert.Throws<PlatformNotSupportedException>(
-            () => NativeLibraryLoader.EnsureSupportedHost(
+            () => Interop.NativeLibraryLoader.EnsureSupportedHost(
                 false,
                 true,
                 Architecture.X64,
                 "linux-musl-x64"));
         _ = Assert.Throws<PlatformNotSupportedException>(
-            () => NativeLibraryLoader.EnsureSupportedHost(
+            () => Interop.NativeLibraryLoader.EnsureSupportedHost(
                 true,
                 false,
                 Architecture.X64,
                 "osx-x64"));
         _ = Assert.Throws<PlatformNotSupportedException>(
-            () => NativeLibraryLoader.EnsureSupportedHost(
+            () => Interop.NativeLibraryLoader.EnsureSupportedHost(
                 false,
                 true,
                 Architecture.X86,
@@ -207,9 +206,9 @@ public sealed class NativeBoundaryTests
     [Test]
     public void RidMatrixIsClosed()
     {
-        Assert.AreEqual("osx-arm64", NativeLibraryLoader.Rid(true, Architecture.Arm64));
-        Assert.AreEqual("linux-x64", NativeLibraryLoader.Rid(false, Architecture.X64));
-        Assert.AreEqual("linux-arm64", NativeLibraryLoader.Rid(false, Architecture.Arm64));
+        Assert.AreEqual("osx-arm64", Interop.NativeLibraryLoader.Rid(true, Architecture.Arm64));
+        Assert.AreEqual("linux-x64", Interop.NativeLibraryLoader.Rid(false, Architecture.X64));
+        Assert.AreEqual("linux-arm64", Interop.NativeLibraryLoader.Rid(false, Architecture.Arm64));
 
         Architecture[] unsupported =
         [
@@ -226,7 +225,7 @@ public sealed class NativeBoundaryTests
         foreach (Architecture architecture in unsupported)
         {
             _ = Assert.Throws<PlatformNotSupportedException>(
-                () => NativeLibraryLoader.Rid(false, architecture));
+                () => Interop.NativeLibraryLoader.Rid(false, architecture));
         }
     }
 
@@ -237,14 +236,14 @@ public sealed class NativeBoundaryTests
         string? original = Environment.GetEnvironmentVariable("MPMC_LIBRARY_PATH");
         try
         {
-            NativeLibraryLoader.ResetForTesting();
-            NativeLibraryLoader.TestHostFacts = (false, false, Architecture.X64, "win-x64");
+            Interop.NativeLibraryLoader.ResetForTesting();
+            Interop.NativeLibraryLoader.TestHostFacts = (false, false, Architecture.X64, "win-x64");
             _ = Assert.Throws<PlatformNotSupportedException>(
-                () => _ = NativeLibraryLoader.Handle);
+                () => _ = Interop.NativeLibraryLoader.Handle);
         }
         finally
         {
-            NativeLibraryLoader.TestHostFacts = null;
+            Interop.NativeLibraryLoader.TestHostFacts = null;
             Environment.SetEnvironmentVariable("MPMC_LIBRARY_PATH", original);
             ReloadRealLibrary();
         }
@@ -254,7 +253,7 @@ public sealed class NativeBoundaryTests
     [Test]
     public void DisposedQueueHandleRejectsAddRef()
     {
-        QueueHandle handle = new(0);
+        Interop.QueueHandle handle = new(0);
         handle.Dispose();
         _ = Assert.Throws<ObjectDisposedException>(handle.AddRef);
     }
@@ -263,7 +262,7 @@ public sealed class NativeBoundaryTests
     [Test]
     public void DisposedChannelHandleRejectsAddRef()
     {
-        ShmHandle handle = new(0);
+        Interop.ShmHandle handle = new(0);
         handle.Dispose();
         _ = Assert.Throws<ObjectDisposedException>(handle.AddRef);
     }
@@ -273,7 +272,7 @@ public sealed class NativeBoundaryTests
     public void QueueCreationFailureIsSurfaced()
     {
         using NativeHookScope hooks = new();
-        NativeMethods.TestHooks.Create = static _ => 0;
+        Interop.NativeMethods.TestHooks.Create = static _ => 0;
         InvalidOperationException error = Assert.Throws<InvalidOperationException>(
             () => new MpmcQueue(2))!;
         StringAssert.Contains("native queue creation failed", error.Message);
@@ -284,7 +283,7 @@ public sealed class NativeBoundaryTests
     public void StatusTextFallsBackToTheEnumNameForNullText()
     {
         using NativeHookScope hooks = new();
-        NativeMethods.TestHooks.ShmStrError = static _ => 0;
+        Interop.NativeMethods.TestHooks.ShmStrError = static _ => 0;
         Assert.AreEqual("Busy", ShmNative.StatusText(ShmStatus.Busy));
     }
 
@@ -296,7 +295,7 @@ public sealed class NativeBoundaryTests
     {
         using NativeHookScope hooks = new();
         Exception failure = (Exception)Activator.CreateInstance(exceptionType)!;
-        NativeMethods.TestHooks.ShmStrError = _ => throw failure;
+        Interop.NativeMethods.TestHooks.ShmStrError = _ => throw failure;
         Assert.AreEqual("Busy", ShmNative.StatusText(ShmStatus.Busy));
     }
 
@@ -305,7 +304,7 @@ public sealed class NativeBoundaryTests
     public void StatusTextPropagatesUnrelatedFailures()
     {
         using NativeHookScope hooks = new();
-        NativeMethods.TestHooks.ShmStrError = static _ => throw new InvalidOperationException("boom");
+        Interop.NativeMethods.TestHooks.ShmStrError = static _ => throw new InvalidOperationException("boom");
         InvalidOperationException error = Assert.Throws<InvalidOperationException>(
             () => ShmNative.StatusText(ShmStatus.Busy))!;
         Assert.AreEqual("boom", error.Message);
@@ -316,7 +315,7 @@ public sealed class NativeBoundaryTests
     public void UnknownKernelAbiSchemeIsRejected()
     {
         using NativeHookScope hooks = new();
-        NativeMethods.TestHooks.ShmKernelAbi = static () => 2u << 28;
+        Interop.NativeMethods.TestHooks.ShmKernelAbi = static () => 2u << 28;
         try
         {
             ShmNative.ResetForTesting();
@@ -336,18 +335,18 @@ public sealed class NativeBoundaryTests
     public void InvalidAtomicAbiIsRejected()
     {
         using NativeHookScope hooks = new();
-        NativeMethods.TestHooks.ShmKernelAbi = static () => 1u << 28;
+        Interop.NativeMethods.TestHooks.ShmKernelAbi = static () => 1u << 28;
         try
         {
             ShmNative.ResetForTesting();
-            NativeMethods.TestHooks.ShmAtomicAbi = static () => 0;
+            Interop.NativeMethods.TestHooks.ShmAtomicAbi = static () => 0;
             StringAssert.Contains(
                 "not a single backend bit",
                 Assert.Throws<PlatformNotSupportedException>(
                     () => _ = ShmNative.AtomicAbi)!.Message);
 
             ShmNative.ResetForTesting();
-            NativeMethods.TestHooks.ShmAtomicAbi = static () => 3;
+            Interop.NativeMethods.TestHooks.ShmAtomicAbi = static () => 3;
             StringAssert.Contains(
                 "not a single backend bit",
                 Assert.Throws<PlatformNotSupportedException>(
@@ -372,13 +371,13 @@ public sealed class NativeBoundaryTests
         using ManualResetEventSlim release = new();
         using ManualResetEventSlim secondGate = new();
         int beforeCalls = 0;
-        NativeMethods.TestHooks.ShmKernelAbi = () =>
+        Interop.NativeMethods.TestHooks.ShmKernelAbi = () =>
         {
             validating.Set();
             _ = release.Wait(TimeSpan.FromSeconds(20));
             return 1u << 28;
         };
-        NativeMethods.TestHooks.ShmAtomicAbi = static () => 1;
+        Interop.NativeMethods.TestHooks.ShmAtomicAbi = static () => 1;
 
         try
         {
@@ -516,7 +515,7 @@ public sealed class NativeBoundaryTests
         try
         {
             Environment.SetEnvironmentVariable("MPMC_LIBRARY_PATH", path);
-            NativeLibraryLoader.ResetForTesting();
+            Interop.NativeLibraryLoader.ResetForTesting();
             action();
         }
         finally
@@ -528,8 +527,8 @@ public sealed class NativeBoundaryTests
 
     private static void ReloadRealLibrary()
     {
-        NativeLibraryLoader.ResetForTesting();
-        _ = NativeLibraryLoader.Handle;
+        Interop.NativeLibraryLoader.ResetForTesting();
+        _ = Interop.NativeLibraryLoader.Handle;
     }
 
     private static string LibraryPath()

@@ -8,7 +8,6 @@
 
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
-using Mpmc.Lean.Interop;
 using NUnit.Framework;
 
 namespace Mpmc.Lean.Tests;
@@ -172,8 +171,8 @@ public sealed class SessionsCoverageTests
         using (ReservationSession failed = channel.CreateReservationSession())
         {
             Assert.That(failed.TryReserve(), Is.EqualTo(ShmSendStatus.Ok));
-            NativeMethods.TestHooks.ShmPublish =
-                (nint _, ref ShmTicket _, ulong _) => (int)ShmStatus.NoBuffer;
+            Interop.NativeMethods.TestHooks.ShmPublish =
+                (nint _, ref Interop.ShmTicket _, ulong _) => (int)ShmStatus.NoBuffer;
             ShmSendResult result = failed.Publish(1);
             Assert.That(result.Disposition, Is.EqualTo(ShmSendDisposition.Failed));
             Assert.That(result.Status, Is.EqualTo(ShmSendStatus.NoBuffer));
@@ -182,17 +181,17 @@ public sealed class SessionsCoverageTests
             Assert.That(failed.IsReserved, Is.False);
         }
 
-        NativeMethods.TestHooks.ShmPublish = null;
+        Interop.NativeMethods.TestHooks.ShmPublish = null;
 
         foreach (ShmStatus status in new[] { ShmStatus.Invalid, ShmStatus.Forked })
         {
             using ReservationSession fatal = channel.CreateReservationSession();
             Assert.That(fatal.TryReserve(), Is.EqualTo(ShmSendStatus.Ok));
-            NativeMethods.TestHooks.ShmPublish =
-                (nint _, ref ShmTicket _, ulong _) => (int)status;
+            Interop.NativeMethods.TestHooks.ShmPublish =
+                (nint _, ref Interop.ShmTicket _, ulong _) => (int)status;
             _ = Assert.Throws<InvalidOperationException>(() => fatal.Publish(1));
             Assert.That(fatal.IsReserved, Is.False);
-            NativeMethods.TestHooks.ShmPublish = null;
+            Interop.NativeMethods.TestHooks.ShmPublish = null;
         }
     }
 
@@ -207,8 +206,8 @@ public sealed class SessionsCoverageTests
         using (ReservationSession failed = channel.CreateReservationSession())
         {
             Assert.That(failed.TryReserve(), Is.EqualTo(ShmSendStatus.Ok));
-            NativeMethods.TestHooks.ShmCancel =
-                (nint _, ref ShmTicket _) => (int)ShmStatus.NoBuffer;
+            Interop.NativeMethods.TestHooks.ShmCancel =
+                (nint _, ref Interop.ShmTicket _) => (int)ShmStatus.NoBuffer;
             ShmSendResult result = failed.Cancel();
             Assert.That(result.IsCanceled, Is.True);
             Assert.That(result.Cleanup, Is.EqualTo(ShmCleanupOutcome.Failed));
@@ -217,17 +216,17 @@ public sealed class SessionsCoverageTests
             Assert.That(failed.IsReserved, Is.False);
         }
 
-        NativeMethods.TestHooks.ShmCancel = null;
+        Interop.NativeMethods.TestHooks.ShmCancel = null;
 
         foreach (ShmStatus status in new[] { ShmStatus.Invalid, ShmStatus.Forked })
         {
             using ReservationSession fatal = channel.CreateReservationSession();
             Assert.That(fatal.TryReserve(), Is.EqualTo(ShmSendStatus.Ok));
-            NativeMethods.TestHooks.ShmCancel =
-                (nint _, ref ShmTicket _) => (int)status;
+            Interop.NativeMethods.TestHooks.ShmCancel =
+                (nint _, ref Interop.ShmTicket _) => (int)status;
             _ = Assert.Throws<InvalidOperationException>(() => fatal.Cancel());
             Assert.That(fatal.IsReserved, Is.False);
-            NativeMethods.TestHooks.ShmCancel = null;
+            Interop.NativeMethods.TestHooks.ShmCancel = null;
         }
     }
 
@@ -240,14 +239,14 @@ public sealed class SessionsCoverageTests
         using NativeHookScope hooks = new();
 
         using ReservationSession session = channel.CreateReservationSession();
-        NativeMethods.TestHooks.ShmTryReserve = ReserveStatus(ShmStatus.NoBuffer);
+        Interop.NativeMethods.TestHooks.ShmTryReserve = ReserveStatus(ShmStatus.NoBuffer);
         Assert.That(session.TryReserve(), Is.EqualTo(ShmSendStatus.NoBuffer));
 
-        NativeMethods.TestHooks.ShmTryReserve = ReserveStatus(ShmStatus.Invalid);
+        Interop.NativeMethods.TestHooks.ShmTryReserve = ReserveStatus(ShmStatus.Invalid);
         _ = Assert.Throws<InvalidOperationException>(() => session.TryReserve());
         Assert.That(session.IsReserved, Is.False);
 
-        NativeMethods.TestHooks.ShmTryReserve = ReserveStatus(ShmStatus.Forked);
+        Interop.NativeMethods.TestHooks.ShmTryReserve = ReserveStatus(ShmStatus.Forked);
         _ = Assert.Throws<InvalidOperationException>(() => session.TryReserve());
         Assert.That(session.IsReserved, Is.False);
     }
@@ -278,19 +277,19 @@ public sealed class SessionsCoverageTests
         using (ReservationSession disposed = channel.CreateReservationSession())
         {
             Assert.That(disposed.TryReserve(), Is.EqualTo(ShmSendStatus.Ok));
-            NativeMethods.TestHooks.ShmCancel =
-                (nint _, ref ShmTicket _) => (int)ShmStatus.NoBuffer;
+            Interop.NativeMethods.TestHooks.ShmCancel =
+                (nint _, ref Interop.ShmTicket _) => (int)ShmStatus.NoBuffer;
             disposed.Dispose();
             Assert.That(disposed.IsReserved, Is.False);
             Assert.That(channel.RecycleFailures, Is.EqualTo(1));
         }
 
-        NativeMethods.TestHooks.ShmCancel = null;
+        Interop.NativeMethods.TestHooks.ShmCancel = null;
 
         using ReservationSession callback = channel.CreateReservationSession();
         Assert.That(callback.TryReserve(), Is.EqualTo(ShmSendStatus.Ok));
-        NativeMethods.TestHooks.ShmCancel =
-            (nint _, ref ShmTicket _) => (int)ShmStatus.NoBuffer;
+        Interop.NativeMethods.TestHooks.ShmCancel =
+            (nint _, ref Interop.ShmTicket _) => (int)ShmStatus.NoBuffer;
         _ = Assert.Throws<InvalidOperationException>(
             () => callback.WithBuffer(0, static (_, _) =>
                 throw new InvalidOperationException("writer failed")));
@@ -354,17 +353,17 @@ public sealed class SessionsCoverageTests
         using ReceiveSession session = channel.CreateReceiveSession();
         using NativeHookScope hooks = new();
 
-        NativeMethods.TestHooks.ShmTryRecv = ReceiveMessage(0, 0);
-        NativeMethods.TestHooks.ShmRelease =
-            (nint _, ref ShmMessage _) => (int)ShmStatus.Ok;
+        Interop.NativeMethods.TestHooks.ShmTryRecv = ReceiveMessage(0, 0);
+        Interop.NativeMethods.TestHooks.ShmRelease =
+            (nint _, ref Interop.ShmMessage _) => (int)ShmStatus.Ok;
         Assert.That(session.TryReceive(), Is.EqualTo(ShmReceiveStatus.Corrupt));
 
-        NativeMethods.TestHooks.ShmTryRecv = ReceiveMessage(1, (ulong)channel.SlotSize + 1);
+        Interop.NativeMethods.TestHooks.ShmTryRecv = ReceiveMessage(1, (ulong)channel.SlotSize + 1);
         Assert.That(session.TryReceive(), Is.EqualTo(ShmReceiveStatus.Corrupt));
 
-        NativeMethods.TestHooks.ShmTryRecv = ReceiveMessage(1, (ulong)int.MaxValue + 1);
-        NativeMethods.TestHooks.ShmRelease =
-            (nint _, ref ShmMessage _) => (int)ShmStatus.NoBuffer;
+        Interop.NativeMethods.TestHooks.ShmTryRecv = ReceiveMessage(1, (ulong)int.MaxValue + 1);
+        Interop.NativeMethods.TestHooks.ShmRelease =
+            (nint _, ref Interop.ShmMessage _) => (int)ShmStatus.NoBuffer;
         Assert.That(session.TryReceive(), Is.EqualTo(ShmReceiveStatus.Corrupt));
         Assert.That(channel.RecycleFailures, Is.EqualTo(1));
     }
@@ -394,7 +393,7 @@ public sealed class SessionsCoverageTests
             ReceiveStatus(session, ShmStatus.Exhausted),
             Is.EqualTo(ShmReceiveStatus.Exhausted));
 
-        NativeMethods.TestHooks.ShmTryRecv = ReceiveStatusHook(ShmStatus.Invalid);
+        Interop.NativeMethods.TestHooks.ShmTryRecv = ReceiveStatusHook(ShmStatus.Invalid);
         _ = Assert.Throws<InvalidOperationException>(() => session.TryReceive());
         Assert.That(session.HasMessage, Is.False);
     }
@@ -468,8 +467,8 @@ public sealed class SessionsCoverageTests
         {
             Assert.That(channel.TrySend([1]).IsPublished, Is.True);
             Assert.That(failed.TryReceive(), Is.EqualTo(ShmReceiveStatus.Ok));
-            NativeMethods.TestHooks.ShmRelease =
-                (nint _, ref ShmMessage _) => (int)ShmStatus.NoBuffer;
+            Interop.NativeMethods.TestHooks.ShmRelease =
+                (nint _, ref Interop.ShmMessage _) => (int)ShmStatus.NoBuffer;
             ShmReceiveResult result = failed.Release();
             Assert.That(result.IsDelivered, Is.True);
             Assert.That(result.Cleanup, Is.EqualTo(ShmCleanupOutcome.Failed));
@@ -478,18 +477,18 @@ public sealed class SessionsCoverageTests
             Assert.That(failed.HasMessage, Is.False);
         }
 
-        NativeMethods.TestHooks.ShmRelease = null;
+        Interop.NativeMethods.TestHooks.ShmRelease = null;
 
         foreach (ShmStatus status in new[] { ShmStatus.Invalid, ShmStatus.Forked })
         {
             using ReceiveSession fatal = channel.CreateReceiveSession();
             Assert.That(channel.TrySend([2]).IsPublished, Is.True);
             Assert.That(fatal.TryReceive(), Is.EqualTo(ShmReceiveStatus.Ok));
-            NativeMethods.TestHooks.ShmRelease =
-                (nint _, ref ShmMessage _) => (int)status;
+            Interop.NativeMethods.TestHooks.ShmRelease =
+                (nint _, ref Interop.ShmMessage _) => (int)status;
             _ = Assert.Throws<InvalidOperationException>(() => fatal.Release());
             Assert.That(fatal.HasMessage, Is.False);
-            NativeMethods.TestHooks.ShmRelease = null;
+            Interop.NativeMethods.TestHooks.ShmRelease = null;
         }
     }
 
@@ -513,8 +512,8 @@ public sealed class SessionsCoverageTests
             Assert.That(channel.TrySend([2]).IsPublished, Is.True);
             Assert.That(counted.TryReceive(), Is.EqualTo(ShmReceiveStatus.Ok));
             using NativeHookScope hooks = new();
-            NativeMethods.TestHooks.ShmRelease =
-                (nint _, ref ShmMessage _) => (int)ShmStatus.NoBuffer;
+            Interop.NativeMethods.TestHooks.ShmRelease =
+                (nint _, ref Interop.ShmMessage _) => (int)ShmStatus.NoBuffer;
             counted.Dispose();
             Assert.That(counted.HasMessage, Is.False);
             Assert.That(channel.RecycleFailures, Is.EqualTo(1));
@@ -570,8 +569,8 @@ public sealed class SessionsCoverageTests
         using NativeHookScope hooks = new();
         Assert.That(channel.TrySend([1]).IsPublished, Is.True);
         Assert.That(session.TryReceive(), Is.EqualTo(ShmReceiveStatus.Ok));
-        NativeMethods.TestHooks.ShmRelease =
-            (nint _, ref ShmMessage _) => (int)ShmStatus.NoBuffer;
+        Interop.NativeMethods.TestHooks.ShmRelease =
+            (nint _, ref Interop.ShmMessage _) => (int)ShmStatus.NoBuffer;
 
         _ = Assert.Throws<InvalidOperationException>(
             () => session.WithPayload(0, (_, _) =>
@@ -584,9 +583,9 @@ public sealed class SessionsCoverageTests
         Assert.That(channel.RecycleFailures, Is.EqualTo(1));
     }
 
-    private static NativeMethods.ShmTryReserveHook ReserveStatus(ShmStatus status)
+    private static Interop.NativeMethods.ShmTryReserveHook ReserveStatus(ShmStatus status)
     {
-        return (nint _, out nint buffer, out ulong capacity, out ShmTicket ticket) =>
+        return (nint _, out nint buffer, out ulong capacity, out Interop.ShmTicket ticket) =>
         {
             buffer = 0;
             capacity = 0;
@@ -595,18 +594,18 @@ public sealed class SessionsCoverageTests
         };
     }
 
-    private static NativeMethods.ShmTryRecvHook ReceiveMessage(nint data, ulong length)
+    private static Interop.NativeMethods.ShmTryRecvHook ReceiveMessage(nint data, ulong length)
     {
-        return (nint _, out ShmMessage message) =>
+        return (nint _, out Interop.ShmMessage message) =>
         {
-            message = new ShmMessage { Data = data, Len = length };
+            message = new Interop.ShmMessage { Data = data, Len = length };
             return (int)ShmStatus.Ok;
         };
     }
 
-    private static NativeMethods.ShmTryRecvHook ReceiveStatusHook(ShmStatus status)
+    private static Interop.NativeMethods.ShmTryRecvHook ReceiveStatusHook(ShmStatus status)
     {
-        return (nint _, out ShmMessage message) =>
+        return (nint _, out Interop.ShmMessage message) =>
         {
             message = default;
             return (int)status;
@@ -615,7 +614,7 @@ public sealed class SessionsCoverageTests
 
     private static ShmReceiveStatus ReceiveStatus(ReceiveSession session, ShmStatus status)
     {
-        NativeMethods.TestHooks.ShmTryRecv = ReceiveStatusHook(status);
+        Interop.NativeMethods.TestHooks.ShmTryRecv = ReceiveStatusHook(status);
         return session.TryReceive();
     }
 

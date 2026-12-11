@@ -8,7 +8,6 @@
 
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
-using Mpmc.Lean.Interop;
 using NUnit.Framework;
 
 namespace Mpmc.Lean.Tests;
@@ -197,7 +196,7 @@ public sealed class FluentCoverageTests
         using NativeHookScope hooks = new();
 
         using CancellationTokenSource cancellation = new();
-        NativeMethods.TestHooks.ShmTryRecv = (nint _, out ShmMessage message) =>
+        Interop.NativeMethods.TestHooks.ShmTryRecv = (nint _, out Interop.ShmMessage message) =>
         {
             cancellation.Cancel();
             message = default;
@@ -209,7 +208,7 @@ public sealed class FluentCoverageTests
             Is.EqualTo(ShmDrainStatus.Canceled));
 
         using CancellationTokenSource dispositionCancellation = new();
-        NativeMethods.TestHooks.ShmTryRecv = (nint _, out ShmMessage message) =>
+        Interop.NativeMethods.TestHooks.ShmTryRecv = (nint _, out Interop.ShmMessage message) =>
         {
             dispositionCancellation.Cancel();
             message = default;
@@ -221,7 +220,7 @@ public sealed class FluentCoverageTests
                 .ForEachDisposition(static _ => ShmDisposition.Ack).Status,
             Is.EqualTo(ShmDrainStatus.Canceled));
 
-        NativeMethods.TestHooks.ShmTryRecv = static (nint _, out ShmMessage message) =>
+        Interop.NativeMethods.TestHooks.ShmTryRecv = static (nint _, out Interop.ShmMessage message) =>
         {
             Thread.Sleep(20);
             message = default;
@@ -320,7 +319,7 @@ public sealed class FluentCoverageTests
             ShmStatus.Exhausted,
         })
         {
-            NativeMethods.TestHooks.ShmTryRecv = (nint _, out ShmMessage message) =>
+            Interop.NativeMethods.TestHooks.ShmTryRecv = (nint _, out Interop.ShmMessage message) =>
             {
                 message = default;
                 return (int)status;
@@ -332,7 +331,7 @@ public sealed class FluentCoverageTests
                     static _ => ShmDisposition.Ack));
         }
 
-        NativeMethods.TestHooks.ShmTryRecv = static (nint _, out ShmMessage message) =>
+        Interop.NativeMethods.TestHooks.ShmTryRecv = static (nint _, out Interop.ShmMessage message) =>
         {
             message = default;
             return (int)ShmStatus.Removed;
@@ -354,13 +353,13 @@ public sealed class FluentCoverageTests
         nint buffer = Marshal.AllocHGlobal(1);
         try
         {
-            ReceiveMessage(out ShmMessage message, buffer, 1);
-            NativeMethods.TestHooks.ShmTryRecv = (nint _, out ShmMessage received) =>
+            ReceiveMessage(out Interop.ShmMessage message, buffer, 1);
+            Interop.NativeMethods.TestHooks.ShmTryRecv = (nint _, out Interop.ShmMessage received) =>
             {
                 received = message;
                 return (int)ShmStatus.Ok;
             };
-            NativeMethods.TestHooks.ShmRelease = static (nint _, ref ShmMessage _) =>
+            Interop.NativeMethods.TestHooks.ShmRelease = static (nint _, ref Interop.ShmMessage _) =>
                 (int)ShmStatus.Corrupt;
 
             ShmException actionFailure = Assert.Throws<ShmException>(
@@ -405,9 +404,9 @@ public sealed class FluentCoverageTests
                 false));
     }
 
-    private static void ReceiveMessage(out ShmMessage message, nint data, ulong length)
+    private static void ReceiveMessage(out Interop.ShmMessage message, nint data, ulong length)
     {
-        message = new ShmMessage
+        message = new Interop.ShmMessage
         {
             Data = data,
             Len = length,
