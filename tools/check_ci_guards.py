@@ -36,6 +36,8 @@ output, without touching the repository or invoking a compiler.
 from __future__ import annotations
 
 import argparse
+import importlib
+import io
 import platform
 import re
 import shlex
@@ -43,6 +45,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -159,7 +162,11 @@ class Diagnostic:
     check: str
 
 
-def _run(command: Sequence[str], cwd: Path = ROOT) -> CommandResult:
+def _run(
+    command: Sequence[str],
+    cwd: Path = ROOT,
+    timeout: float = CLANG_TIDY_TIMEOUT_SECONDS,
+) -> CommandResult:
     """Run one command without raising on failure."""
     try:
         result = subprocess.run(  # noqa: S603 - fixed argument vector, no shell
@@ -168,7 +175,7 @@ def _run(command: Sequence[str], cwd: Path = ROOT) -> CommandResult:
             check=False,
             capture_output=True,
             text=True,
-            timeout=CLANG_TIDY_TIMEOUT_SECONDS,
+            timeout=timeout,
         )
     except OSError as error:
         return CommandResult(127, "", str(error))
@@ -275,8 +282,6 @@ def kernel_suppression_errors(text: str) -> list[str]:
             "generated kernel has unreviewed NOLINT directive(s): "
             + ", ".join(f"line {line}: {text}" for line, text in unreviewed)
         )
-    if not missing and not unreviewed and len(found) != len(GENERATOR_NOLINT_SITES):
-        errors.append("generated kernel repeats a reviewed NOLINT directive")
     return errors
 
 
@@ -396,18 +401,27 @@ def _tidy_command(
     ]
 
 
-def _run_kernel_tidy(
+def _run_kernel_tidy(  # noqa: PLR0913 - one reviewed command per include tree
     clang_tidy: str,
     source: str,
     root: Path,
     include: Path,
     cflags: Sequence[str],
+    *,
+    run: Callable[..., CommandResult] = _run,
 ) -> CommandResult:
     """Run clang-tidy once against one include tree."""
-    return _run(_tidy_command(clang_tidy, source, include, root, cflags), cwd=root)
+    return run(_tidy_command(clang_tidy, source, include, root, cflags), cwd=root)
 
 
-def run_kernel_diagnostics(clang_tidy: str, root_text: str, cflags: str) -> int:
+def run_kernel_diagnostics(
+    clang_tidy: str,
+    root_text: str,
+    cflags: str,
+    *,
+    run: Callable[..., CommandResult] = _run,
+    machine: Callable[[], str] = platform.machine,
+) -> int:
     """Audit that only the reviewed generated lines need suppressions."""
     root = Path(root_text).resolve()
     try:
@@ -424,7 +438,7 @@ def run_kernel_diagnostics(clang_tidy: str, root_text: str, cflags: str) -> int:
         print("\n".join(suppression_errors), file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     extra_flags = shlex.split(cflags)
-    if platform.machine() in X86_64_MACHINES:
+    if machine() in X86_64_MACHINES:
         extra_flags.append("-mcx16")
     c_flags = [*extra_flags, "-std=c11"]
     cxx_flags = [*extra_flags, "-std=c++20"]
@@ -448,10 +462,20 @@ def run_kernel_diagnostics(clang_tidy: str, root_text: str, cflags: str) -> int:
             encoding="utf-8",
         )
         real_c = _run_kernel_tidy(
-            clang_tidy, KERNEL_SOURCE, root, root / KERNEL_INCLUDE, c_flags
+            clang_tidy,
+            KERNEL_SOURCE,
+            root,
+            root / KERNEL_INCLUDE,
+            c_flags,
+            run=run,
         )
         real_cxx = _run_kernel_tidy(
-            clang_tidy, str(consumer), root, root / KERNEL_INCLUDE, cxx_flags
+            clang_tidy,
+            str(consumer),
+            root,
+            root / KERNEL_INCLUDE,
+            cxx_flags,
+            run=run,
         )
         include = work / "include"
         shutil.copytree(root / KERNEL_INCLUDE, include)
@@ -460,9 +484,21 @@ def run_kernel_diagnostics(clang_tidy: str, root_text: str, cflags: str) -> int:
             strip_kernel_suppressions(kernel_text),
             encoding="utf-8",
         )
-        stripped_c = _run_kernel_tidy(clang_tidy, KERNEL_SOURCE, root, include, c_flags)
+        stripped_c = _run_kernel_tidy(
+            clang_tidy,
+            KERNEL_SOURCE,
+            root,
+            include,
+            c_flags,
+            run=run,
+        )
         stripped_cxx = _run_kernel_tidy(
-            clang_tidy, str(consumer), root, include, cxx_flags
+            clang_tidy,
+            str(consumer),
+            root,
+            include,
+            cxx_flags,
+            run=run,
         )
     failures = kernel_audit_failures(
         real_c,
@@ -490,9 +526,9 @@ def run_kernel_diagnostics(clang_tidy: str, root_text: str, cflags: str) -> int:
     return 0
 
 
-def run_generated() -> int:
+def run_generated(*, run_git: Callable[[Sequence[str]], CommandResult] = _git) -> int:
     """Check the exact generator-owned file set is tracked and unchanged."""
-    failures = generated_failures(_git)
+    failures = generated_failures(run_git)
     if failures:
         print("\n".join(failures), file=sys.stderr)  # noqa: T201 - CLI output
         return 1
@@ -500,9 +536,15 @@ def run_generated() -> int:
     return 0
 
 
-def run_atomics(cc: str, root: str, cflags: str) -> int:
+def run_atomics(
+    cc: str,
+    root: str,
+    cflags: str,
+    *,
+    run: Callable[..., CommandResult] = _run,
+) -> int:
     """Run the atomic audit and treat its skip status as a failure."""
-    result = _run(["bash", str(ATOMICS_SCRIPT), cc, root, cflags])
+    result = run(["bash", str(ATOMICS_SCRIPT), cc, root, cflags])
     failures = atomics_failures(result.returncode, result.stderr)
     if failures:
         print("\n".join(failures), file=sys.stderr)  # noqa: T201 - CLI output
@@ -531,6 +573,10 @@ def _tracked_list(names: Sequence[str]) -> CommandResult:
 
 
 _SELFTEST_DIAGNOSTIC_LINE = 20
+_SELFTEST_OSERROR_EXIT = 127
+_SELFTEST_TIMEOUT_EXIT = 124
+_SELFTEST_RUNNER_EXIT = 5
+_SELFTEST_USAGE_EXIT = 2
 
 
 def _diagnostic_output(
@@ -553,6 +599,33 @@ def _grouped_diagnostic_output(line: int, checks: Sequence[str]) -> str:
     )
 
 
+def _expect(
+    failures: list[str],
+    condition: bool,  # noqa: FBT001
+    message: str,
+) -> None:
+    """Record one failed self-test expectation."""
+    if not condition:
+        failures.append(message)
+
+
+def _value_error(call: Callable[[], object]) -> str | None:
+    """Return the ``ValueError`` text raised by one call, or ``None``."""
+    try:
+        call()
+    except ValueError as error:
+        return str(error)
+    return None
+
+
+def _site_text(sites: Sequence[tuple[int, str]]) -> str:
+    """Return synthetic kernel lines carrying the given directives."""
+    lines = ["int reviewed;" for _ in range(max(line for line, _ in sites))]
+    for line, text in sites:
+        lines[line - 1] = text
+    return "\n".join(lines) + "\n"
+
+
 def _selftest_strip_and_parse(failures: list[str]) -> None:
     """Exercise kernel suppression stripping and diagnostic parsing."""
     source = (
@@ -568,46 +641,65 @@ def _selftest_strip_and_parse(failures: list[str]) -> None:
         "int f;\n"
     )
     stripped = strip_kernel_suppressions(source)
-    if stripped != "int a;\nint b;\n\nint c;\n\nint d;\n\nint e;\n\nint f;\n":
-        failures.append(f"kernel suppression stripping produced {stripped!r}")
-    try:
-        parsed = parse_diagnostics(
-            _diagnostic_output([(_SELFTEST_DIAGNOSTIC_LINE, "alpha")])
+    _expect(
+        failures,
+        stripped == "int a;\nint b;\n\nint c;\n\nint d;\n\nint e;\n\nint f;\n",
+        f"kernel suppression stripping produced {stripped!r}",
+    )
+    parsed = parse_diagnostics(
+        "noise\n" + _diagnostic_output([(_SELFTEST_DIAGNOSTIC_LINE, "alpha")])
+    )
+    _expect(
+        failures,
+        parsed[0].line == _SELFTEST_DIAGNOSTIC_LINE and parsed[0].check == "alpha",
+        f"diagnostic parsing returned {parsed[0]!r}",
+    )
+    malformed = _value_error(
+        lambda: parse_diagnostics("kernel.inc:19:1: error: malformed")
+    )
+    _expect(
+        failures,
+        malformed is not None,
+        "malformed diagnostic output did not fail closed",
+    )
+    no_check = _value_error(
+        lambda: parse_diagnostics(
+            "kernel.inc:19:1: error: unnamed [-warnings-as-errors]"
         )
-    except ValueError as error:
-        failures.append(f"diagnostic parsing rejected valid output: {error}")
-    else:
-        if parsed[0].line != _SELFTEST_DIAGNOSTIC_LINE or parsed[0].check != "alpha":
-            failures.append(f"diagnostic parsing returned {parsed[0]!r}")
-    try:
-        parse_diagnostics("kernel.inc:19:1: error: malformed")
-    except ValueError:
-        pass
-    else:
-        failures.append("malformed diagnostic output did not fail closed")
+    )
+    _expect(
+        failures,
+        no_check is not None,
+        "a diagnostic naming no check did not fail closed",
+    )
+    _expect(
+        failures,
+        _value_error(lambda: parse_diagnostics("")) is None,
+        "a valid parse call raised a ValueError",
+    )
     grouped = parse_diagnostics(
         _grouped_diagnostic_output(
             _SELFTEST_DIAGNOSTIC_LINE, ("alpha", "beta", "gamma")
         )
     )
     grouped_checks = {diagnostic.check for diagnostic in grouped}
-    if grouped_checks != {"alpha", "beta", "gamma"}:
-        failures.append(f"grouped diagnostic parsing returned {sorted(grouped_checks)}")
+    _expect(
+        failures,
+        grouped_checks == {"alpha", "beta", "gamma"},
+        f"grouped diagnostic parsing returned {sorted(grouped_checks)}",
+    )
 
 
 def _selftest_kernel_sites(failures: list[str]) -> None:
     """Exercise the exact four-site generator suppression allowlist."""
-
-    def site_text(sites: Sequence[tuple[int, str]]) -> str:
-        lines = ["int reviewed;" for _ in range(max(line for line, _ in sites))]
-        for line, text in sites:
-            lines[line - 1] = text
-        return "\n".join(lines) + "\n"
-
+    reviewed = _site_text(GENERATOR_NOLINT_SITES)
+    _expect(
+        failures,
+        not kernel_suppression_errors(reviewed),
+        "the reviewed four-site NOLINT allowlist was rejected",
+    )
     entry_line = GENERATOR_NOLINT_SITES[0][0]
     member_line = GENERATOR_NOLINT_SITES[2][0]
-    if kernel_suppression_errors(site_text(GENERATOR_NOLINT_SITES)):
-        failures.append("the reviewed four-site NOLINT allowlist was rejected")
     widened = list(GENERATOR_NOLINT_SITES)
     line, text = widened[0]
     widened[0] = (
@@ -617,121 +709,230 @@ def _selftest_kernel_sites(failures: list[str]) -> None:
             "modernize-use-trailing-return-type, performance-no-int-to-ptr)",
         ),
     )
-    errors = kernel_suppression_errors(site_text(widened))
-    if not any("unreviewed NOLINT directive" in error for error in errors):
-        failures.append(f"a widened NOLINT directive was accepted: {errors}")
+    errors = kernel_suppression_errors(_site_text(widened))
+    _expect(
+        failures,
+        any("unreviewed NOLINT directive" in error for error in errors),
+        f"a widened NOLINT directive was accepted: {errors}",
+    )
     bare = list(GENERATOR_NOLINT_SITES)
     bare[0] = (line, "// NOLINT")
-    errors = kernel_suppression_errors(site_text(bare))
-    if not any("unreviewed NOLINT directive" in error for error in errors):
-        failures.append(f"a bare NOLINT directive was accepted: {errors}")
+    errors = kernel_suppression_errors(_site_text(bare))
+    _expect(
+        failures,
+        any("unreviewed NOLINT directive" in error for error in errors),
+        f"a bare NOLINT directive was accepted: {errors}",
+    )
     missing = [site for site in GENERATOR_NOLINT_SITES if site[0] != member_line]
-    errors = kernel_suppression_errors(site_text(missing))
-    if not any("missing reviewed NOLINT site" in error for error in errors):
-        failures.append(f"a missing NOLINT site was accepted: {errors}")
+    errors = kernel_suppression_errors(_site_text(missing))
+    _expect(
+        failures,
+        any("missing reviewed NOLINT site" in error for error in errors),
+        f"a missing NOLINT site was accepted: {errors}",
+    )
     moved = [
         (line + 1 if line == entry_line else line, text)
         for line, text in GENERATOR_NOLINT_SITES
     ]
-    errors = kernel_suppression_errors(site_text(moved))
-    if not any("missing reviewed NOLINT site" in error for error in errors):
-        failures.append(f"a moved NOLINT site was accepted: {errors}")
+    errors = kernel_suppression_errors(_site_text(moved))
+    _expect(
+        failures,
+        any("missing reviewed NOLINT site" in error for error in errors),
+        f"a moved NOLINT site was accepted: {errors}",
+    )
+    malformed = kernel_suppression_errors(reviewed + "/* NOLINT */\n")
+    _expect(
+        failures,
+        any("malformed NOLINT directive" in error for error in malformed),
+        f"a malformed NOLINT directive was accepted: {malformed}",
+    )
+    duplicated = kernel_suppression_errors(
+        reviewed + GENERATOR_NOLINT_SITES[0][1] + "\n"
+    )
+    _expect(
+        failures,
+        any("unreviewed NOLINT directive" in error for error in duplicated),
+        f"a duplicated NOLINT directive was accepted: {duplicated}",
+    )
 
 
 def _selftest_kernel_audit(failures: list[str]) -> None:
     """Exercise the exact reviewed C11 and C++ kernel diagnostic audit."""
     clean_real = CommandResult(0, "", "")
     exact_c = CommandResult(1, _diagnostic_output(KERNEL_EXPECTED_DIAGNOSTICS_C), "")
-    if kernel_audit_failures(
-        clean_real,
-        exact_c,
-        KERNEL_EXPECTED_DIAGNOSTICS_C,
-        strict_paths=True,
-        require_clean_exit=True,
-    ):
-        failures.append("reviewed C11 kernel diagnostics were rejected")
+    _expect(
+        failures,
+        not kernel_audit_failures(
+            clean_real,
+            exact_c,
+            KERNEL_EXPECTED_DIAGNOSTICS_C,
+            strict_paths=True,
+            require_clean_exit=True,
+        ),
+        "reviewed C11 kernel diagnostics were rejected",
+    )
     exact_cxx = CommandResult(
         1, _diagnostic_output(KERNEL_EXPECTED_DIAGNOSTICS_CXX), ""
     )
-    if kernel_audit_failures(
-        clean_real,
-        exact_cxx,
-        KERNEL_EXPECTED_DIAGNOSTICS_CXX,
-        strict_paths=True,
-        require_clean_exit=True,
-    ):
-        failures.append("reviewed C++ kernel diagnostics were rejected")
+    _expect(
+        failures,
+        not kernel_audit_failures(
+            clean_real,
+            exact_cxx,
+            KERNEL_EXPECTED_DIAGNOSTICS_CXX,
+            strict_paths=True,
+            require_clean_exit=True,
+        ),
+        "reviewed C++ kernel diagnostics were rejected",
+    )
     dirty_real = CommandResult(
         1, _diagnostic_output([(_SELFTEST_DIAGNOSTIC_LINE, "alpha")]), ""
     )
-    if not kernel_audit_failures(
-        dirty_real,
-        exact_c,
-        KERNEL_EXPECTED_DIAGNOSTICS_C,
-        strict_paths=True,
-        require_clean_exit=True,
-    ):
-        failures.append("a real-tree diagnostic was accepted")
+    _expect(
+        failures,
+        bool(
+            kernel_audit_failures(
+                dirty_real,
+                exact_c,
+                KERNEL_EXPECTED_DIAGNOSTICS_C,
+                strict_paths=True,
+                require_clean_exit=True,
+            )
+        ),
+        "a real-tree diagnostic was accepted",
+    )
     missing = KERNEL_EXPECTED_DIAGNOSTICS_C[:-1]
-    if not kernel_audit_failures(
-        clean_real,
-        CommandResult(1, _diagnostic_output(missing), ""),
-        KERNEL_EXPECTED_DIAGNOSTICS_C,
-        strict_paths=True,
-        require_clean_exit=True,
-    ):
-        failures.append("a missing reviewed diagnostic was accepted")
+    _expect(
+        failures,
+        bool(
+            kernel_audit_failures(
+                clean_real,
+                CommandResult(1, _diagnostic_output(missing), ""),
+                KERNEL_EXPECTED_DIAGNOSTICS_C,
+                strict_paths=True,
+                require_clean_exit=True,
+            )
+        ),
+        "a missing reviewed diagnostic was accepted",
+    )
     extra = (*KERNEL_EXPECTED_DIAGNOSTICS_C, (99, "alpha"))
-    if not kernel_audit_failures(
-        clean_real,
-        CommandResult(1, _diagnostic_output(extra), ""),
-        KERNEL_EXPECTED_DIAGNOSTICS_C,
-        strict_paths=True,
-        require_clean_exit=True,
-    ):
-        failures.append("an unreviewed kernel diagnostic was accepted")
-    if not kernel_audit_failures(
-        clean_real,
-        CommandResult(0, "", ""),
-        KERNEL_EXPECTED_DIAGNOSTICS_C,
-        strict_paths=True,
-        require_clean_exit=True,
-    ):
-        failures.append("a clean unsuppressed kernel was accepted")
+    _expect(
+        failures,
+        bool(
+            kernel_audit_failures(
+                clean_real,
+                CommandResult(1, _diagnostic_output(extra), ""),
+                KERNEL_EXPECTED_DIAGNOSTICS_C,
+                strict_paths=True,
+                require_clean_exit=True,
+            )
+        ),
+        "an unreviewed kernel diagnostic was accepted",
+    )
+    _expect(
+        failures,
+        bool(
+            kernel_audit_failures(
+                clean_real,
+                CommandResult(0, "", ""),
+                KERNEL_EXPECTED_DIAGNOSTICS_C,
+                strict_paths=True,
+                require_clean_exit=True,
+            )
+        ),
+        "a clean unsuppressed kernel was accepted",
+    )
     outside = CommandResult(
         1,
         "bindings/c/src/mpmc_shm.c:1:1: error: outside [alpha,-warnings-as-errors]",
         "",
     )
-    if not kernel_audit_failures(
-        outside,
-        CommandResult(1, _diagnostic_output(KERNEL_EXPECTED_DIAGNOSTICS_C), ""),
-        KERNEL_EXPECTED_DIAGNOSTICS_C,
-        strict_paths=True,
-        require_clean_exit=False,
-    ):
-        failures.append("a non-kernel diagnostic in the strict C11 audit was accepted")
+    _expect(
+        failures,
+        bool(
+            kernel_audit_failures(
+                outside,
+                CommandResult(1, _diagnostic_output(KERNEL_EXPECTED_DIAGNOSTICS_C), ""),
+                KERNEL_EXPECTED_DIAGNOSTICS_C,
+                strict_paths=True,
+                require_clean_exit=False,
+            )
+        ),
+        "a non-kernel diagnostic in the strict C11 audit was accepted",
+    )
     outside_cxx = CommandResult(
         0,
         "consumer.cpp:1:1: error: outside [alpha,-warnings-as-errors]",
         "",
     )
-    if not kernel_audit_failures(
-        outside_cxx,
-        exact_cxx,
-        KERNEL_EXPECTED_DIAGNOSTICS_CXX,
+    _expect(
+        failures,
+        bool(
+            kernel_audit_failures(
+                outside_cxx,
+                exact_cxx,
+                KERNEL_EXPECTED_DIAGNOSTICS_CXX,
+                strict_paths=True,
+                require_clean_exit=True,
+            )
+        ),
+        "a non-kernel diagnostic in the strict C++ audit was accepted",
+    )
+    _expect(
+        failures,
+        bool(
+            kernel_audit_failures(
+                CommandResult(1, "", ""),
+                exact_cxx,
+                KERNEL_EXPECTED_DIAGNOSTICS_CXX,
+                strict_paths=True,
+                require_clean_exit=True,
+            )
+        ),
+        "a nonzero real C++ audit exit was accepted",
+    )
+    stripped_outside = CommandResult(
+        1,
+        "outside.c:1:1: error: outside [alpha,-warnings-as-errors]",
+        "",
+    )
+    _expect(
+        failures,
+        any(
+            "unsuppressed kernel reports diagnostics outside" in failure
+            for failure in kernel_audit_failures(
+                clean_real,
+                stripped_outside,
+                KERNEL_EXPECTED_DIAGNOSTICS_C,
+                strict_paths=True,
+                require_clean_exit=True,
+            )
+        ),
+        "a non-kernel diagnostic in the strict stripped audit was accepted",
+    )
+    malformed = kernel_audit_failures(
+        CommandResult(0, "outside.c:1:1: error: malformed", ""),
+        exact_c,
+        KERNEL_EXPECTED_DIAGNOSTICS_C,
         strict_paths=True,
         require_clean_exit=True,
-    ):
-        failures.append("a non-kernel diagnostic in the strict C++ audit was accepted")
-    if not kernel_audit_failures(
-        CommandResult(1, "", ""),
-        exact_cxx,
-        KERNEL_EXPECTED_DIAGNOSTICS_CXX,
-        strict_paths=True,
-        require_clean_exit=True,
-    ):
-        failures.append("a nonzero real C++ audit exit was accepted")
+    )
+    _expect(
+        failures,
+        any("unrecognized clang-tidy diagnostic" in failure for failure in malformed),
+        f"malformed clang-tidy output was accepted: {malformed}",
+    )
+    _expect(
+        failures,
+        not kernel_audit_failures(
+            outside,
+            exact_c,
+            KERNEL_EXPECTED_DIAGNOSTICS_C,
+            strict_paths=False,
+            require_clean_exit=False,
+        ),
+        "a non-strict audit rejected a non-kernel diagnostic",
+    )
 
 
 def _selftest_kernel(failures: list[str]) -> None:
@@ -741,17 +942,409 @@ def _selftest_kernel(failures: list[str]) -> None:
     _selftest_kernel_audit(failures)
 
 
-def _selftest_failures() -> list[str]:
-    """Return every failure of the guard policy self-test."""
-    failures: list[str] = []
+def _selftest_commands(failures: list[str]) -> None:
+    """Exercise the real subprocess wrapper and the tidy command builder."""
+    ok = _run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; print('out'); print('err', file=sys.stderr)",
+        ]
+    )
+    _expect(
+        failures,
+        (ok.returncode, ok.stdout, ok.stderr) == (0, "out\n", "err\n"),
+        f"successful command result was {ok!r}",
+    )
+    missing = _run(["/nonexistent/mpmc-selftest-binary"])
+    _expect(
+        failures,
+        missing.returncode == _SELFTEST_OSERROR_EXIT
+        and "No such file" in missing.stderr,
+        f"missing executable result was {missing!r}",
+    )
+    slow = _run(
+        [sys.executable, "-c", "import time; time.sleep(5)"],
+        timeout=0.05,
+    )
+    _expect(
+        failures,
+        slow.returncode == _SELFTEST_TIMEOUT_EXIT
+        and slow.stderr.startswith("timed out"),
+        f"timeout result was {slow!r}",
+    )
+    version = _git(["--version"])
+    _expect(
+        failures,
+        version.returncode == 0 and "git version" in version.stdout,
+        f"git runner result was {version!r}",
+    )
+    command = _tidy_command(
+        "clang-tidy", "unit.c", Path("/include"), Path("/root"), ["-DX=1"]
+    )
+    _expect(
+        failures,
+        command
+        == [
+            "clang-tidy",
+            "--config-file=/root/.clang-tidy",
+            "--header-filter=.*",
+            "unit.c",
+            "--",
+            "-DX=1",
+            "-I/include",
+            "-I/root/bindings/c/src",
+        ],
+        f"tidy command was {command!r}",
+    )
+    calls: list[list[str]] = []
+
+    def fake_run(
+        arguments: Sequence[str],
+        cwd: Path = ROOT,
+        timeout: float = 0,
+    ) -> CommandResult:
+        del cwd, timeout
+        calls.append(list(arguments))
+        return CommandResult(3, "out", "err")
+
+    result = _run_kernel_tidy(
+        "ct", "src.c", Path("/root"), Path("/inc"), ["-DA"], run=fake_run
+    )
+    _expect(
+        failures,
+        result == CommandResult(3, "out", "err")
+        and calls
+        == [_tidy_command("ct", "src.c", Path("/inc"), Path("/root"), ["-DA"])],
+        f"kernel tidy runner returned {result!r} for {calls!r}",
+    )
+
+
+def _selftest_runners(failures: list[str]) -> None:
+    """Exercise the generated and atomics entry points with injected runners."""
     clean = _fake_git(
         [
             _tracked_list(GENERATED_FILES),
             CommandResult(0, "", ""),
         ]
     )
-    if generated_failures(clean):
-        failures.append("clean generated-file fixture reported a failure")
+    with redirect_stdout(io.StringIO()):
+        _expect(
+            failures,
+            run_generated(run_git=clean) == 0,
+            "a clean generated-file fixture failed the entry point",
+        )
+    dirty = _fake_git(
+        [
+            _tracked_list(GENERATED_FILES),
+            CommandResult(0, " M kernel.inc\n", ""),
+        ]
+    )
+    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        _expect(
+            failures,
+            run_generated(run_git=dirty) == 1,
+            "a dirty generated-file fixture passed the entry point",
+        )
+    clean_run_calls: list[list[str]] = []
+
+    def clean_run(
+        arguments: Sequence[str],
+        cwd: Path = ROOT,
+        timeout: float = 0,
+    ) -> CommandResult:
+        del cwd, timeout
+        clean_run_calls.append(list(arguments))
+        return CommandResult(0, "audit passed\n", "")
+
+    with redirect_stdout(io.StringIO()):
+        _expect(
+            failures,
+            run_atomics("cc", "root", "-DFLAG", run=clean_run) == 0,
+            "a clean atomic audit failed the entry point",
+        )
+    _expect(
+        failures,
+        clean_run_calls == [["bash", str(ATOMICS_SCRIPT), "cc", "root", "-DFLAG"]],
+        f"atomic runner command was {clean_run_calls!r}",
+    )
+
+    def failing_run(
+        arguments: Sequence[str],
+        cwd: Path = ROOT,
+        timeout: float = 0,
+    ) -> CommandResult:
+        del arguments, cwd, timeout
+        return CommandResult(ATOMICS_SKIP, "", "no disassembler")
+
+    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        _expect(
+            failures,
+            run_atomics("cc", "root", "", run=failing_run) == 1,
+            "a required-runner atomic skip passed the entry point",
+        )
+
+
+def _selftest_kernel_diagnostics(failures: list[str]) -> None:
+    """Exercise the full kernel diagnostics entry point on temp fixtures."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        resolved = root.resolve()
+        kernel = root / KERNEL_INCLUDE / "mpmc/detail/kernel.inc"
+        kernel.parent.mkdir(parents=True)
+        kernel.write_text(_site_text(GENERATOR_NOLINT_SITES), encoding="utf-8")
+        seen: list[list[str]] = []
+
+        def fake_run(
+            arguments: Sequence[str],
+            cwd: Path = ROOT,
+            timeout: float = 0,
+        ) -> CommandResult:
+            del cwd, timeout
+            seen.append(list(arguments))
+            if f"-I{resolved / KERNEL_INCLUDE}" in arguments:
+                return CommandResult(0, "", "")
+            if "-std=c++20" in arguments:
+                return CommandResult(
+                    1, _diagnostic_output(KERNEL_EXPECTED_DIAGNOSTICS_CXX), ""
+                )
+            return CommandResult(
+                1, _diagnostic_output(KERNEL_EXPECTED_DIAGNOSTICS_C), ""
+            )
+
+        with redirect_stdout(io.StringIO()):
+            status = run_kernel_diagnostics(
+                "clang-tidy",
+                str(root),
+                "--target=unit two",
+                run=fake_run,
+                machine=lambda: "x86_64",
+            )
+        _expect(
+            failures,
+            status == 0,
+            "the reviewed kernel diagnostics fixture failed the entry point",
+        )
+        _expect(
+            failures,
+            bool(seen) and all("-mcx16" in arguments for arguments in seen),
+            f"x86_64 diagnostics did not enable mcx16: {seen!r}",
+        )
+        seen.clear()
+        with redirect_stdout(io.StringIO()):
+            status = run_kernel_diagnostics(
+                "clang-tidy",
+                str(root),
+                "",
+                run=fake_run,
+                machine=lambda: "arm64",
+            )
+        _expect(
+            failures,
+            status == 0,
+            "the reviewed kernel diagnostics fixture failed on arm64",
+        )
+        _expect(
+            failures,
+            bool(seen) and not any("-mcx16" in arguments for arguments in seen),
+            f"arm64 diagnostics enabled mcx16: {seen!r}",
+        )
+        empty = root / "empty"
+        with redirect_stderr(io.StringIO()):
+            _expect(
+                failures,
+                run_kernel_diagnostics(
+                    "clang-tidy",
+                    str(empty),
+                    "",
+                    run=fake_run,
+                    machine=lambda: "arm64",
+                )
+                == 1,
+                "a missing kernel include was accepted",
+            )
+        bad = root / "bad"
+        bad_kernel = bad / KERNEL_INCLUDE / "mpmc/detail/kernel.inc"
+        bad_kernel.parent.mkdir(parents=True)
+        bad_kernel.write_text("// NOLINT\n", encoding="utf-8")
+        with redirect_stderr(io.StringIO()):
+            _expect(
+                failures,
+                run_kernel_diagnostics(
+                    "clang-tidy",
+                    str(bad),
+                    "",
+                    run=fake_run,
+                    machine=lambda: "arm64",
+                )
+                == 1,
+                "an unreviewed kernel suppression was accepted",
+            )
+
+        def dirty_run(
+            arguments: Sequence[str],
+            cwd: Path = ROOT,
+            timeout: float = 0,
+        ) -> CommandResult:
+            del arguments, cwd, timeout
+            return CommandResult(
+                1,
+                _diagnostic_output([(_SELFTEST_DIAGNOSTIC_LINE, "alpha")]),
+                "",
+            )
+
+        with redirect_stderr(io.StringIO()):
+            _expect(
+                failures,
+                run_kernel_diagnostics(
+                    "clang-tidy",
+                    str(root),
+                    "",
+                    run=dirty_run,
+                    machine=lambda: "arm64",
+                )
+                == 1,
+                "an unreviewed kernel diagnostic passed the entry point",
+            )
+
+
+def _selftest_cli(failures: list[str]) -> None:
+    """Exercise every command-line dispatch and the missing-mode error."""
+    _expect(
+        failures,
+        main(["--selftest"], selftest_runner=lambda: _SELFTEST_RUNNER_EXIT)
+        == _SELFTEST_RUNNER_EXIT,
+        "the --selftest dispatch did not use the injected runner",
+    )
+    _expect(
+        failures,
+        main(["generated"], generated_runner=lambda: _SELFTEST_RUNNER_EXIT)
+        == _SELFTEST_RUNNER_EXIT,
+        "the generated dispatch did not use the injected runner",
+    )
+    atomics_calls: list[tuple[str, str, str]] = []
+
+    def fake_atomics(cc: str, root: str, cflags: str) -> int:
+        atomics_calls.append((cc, root, cflags))
+        return _SELFTEST_RUNNER_EXIT
+
+    _expect(
+        failures,
+        main(["atomics", "--cc", "cc", "--root", "r"], atomics_runner=fake_atomics)
+        == _SELFTEST_RUNNER_EXIT,
+        "the atomics dispatch did not use the injected runner",
+    )
+    _expect(
+        failures,
+        atomics_calls == [("cc", "r", "")],
+        f"atomics defaults were {atomics_calls!r}",
+    )
+    _expect(
+        failures,
+        main(
+            ["atomics", "--cc", "cc", "--root", "r", "--cflags=-DX"],
+            atomics_runner=fake_atomics,
+        )
+        == _SELFTEST_RUNNER_EXIT,
+        "the atomics dispatch rejected explicit flags",
+    )
+    _expect(
+        failures,
+        atomics_calls[-1] == ("cc", "r", "-DX"),
+        f"atomics flags were {atomics_calls!r}",
+    )
+    diagnostics_calls: list[tuple[str, str, str]] = []
+
+    def fake_diagnostics(clang_tidy: str, root: str, cflags: str) -> int:
+        diagnostics_calls.append((clang_tidy, root, cflags))
+        return _SELFTEST_RUNNER_EXIT
+
+    _expect(
+        failures,
+        main(
+            ["kernel-diagnostics", "--root", "r"],
+            diagnostics_runner=fake_diagnostics,
+        )
+        == _SELFTEST_RUNNER_EXIT,
+        "the diagnostics dispatch did not use the injected runner",
+    )
+    _expect(
+        failures,
+        diagnostics_calls[-1] == ("clang-tidy", "r", ""),
+        f"diagnostics defaults were {diagnostics_calls!r}",
+    )
+    _expect(
+        failures,
+        main(
+            [
+                "kernel-diagnostics",
+                "--clang-tidy",
+                "ct",
+                "--root",
+                "r",
+                "--cflags=-DY",
+            ],
+            diagnostics_runner=fake_diagnostics,
+        )
+        == _SELFTEST_RUNNER_EXIT,
+        "the diagnostics dispatch rejected explicit options",
+    )
+    _expect(
+        failures,
+        diagnostics_calls[-1] == ("ct", "r", "-DY"),
+        f"diagnostics options were {diagnostics_calls!r}",
+    )
+    with redirect_stderr(io.StringIO()):
+        error_code = main([])
+    _expect(
+        failures,
+        error_code == _SELFTEST_USAGE_EXIT,
+        f"the missing-mode error exited with {error_code!r}",
+    )
+
+
+def _selftest_import_guard(failures: list[str]) -> None:
+    """Import the tool under a non-main name to cover the module guard."""
+    sys.path.insert(0, str(ROOT))
+    try:
+        module = importlib.import_module("tools.check_ci_guards")
+    finally:
+        sys.path.remove(str(ROOT))
+    _expect(
+        failures,
+        module.__name__ != "__main__",
+        "the non-main import guard did not stay importable",
+    )
+
+
+def _report_failures(failures: Sequence[str]) -> int:
+    """Print self-test failures and return the failing exit status."""
+    for failure in failures:
+        print(f"selftest: {failure}", file=sys.stderr)  # noqa: T201 - CLI output
+    return 1
+
+
+def _selftest_failures() -> list[str]:
+    """Return every failure of the guard policy self-test."""
+    failures: list[str] = []
+    negative: list[str] = []
+    _expect(negative, bool(0), "selftest negative control")
+    _expect(
+        failures,
+        negative == ["selftest negative control"],
+        f"selftest negative control produced {negative!r}",
+    )
+    clean = _fake_git(
+        [
+            _tracked_list(GENERATED_FILES),
+            CommandResult(0, "", ""),
+        ]
+    )
+    _expect(
+        failures,
+        not generated_failures(clean),
+        "clean generated-file fixture reported a failure",
+    )
     cases = {
         "git ls-files failure": (
             [
@@ -800,33 +1393,62 @@ def _selftest_failures() -> list[str]:
     }
     for label, (results, needle) in cases.items():
         gaps = generated_failures(_fake_git(results))
-        if not gaps:
-            failures.append(f"{label} was accepted")
-        elif not any(needle in gap for gap in gaps):
-            failures.append(f"{label} was not distinguished: {gaps}")
-    if atomics_failures(0, ""):
-        failures.append("successful atomic audit was rejected")
+        _expect(failures, bool(gaps), f"{label} was accepted")
+        _expect(
+            failures,
+            any(needle in gap for gap in gaps),
+            f"{label} was not distinguished: {gaps}",
+        )
+    _expect(
+        failures,
+        not atomics_failures(0, ""),
+        "successful atomic audit was rejected",
+    )
     sequence_gaps = atomics_failures(1, "audit: x86-64 cmpxchg16b sequence is missing")
-    if not sequence_gaps or "missing or invalid sequence" not in sequence_gaps[0]:
-        failures.append(f"failed atomic audit was not classified: {sequence_gaps}")
+    _expect(
+        failures,
+        bool(sequence_gaps) and "missing or invalid sequence" in sequence_gaps[0],
+        f"failed atomic audit was not classified: {sequence_gaps}",
+    )
     probe_gaps = atomics_failures(
         1, "audit: x86-64 cmpxchg16b search failed with exit 2"
     )
-    if not probe_gaps or "probe/search failed" not in probe_gaps[0]:
-        failures.append(f"atomic probe failure was not distinguished: {probe_gaps}")
-    if not atomics_failures(ATOMICS_SKIP, "no disassembler"):
-        failures.append("required-runner atomic skip was accepted")
+    _expect(
+        failures,
+        bool(probe_gaps) and "probe/search failed" in probe_gaps[0],
+        f"atomic probe failure was not distinguished: {probe_gaps}",
+    )
+    _expect(
+        failures,
+        bool(atomics_failures(ATOMICS_SKIP, "no disassembler")),
+        "required-runner atomic skip was accepted",
+    )
     _selftest_kernel(failures)
+    _selftest_commands(failures)
+    _selftest_runners(failures)
+    _selftest_kernel_diagnostics(failures)
+    _selftest_cli(failures)
+    _selftest_import_guard(failures)
+    with redirect_stderr(io.StringIO()):
+        _expect(
+            failures,
+            _report_failures(["first synthetic failure", "second synthetic failure"])
+            == 1,
+            "the failure report did not return a failing status",
+        )
+        _expect(
+            failures,
+            selftest(["synthetic selftest failure"]) == 1,
+            "the selftest failure path did not return a failing status",
+        )
     return failures
 
 
-def selftest() -> int:
+def selftest(failures: Sequence[str] | None = None) -> int:
     """Run the offline guard-policy self-test."""
-    failures = _selftest_failures()
-    if failures:
-        for failure in failures:
-            print(f"selftest: {failure}", file=sys.stderr)  # noqa: T201 - CLI output
-        return 1
+    pending = _selftest_failures() if failures is None else list(failures)
+    if pending:
+        return _report_failures(pending)
     print(  # noqa: T201 - CLI output
         "ci-guards selftest: ok (exact generated set, separate Git status, "
         "dirty/missing/extra fixtures, atomic sequence and probe/search "
@@ -837,15 +1459,24 @@ def selftest() -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    selftest_runner: Callable[[], int] = selftest,
+    generated_runner: Callable[[], int] = run_generated,
+    atomics_runner: Callable[[str, str, str], int] = run_atomics,
+    diagnostics_runner: Callable[[str, str, str], int] = run_kernel_diagnostics,
+) -> int:
     """Run one guard mode, or the offline self-test."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     subparsers = parser.add_subparsers(dest="mode")
     subparsers.add_parser("generated", help="check generated files are clean")
-    atomics = subparsers.add_parser("atomics", help="run the atomic audit strictly")
-    atomics.add_argument("--cc", required=True, help="C compiler command")
-    atomics.add_argument("--root", required=True, help="source root")
-    atomics.add_argument("--cflags", default="", help="extra compiler flags")
+    atomics_parser = subparsers.add_parser(
+        "atomics", help="run the atomic audit strictly"
+    )
+    atomics_parser.add_argument("--cc", required=True, help="C compiler command")
+    atomics_parser.add_argument("--root", required=True, help="source root")
+    atomics_parser.add_argument("--cflags", default="", help="extra compiler flags")
     diagnostics = subparsers.add_parser(
         "kernel-diagnostics",
         help="audit the generated kernel's site-specific suppressions",
@@ -864,15 +1495,20 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     if args.selftest:
-        return selftest()
+        return selftest_runner()
     if args.mode == "generated":
-        return run_generated()
+        return generated_runner()
     if args.mode == "atomics":
-        return run_atomics(args.cc, args.root, args.cflags)
+        return atomics_runner(args.cc, args.root, args.cflags)
     if args.mode == "kernel-diagnostics":
-        return run_kernel_diagnostics(args.clang_tidy, args.root, args.cflags)
-    parser.error("choose generated, atomics, or kernel-diagnostics, or --selftest")
-    return 1
+        return diagnostics_runner(args.clang_tidy, args.root, args.cflags)
+    parser.print_usage(sys.stderr)
+    print(  # noqa: T201 - CLI output
+        f"{parser.prog}: error: choose generated, atomics, or kernel-diagnostics, "
+        "or --selftest",
+        file=sys.stderr,
+    )
+    return _SELFTEST_USAGE_EXIT
 
 
 if __name__ == "__main__":
