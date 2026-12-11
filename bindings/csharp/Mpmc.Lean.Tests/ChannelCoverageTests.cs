@@ -101,6 +101,15 @@ public sealed class ChannelCoverageTests
         }
     }
 
+    /// <summary>Verifies the throwing connect path reports the native status.</summary>
+    [Test]
+    public void ConnectThrowsShmExceptionForInvalidNames()
+    {
+        ShmException failure = Assert.Throws<ShmException>(
+            () => ShmChannel.Connect(string.Empty, Options()))!;
+        Assert.That(failure.Status, Is.EqualTo(ShmStatus.InvalidName));
+    }
+
     /// <summary>Verifies corrupt native geometry closes the handle and reports corruption.</summary>
     [Test]
     public void ConnectRejectsCorruptNativeGeometry()

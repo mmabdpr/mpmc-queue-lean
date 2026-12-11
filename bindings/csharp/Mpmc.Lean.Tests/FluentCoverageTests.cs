@@ -71,6 +71,42 @@ public sealed class FluentCoverageTests
             .Take(1)
             .ForEachDisposition(0, static (_, _) => ShmDisposition.Ack);
         Assert.That(stateDisposition.Status, Is.EqualTo(ShmDrainStatus.Completed));
+
+        bool directTryInvoked = false;
+        Assert.That(channel.TrySend("a"u8).IsPublished, Is.True);
+        ShmDrainResult directTry = channel.Consume()
+            .AttemptBudget(1)
+            .TryForEachDisposition(_ =>
+            {
+                directTryInvoked = true;
+                return ShmDisposition.Ack;
+            });
+        Assert.That(directTryInvoked, Is.True);
+        Assert.That(directTry.Status, Is.EqualTo(ShmDrainStatus.AttemptBudget));
+
+        bool directBlockingInvoked = false;
+        Assert.That(channel.TrySend("b"u8).IsPublished, Is.True);
+        ShmDrainResult directBlocking = channel.Consume()
+            .AttemptBudget(1)
+            .ForEachDisposition(_ =>
+            {
+                directBlockingInvoked = true;
+                return ShmDisposition.Ack;
+            });
+        Assert.That(directBlockingInvoked, Is.True);
+        Assert.That(directBlocking.Status, Is.EqualTo(ShmDrainStatus.AttemptBudget));
+
+        bool directStateInvoked = false;
+        Assert.That(channel.TrySend("c"u8).IsPublished, Is.True);
+        ShmDrainResult directState = channel.Consume()
+            .AttemptBudget(1)
+            .ForEachDisposition(0, (_, _) =>
+            {
+                directStateInvoked = true;
+                return ShmDisposition.Ack;
+            });
+        Assert.That(directStateInvoked, Is.True);
+        Assert.That(directState.Status, Is.EqualTo(ShmDrainStatus.AttemptBudget));
     }
 
     /// <summary>Verifies the bounded recipe builders delegate to the base recipe.</summary>

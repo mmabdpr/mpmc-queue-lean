@@ -581,9 +581,7 @@ public sealed class ReservationSession : IDisposable
 
     private static ShmSendStatus MapReserveStatus(int status)
     {
-        return status == (int)ShmStatus.Ok
-            ? ShmSendStatus.Ok
-            : status is ((int)ShmStatus.Invalid) or ((int)ShmStatus.Forked)
+        return status is ((int)ShmStatus.Invalid) or ((int)ShmStatus.Forked)
             ? throw new InvalidOperationException($"unexpected native reserve status {(ShmStatus)status}")
             : ShmChannel.MapSendStatus(status);
     }
@@ -983,9 +981,7 @@ public sealed class ReceiveSession : IDisposable
 
     private static ShmReceiveStatus MapReceive(int status)
     {
-        return status == (int)ShmStatus.Ok
-            ? ShmReceiveStatus.Ok
-            : status == (int)ShmStatus.Invalid
+        return status == (int)ShmStatus.Invalid
             ? throw new InvalidOperationException("unexpected native receive status Invalid")
             : ShmChannel.MapReceiveStatus(status);
     }
