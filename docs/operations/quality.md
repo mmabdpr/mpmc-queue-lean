@@ -78,37 +78,58 @@ To write formatter changes locally, run `lake exe lean-fmt format` and
   summary says so; the hosted build remains the backstop. Podman is the
   default runtime, and an explicit `MPMC_CONTAINER_RUNTIME` may name podman or
   docker (image IDs are compared with the `sha256:` prefix normalized).
-- `tools/quality/linux_clang_tidy.sh` runs clang-tidy 18 against the same
-  Linux header model in that pinned `gcc:13` image. The image is a header
-  model, not a compiler: the official LLVM 18.1.8 Linux archive supplies
-  `clang-tidy`, its SHA-256 matches the Quality workflow pin, and it is
-  extracted once into `${MPMC_QUALITY_CACHE:-$HOME/.cache/mpmc-quality}`.
-  The cache is verified on every run, mounted read-only, and the lane runs
-  with `--network=none`, so later runs are offline. The x86_64 archive needs
-  the pinned jammy `libtinfo5` package; its data tarball is zstd-compressed, so
-  an amd64 host needs `zstd` to extract it once.
+- `tools/quality/linux_clang_tidy.sh` runs clang-tidy 18 with the Linux header
+  models. The analysis binary is the official LLVM 18.1.8 Linux archive; its
+  SHA-256 matches the Quality workflow pin, and it is extracted once into
+  `${MPMC_QUALITY_CACHE:-$HOME/.cache/mpmc-quality}`. The cache is verified on
+  every run, mounted read-only, and analysis runs with `--network=none`, so
+  later runs are offline. The x86_64 archive needs the pinned jammy
+  `libtinfo5` package; its data tarball is zstd-compressed, so an amd64 host
+  needs `zstd` to extract it once.
+- The primary header model is the pinned `gcc:13` image (Debian 12, glibc
+  2.36, GCC 13.5 libstdc++). glibc headers, Linux uapi headers, and libstdc++
+  come from the image, which is a header model rather than the analyzed
+  compiler.
 - The lane analyzes the GCC lane's translation-unit inventory plus the public
   header profiles and CBMC harnesses that `tools/clang_tidy.py` analyzes
   explicitly. Every tracked C/C++ source must be classified, and an empty
-  group is a hard failure. The first pass uses the reviewed `.clang-tidy` and
-  child profiles and fails on any diagnostic.
-- A second pass copies the first-party tree, removes every
+  group is a hard failure. The full-profile pass uses the reviewed
+  `.clang-tidy` and child profiles, runs on the primary model, and fails on
+  any diagnostic.
+- The `misc-include-cleaner` audit copies the first-party tree, removes every
   `misc-include-cleaner` NOLINT, reruns only that check, and requires the
   result to equal the reviewed `LINUX_INCLUDE_CLEANER_ALLOWLIST` imported from
   `tools/clang_tidy.py`. A new diagnostic, a stale entry, unparsable output,
   or a lost job fails closed, so a baseline cannot drift between the hosted
   and local lanes.
+- The audit runs against two header models: the primary Debian glibc 2.36
+  model and the hosted `C/C++ static analysis` runner's Ubuntu 24.04 glibc
+  2.39 model. libc versions move standard macros between headers (`AT_HWCAP`
+  moved to `<elf.h>` in glibc 2.37), so provider drift can be invisible on one
+  model and a diagnostic on the other.
+- The Ubuntu model is the exact `libc6-dev` 2.39-0ubuntu8.13 and
+  `linux-libc-dev` 6.8.0-90.91 packages for the host architecture, pinned by
+  version and SHA-256, downloaded once from Launchpad into the same cache,
+  and verified (including the `libc6` dependency and `__GLIBC_MINOR__` 39)
+  before use. It is extracted into the cache and mounted read-only. Only the
+  include-cleaner audit, not the full profile, is duplicated, which keeps the
+  extra cost to one parse per translation unit. A model that cannot be
+  prepared is a hard failure, never a skip.
+- A **first** run needs outbound access to `launchpad.net`, just as the LLVM
+  archive and the container image must be downloaded once. A machine with no
+  network access and an unpopulated cache cannot fetch these packages, so it
+  fails the gate hard rather than silently skipping the second model.
 - A host without a container runtime prints a visible skip (exit 77) and the
   final gate summary names the skipped Linux clang-tidy lane. The hosted
-  Linux static-analysis job remains the backstop. A changed image or tool
-  digest, an unreviewed clang-tidy version, an unreachable engine, or any
-  diagnostic is a hard failure.
-- The lane approximates the hosted job: the `gcc:13` image ships Debian 12
-  glibc 2.36 and libstdc++ 12 against the hosted Ubuntu 24.04 glibc 2.39
-  toolchain, and on arm64 it analyzes the baseline actions only, not the
-  separate `arm64-lse` Bazel configuration. The hosted
-  `Quality (source and config, Linux arm64)` job remains authoritative for
-  those differences.
+  Linux static-analysis job remains the backstop. A changed image, header
+  package, or tool digest, an unreviewed clang-tidy version, an unreachable
+  engine, or any diagnostic is a hard failure.
+- The lane approximates the hosted job: the primary model is Debian 12 glibc
+  2.36, the Ubuntu model supplies only the hosted libc and Linux uapi headers
+  while libstdc++ still comes from the `gcc:13` image, and on arm64 it
+  analyzes the baseline actions only, not the separate `arm64-lse` Bazel
+  configuration. The hosted `Quality (source and config, Linux arm64)` job
+  remains authoritative for those differences.
 - It runs the Rust advisory and REUSE gates, then checks shell, Actions, YAML,
   Starlark, Markdown, text, Python (including `PY` heredocs and `python3 -c`
   arguments in tracked shell inputs and workflows), TOML, every tracked CMake

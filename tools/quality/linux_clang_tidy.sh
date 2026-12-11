@@ -28,17 +28,31 @@
 # must be classified; an unclassified file or an empty group is a hard
 # failure.
 #
-# Two passes run.  The first uses the full `.clang-tidy` profile and fails on
-# any diagnostic.  The second copies the first-party tree, removes every
+# Two kinds of pass run.  The full `.clang-tidy` profile pass uses the
+# `gcc:13` image's Debian glibc 2.36 header model and fails on any diagnostic.
+# The audit pass copies the first-party tree, removes every
 # `misc-include-cleaner` NOLINT, runs only that check, and requires the result
 # to equal the reviewed LINUX_INCLUDE_CLEANER_ALLOWLIST imported from
-# tools/clang_tidy.py.  A new diagnostic, a stale entry, unparsable output, or
-# a lost job fails closed.
+# tools/clang_tidy.py.
 #
-# A host without a container runtime prints a visible skip and exits 77 (the
-# hosted Linux job remains the backstop).  A missing explicitly configured
-# runtime, an unreachable engine, a changed image, an unreviewed clang-tidy
-# version, or any diagnostic is a hard failure.
+# The audit runs twice: once against the same Debian model and once against
+# the hosted `C/C++ static analysis` runner's Ubuntu 24.04 glibc 2.39 headers.
+# libc versions move standard macros between headers: `AT_HWCAP` lives in
+# `<elf.h>` from glibc 2.37, while on 2.36 it arrived through the private
+# `<bits/auxv.h>` that `<sys/auxv.h>` pulled in, so a provider that is
+# invisible on the Debian model is a diagnostic on the runner.  The Ubuntu
+# model is prepared once on the host from the exact pinned `libc6-dev` and
+# `linux-libc-dev` packages, verified by SHA-256 and package version, and
+# mounted read-only.  Only the audit is duplicated, not the full profile: the
+# audit is the drift class and duplicating it costs one include-cleaner parse
+# per translation unit instead of a second full-profile run.
+#
+# A new diagnostic, a stale entry, unparsable output, a lost job, or a model
+# that cannot be prepared fails closed.  A host without a container runtime
+# prints a visible skip and exits 77 (the hosted Linux job remains the
+# backstop).  A missing explicitly configured runtime, an unreachable engine,
+# a changed image, an unreviewed clang-tidy version, a changed header package,
+# or any diagnostic is a hard failure.
 set -euo pipefail
 
 root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -57,6 +71,34 @@ image=docker.io/library/gcc:13
 image_index_digest=sha256:923dc680fad02d5dd652b722bd0db26a616aa017d6674389bcaa6141c2e0e872
 image_pull_ref=docker.io/library/gcc@$image_index_digest
 image_version_major=13
+
+# The hosted `C/C++ static analysis` job runs on Ubuntu 24.04 (glibc 2.39),
+# so the include-cleaner audit is also checked against those exact headers.
+# The two source packages are pinned by version and SHA-256 for each host
+# architecture; Launchpad keeps every published package version, so the URL is
+# immutable.  The amd64 packages come from the primary archive and the arm64
+# packages from ports, both through launchpad.net.  The model is extracted
+# once into the content-addressed cache and mounted read-only for the run.
+ubuntu_glibc_version=2.39-0ubuntu8.13
+ubuntu_kernel_version=6.8.0-90.91
+ubuntu_model_mount=/opt/ubuntu-24.04
+ubuntu_package_url=https://launchpad.net/ubuntu/+archive/primary/+files
+
+ubuntu_libc6_dev_sha_for_arch() {
+  case "$1" in
+    amd64) printf '%s' '130349d4f3ac508d349fcd822aa7b27516c27d21996e6fd1c448bc36741c2a49' ;;
+    arm64) printf '%s' '36fa41ee151b706365f87075c58a531d80dded104d453d1c4d1d759a2ccbf667' ;;
+    *) return 1 ;;
+  esac
+}
+
+ubuntu_linux_libc_dev_sha_for_arch() {
+  case "$1" in
+    amd64) printf '%s' '78ff166228204268ef886fe2e2ddfb4ba10251f3e680e4e22a6e80f69df6073b' ;;
+    arm64) printf '%s' 'dcc6710d700b125e311f415093a056dbfa6eeeeafe797dba6ef0f454cbe983e9' ;;
+    *) return 1 ;;
+  esac
+}
 
 llvm_amd64_asset=clang+llvm-18.1.8-x86_64-linux-gnu-ubuntu-18.04.tar.xz
 llvm_amd64_sha=54ec30358afcc9fb8aa74307db3046f5187f9fb89fb37064cdde906e062ebf36
@@ -270,6 +312,118 @@ fetch_pinned() {
   fail "could not download $url after 5 attempts"
 }
 
+# Read the package metadata from the pinned .deb.  dpkg-deb lives in the
+# analysis image, so the host needs no dpkg; the pinned package is hashed by
+# fetch_pinned before this runs.
+package_metadata() {
+  local deb=$1
+  "$runtime" run --rm --pull=never --network=none --security-opt label=disable \
+    -v "$deb:/package.deb:ro" "$image_ref" \
+    sh -c 'set -e; dpkg-deb -f /package.deb Package; dpkg-deb -f /package.deb Version; dpkg-deb -f /package.deb Depends 2>/dev/null || true'
+}
+
+# Unpack the .deb inside the image and stream the tree to the host, so the
+# cache is owned by the invoking user even with a rootful runtime.  The image
+# only writes to its own temporary directory.
+extract_package() {
+  local deb=$1 destination=$2
+  # shellcheck disable=SC2016  # the $(...) and $root run inside the container
+  "$runtime" run --rm --pull=never --network=none --security-opt label=disable \
+    -v "$deb:/package.deb:ro" "$image_ref" \
+    sh -c 'set -e; root=$(mktemp -d); trap "rm -rf \"$root\"" EXIT; dpkg-deb -x /package.deb "$root"; tar -C "$root" -cf - .' |
+    tar -C "$destination" -xf - ||
+    fail "could not extract $deb"
+}
+
+# Verify the extracted model on every run.  The directory name carries the
+# pinned versions and the marker records them; content probes prove the tree
+# is glibc 2.39 (not a partially written or swapped tree).  The source .deb
+# digests are verified on the fetch/unpack path, not here.
+verify_ubuntu_model() {
+  local dir=$1 marker
+  if [[ ! -f $dir/.mpmc-model ]]; then
+    fail "the Ubuntu header model at $dir has no version marker; remove it and rerun"
+  fi
+  marker=$(cat "$dir/.mpmc-model")
+  if [[ $marker != "libc6-dev=$ubuntu_glibc_version linux-libc-dev=$ubuntu_kernel_version" ]]; then
+    fail "the Ubuntu header model at $dir is marked '$marker', expected libc6-dev=$ubuntu_glibc_version linux-libc-dev=$ubuntu_kernel_version"
+  fi
+  if [[ ! -f $dir/usr/include/stdio.h || ! -f $dir/usr/include/elf.h ]]; then
+    fail "the Ubuntu header model at $dir is missing its libc headers"
+  fi
+  if ! grep -Eq '^[[:space:]]*#define[[:space:]]+__GLIBC__[[:space:]]+2$' \
+    "$dir/usr/include/features.h"; then
+    fail "the Ubuntu header model at $dir does not declare glibc 2.x"
+  fi
+  if ! grep -Eq '^[[:space:]]*#define[[:space:]]+__GLIBC_MINOR__[[:space:]]+39$' \
+    "$dir/usr/include/features.h"; then
+    fail "the Ubuntu header model at $dir is not glibc 2.39"
+  fi
+  if ! grep -Eq 'AT_HWCAP([^A-Za-z0-9_]|$)' "$dir/usr/include/elf.h"; then
+    fail "the Ubuntu header model at $dir does not provide AT_HWCAP from <elf.h>"
+  fi
+  if [[ ! -d $dir/usr/include/$gcc_triple/bits ]]; then
+    fail "the Ubuntu header model at $dir is missing the $gcc_triple headers"
+  fi
+}
+
+prepare_ubuntu_model() {
+  local dir=$1 work package version sha url deb metadata meta_package
+  local meta_version meta_depends spec
+  if [[ -d $dir ]]; then
+    verify_ubuntu_model "$dir"
+    return 0
+  fi
+  work=$dir.extract
+  rm -rf "$work"
+  mkdir -p "$work"
+  for spec in "libc6-dev:$ubuntu_glibc_version" "linux-libc-dev:$ubuntu_kernel_version"; do
+    package=${spec%%:*}
+    version=${spec#*:}
+    case $package in
+      libc6-dev) sha=$(ubuntu_libc6_dev_sha_for_arch "$host_arch") || sha= ;;
+      linux-libc-dev) sha=$(ubuntu_linux_libc_dev_sha_for_arch "$host_arch") || sha= ;;
+      *) fail "no Ubuntu package pin for $package" ;;
+    esac
+    if [[ -z $sha ]]; then
+      fail "no Ubuntu $package digest pin for $host_arch"
+    fi
+    url=$ubuntu_package_url/${package}_${version}_${host_arch}.deb
+    deb=$cache/${package}_${version}_${host_arch}.deb
+    fetch_pinned "$url" "$deb" "$sha"
+    if ! metadata=$(package_metadata "$deb"); then
+      fail "could not read the pinned $package package metadata"
+    fi
+    meta_package=$(printf '%s\n' "$metadata" | sed -n 1p)
+    meta_version=$(printf '%s\n' "$metadata" | sed -n 2p)
+    meta_depends=$(printf '%s\n' "$metadata" | sed -n 3p)
+    if [[ $meta_package != "$package" ]]; then
+      fail "$deb reports package '$meta_package', expected $package"
+    fi
+    if [[ $meta_version != "$version" ]]; then
+      fail "$deb reports version '$meta_version', expected $version"
+    fi
+    if [[ $package == libc6-dev ]]; then
+      case $meta_depends in
+        *"libc6 (= $version)"*) ;;
+        *) fail "$deb does not require libc6 (= $version), got '$meta_depends'" ;;
+      esac
+    fi
+    extract_package "$deb" "$work" || fail "could not extract $deb"
+  done
+  printf 'libc6-dev=%s linux-libc-dev=%s\n' \
+    "$ubuntu_glibc_version" "$ubuntu_kernel_version" >"$work/.mpmc-model"
+  verify_ubuntu_model "$work"
+  rm -rf "$dir"
+  mv "$work" "$dir"
+  verify_ubuntu_model "$dir"
+}
+
+ubuntu_model=$cache/ubuntu-24.04-glibc-$ubuntu_glibc_version-linux-$ubuntu_kernel_version-$host_arch
+prepare_ubuntu_model "$ubuntu_model"
+printf 'linux_clang_tidy: Ubuntu 24.04 glibc %s header model ready (%s)\n' \
+  "$ubuntu_glibc_version" "$ubuntu_model"
+
 case $host_arch in
   amd64)
     llvm_asset=$llvm_amd64_asset
@@ -460,7 +614,8 @@ if ((${#production_c[@]} == 0 || ${#harnesses[@]} == 0 ||
 fi
 
 mkdir -p "$workdir/jobs/main" "$workdir/jobs/audit" \
-  "$workdir/out/main" "$workdir/out/audit"
+  "$workdir/jobs/audit-ubuntu" "$workdir/out/main" "$workdir/out/audit" \
+  "$workdir/out/audit-ubuntu"
 
 if ! python3 tools/quality/linux_clang_tidy_audit.py --line-filter \
   >"$workdir/line-filter.json"; then
@@ -479,9 +634,10 @@ shell_quote() {
   printf "'%s'" "$1"
 }
 
-# Write one main-pass and one audit-pass job script.  The main pass uses the
-# reviewed profile selected exactly like tools/clang_tidy.py; the audit pass
-# always uses the root profile with only misc-include-cleaner enabled.
+# Write one main-pass and two audit-pass job scripts.  The main pass uses the
+# reviewed profile selected exactly like tools/clang_tidy.py; both audit passes
+# use the root profile with only misc-include-cleaner enabled, and the second
+# adds the pinned Ubuntu 24.04 include dirs for the hosted runner's model.
 add_job() {
   local main_config=$1 source=$2
   local label=$3
@@ -517,6 +673,22 @@ add_job() {
     # shellcheck disable=SC2016  # emit a literal command for the job script
     printf 'printf %%s "$?" >"$rc"\n'
   } >"$workdir/jobs/audit/$name.sh"
+  local ubuntu_quoted=() ubuntu_flag
+  for ubuntu_flag in "${ubuntu_audit_flags[@]}"; do
+    ubuntu_quoted+=("$(shell_quote "$ubuntu_flag")")
+  done
+  {
+    printf '#!/bin/sh\n'
+    printf 'log=%s\n' "$(shell_quote "/work/out/audit-ubuntu/$name.log")"
+    printf 'rc=%s\n' "$(shell_quote "/work/out/audit-ubuntu/$name.rc")"
+    # shellcheck disable=SC2016  # emit a literal command for the job script
+    printf '/opt/llvm/bin/clang-tidy %s %s --quiet %s -- %s %s >"$log" 2>&1\n' \
+      "$(shell_quote '--config-file=/repo/.clang-tidy')" \
+      "$(shell_quote '--checks=-*,misc-include-cleaner')" \
+      "$(shell_quote "$source")" "${quoted[*]}" "${ubuntu_quoted[*]}"
+    # shellcheck disable=SC2016  # emit a literal command for the job script
+    printf 'printf %%s "$?" >"$rc"\n'
+  } >"$workdir/jobs/audit-ubuntu/$name.sh"
   printf '%s\n' "$label" >"$workdir/jobs/main/$name.label"
 }
 
@@ -543,6 +715,14 @@ if [[ $image_arch == amd64 ]]; then
   platform_flags+=(-mcx16)
 fi
 toolchain_flags=("--gcc-install-dir=$gcc_install")
+# The include-cleaner audit's second model shadows the image's Debian glibc
+# headers with the pinned Ubuntu 24.04 headers.  `-isystem` paths precede the
+# compiler's default system include dirs, so every glibc header resolves to
+# the hosted runner's version while the gcc image still supplies libstdc++.
+ubuntu_audit_flags=(
+  -isystem "$ubuntu_model_mount/usr/include"
+  -isystem "$ubuntu_model_mount/usr/include/$gcc_triple"
+)
 
 c_include=(-I/src/bindings/c/include)
 c_src=(-I/src/bindings/c/src)
@@ -733,5 +913,20 @@ if ! python3 tools/quality/linux_clang_tidy_audit.py --check "$workdir/out/audit
   fail 'the include-cleaner audit does not match the reviewed Linux baseline'
 fi
 
-printf 'linux_clang_tidy: %d translation units passed the full profile and the include-cleaner audit\n' \
-  "$job_count"
+printf 'linux_clang_tidy: running the include-cleaner audit against the Ubuntu 24.04 glibc %s header model\n' \
+  "$ubuntu_glibc_version"
+"${container[@]}" -v "$ubuntu_model:$ubuntu_model_mount:ro" \
+  -v "$audit_copy:/src:ro" -v "$root:/repo:ro" -v "$workdir:/work" -w /src \
+  --env "MPMC_TIDY_JOBS=$jobs" "$image_ref" \
+  sh /work/run.sh /work/jobs/audit-ubuntu ||
+  fail 'the Ubuntu 24.04 include-cleaner pass failed to run'
+check_jobs audit-ubuntu "$job_count"
+
+if ! python3 tools/quality/linux_clang_tidy_audit.py --check \
+  "$workdir/out/audit-ubuntu" --copy-root /src \
+  --tool-version "$clang_tidy_version"; then
+  fail 'the include-cleaner audit does not match the reviewed Linux baseline on the Ubuntu 24.04 header model'
+fi
+
+printf 'linux_clang_tidy: %d translation units passed the full profile and the include-cleaner audit on the Debian glibc 2.36 and Ubuntu glibc %s header models\n' \
+  "$job_count" "$ubuntu_glibc_version"
