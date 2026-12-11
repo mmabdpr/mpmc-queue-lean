@@ -196,5 +196,7 @@ def main() -> None:
     print("record0 prefix:", document(0x0123456789ABCDEF, 0)[:32].hex())  # noqa: T201 - CLI output
 
 
-if __name__ == "__main__":
+# The measured gate runs this file as a script, so the import-only arc of the
+# entry guard cannot be exercised; the guard line itself is covered.
+if __name__ == "__main__":  # pragma: no branch
     main()

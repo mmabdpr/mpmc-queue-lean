@@ -21,9 +21,10 @@ expression, or a missing ShellCheck/shfmt executable.  A closing ``}}`` counts
 only outside a single-quoted expression string, so a quoted ``}}`` cannot end
 masking early and hide a dynamic script.  Non-composite action definitions have
 no inline shell and are ignored.  ``--selftest`` exercises extraction, default
-shells, expression masking, fully dynamic rejection, and the shell policy with
-in-memory fixtures and does not invoke either tool.  PyYAML is part of the
-hash-locked quality environment through the
+shells, expression masking, fully dynamic rejection, the shell policy, and the
+analyzer pipeline with in-memory fixtures, temporary fake analyzers, and git
+enumeration; it never invokes the real ShellCheck or shfmt.  PyYAML is part of
+the hash-locked quality environment through the
 pinned yamllint and reuse dependencies, so the gate does not add an unhashed
 runtime dependency.
 """
@@ -31,6 +32,8 @@ runtime dependency.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import re
 import shlex
 import shutil
@@ -39,9 +42,12 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 import yaml  # type: ignore[import-untyped]  # PyYAML ships no type information
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_PREFIX = ".github/workflows/"
@@ -457,8 +463,36 @@ def check_paths(paths: list[str], shellcheck: str, shfmt: str) -> list[str]:
     return failures
 
 
-def _selftest() -> None:
-    """Exercise extraction, defaults, masking, and shell policy without tools."""
+def _require(condition: object, message: str) -> None:
+    """Raise a shell error when one self-test condition does not hold."""
+    if not condition:
+        raise ShellError(message)
+
+
+def _expect_shell_error(action: Callable[[], object], label: str) -> None:
+    """Require one self-test action to fail with a shell error."""
+    try:
+        action()
+    except ShellError:
+        return
+    msg = f"selftest accepted {label}"
+    raise ShellError(msg)
+
+
+def _write_fake_tool(directory: Path, name: str, status: int, output: str) -> str:
+    """Write one executable fake analyzer and return its path."""
+    tool = directory / name
+    lines = ["#!/bin/sh"]
+    if output:
+        lines.append(f"printf '%s\\n' {shlex.quote(output)}")
+    lines.append(f"exit {status}")
+    tool.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    tool.chmod(0o755)
+    return str(tool)
+
+
+def _selftest_extraction() -> None:
+    """Exercise extraction, defaults, and the step/action shell policy."""
     workflow = {
         "jobs": {
             "build": {
@@ -477,6 +511,30 @@ def _selftest() -> None:
     )
     _require(extracted[0].step == "block", f"workflow step name is {extracted[0]!r}")
 
+    unnamed = {"jobs": {"build": {"steps": [{"run": "echo unnamed"}]}}}
+    unnamed_steps = workflow_steps(".github/workflows/selftest.yml", unnamed)
+    _require(
+        unnamed_steps[0].step == "<step 1>",
+        f"unnamed step is {unnamed_steps[0]!r}",
+    )
+
+    skipped = {
+        "jobs": {
+            "lint": {"runs-on": "ubuntu-24.04"},
+            "build": {"steps": [{"run": "echo kept"}]},
+        }
+    }
+    skipped_steps = workflow_steps(".github/workflows/selftest.yml", skipped)
+    _require(
+        [step.script for step in skipped_steps] == ["echo kept"],
+        f"job without steps returned {skipped_steps!r}",
+    )
+
+    mapping = _as_mapping({1: "ignored", "kept": "value"}, "fixture")
+    _require(mapping == {"kept": "value"}, f"mapping filter returned {mapping!r}")
+    _expect_shell_error(lambda: _as_mapping([], "fixture"), "a non-mapping document")
+    _expect_shell_error(lambda: _as_sequence("text", "fixture"), "a non-sequence value")
+
     defaults = {
         "defaults": {"run": {"shell": "bash -e {0}"}},
         "jobs": {
@@ -486,23 +544,39 @@ def _selftest() -> None:
             }
         },
     }
-    extracted = workflow_steps(".github/workflows/selftest.yml", defaults)
+    defaulted = workflow_steps(".github/workflows/selftest.yml", defaults)
     _require(
-        [step.script for step in extracted] == ["echo default\n"],
-        f"default-shell extraction returned {extracted!r}",
+        [step.script for step in defaulted] == ["echo default\n"],
+        f"default-shell extraction returned {defaulted!r}",
     )
+
+    for document in (
+        {"defaults": {"run": {}}, "jobs": {"build": {"steps": [{"run": "echo x"}]}}},
+        {"jobs": {"build": {"defaults": {}, "steps": [{"run": "echo x"}]}}},
+    ):
+        tolerant = workflow_steps(".github/workflows/selftest.yml", document)
+        _require(
+            [step.script for step in tolerant] == ["echo x"],
+            f"a defaults block without a shell was rejected: {tolerant!r}",
+        )
 
     action = {
         "runs": {
             "using": "composite",
-            "steps": [{"name": "install", "shell": "bash", "run": "echo hi\n"}],
+            "steps": [
+                {"uses": "actions/checkout@v4"},
+                {"name": "install", "shell": "bash", "run": "echo hi\n"},
+            ],
         }
     }
-    extracted = action_steps(".github/actions/selftest/action.yml", action)
-    _require(len(extracted) == 1, f"action extraction returned {extracted!r}")
+    action_extracted = action_steps(".github/actions/selftest/action.yml", action)
     _require(
-        extracted[0].job == "composite action",
-        f"action context is {extracted[0]!r}",
+        len(action_extracted) == 1,
+        f"action extraction returned {action_extracted!r}",
+    )
+    _require(
+        action_extracted[0].job == "composite action",
+        f"action context is {action_extracted[0]!r}",
     )
 
     non_composite = {"runs": {"using": "node20", "main": "index.js"}}
@@ -559,15 +633,12 @@ def _selftest() -> None:
             "unparsable default shell",
         ),
     )
-    for document, label in rejected:
-        try:
-            workflow_steps(".github/workflows/selftest.yml", document)
-        except ShellError:
-            continue
-        msg = f"selftest accepted {label}"
-        raise ShellError(msg)
+    for rejected_document, label in rejected:
 
-    _selftest_expressions()
+        def check_rejected(document: object = rejected_document) -> None:
+            workflow_steps(".github/workflows/selftest.yml", document)
+
+        _expect_shell_error(check_rejected, label)
 
 
 def _selftest_expressions() -> None:
@@ -586,6 +657,10 @@ def _selftest_expressions() -> None:
     _require(
         PLACEHOLDER.format(index=0) not in _restore_expressions(masked, originals),
         "restoration left a placeholder behind",
+    )
+    _require(
+        _restore_expressions("plain", ("${{ matrix.os }}",)) == "plain",
+        "restoration changed text without a placeholder",
     )
     _require(
         PLACEHOLDER_TOKEN.fullmatch(PLACEHOLDER.format(index=17)) is not None,
@@ -616,13 +691,10 @@ def _selftest_expressions() -> None:
         escaped_masked == PLACEHOLDER.format(index=0),
         f"escaped-quote expression masked to {escaped_masked!r}",
     )
-    try:
-        _mask_expressions("${{ inputs.script")
-    except ShellError:
-        pass
-    else:
-        msg = "selftest accepted an unterminated expression"
-        raise ShellError(msg)
+    _expect_shell_error(
+        lambda: _mask_expressions("${{ inputs.script"),
+        "an unterminated expression",
+    )
 
     def step(script: str) -> ShellStep:
         return ShellStep(
@@ -643,27 +715,346 @@ def _selftest_expressions() -> None:
     for script in fully_dynamic:
         fixture = step(script)
         masked, _ = _mask_expressions(fixture.script)
-        try:
-            _require_static_script(fixture, masked)
-        except ShellError:
-            continue
-        msg = f"selftest accepted a fully dynamic script {script!r}"
-        raise ShellError(msg)
+
+        def check_dynamic(
+            step_fixture: ShellStep = fixture, masked_script: str = masked
+        ) -> None:
+            _require_static_script(step_fixture, masked_script)
+
+        _expect_shell_error(check_dynamic, f"a fully dynamic script {script!r}")
     static_controls = (
         'echo "${{ matrix.os }}"',
         "echo hi # ${{ matrix.os }}",
-        "echo \"${{ inputs.script || '# }} fallback' }}\"",
+        "... && echo \"${{ inputs.script || '# }} fallback' }}\"",
     )
     for script in static_controls:
         fixture = step(script)
         masked, _ = _mask_expressions(fixture.script)
         _require_static_script(fixture, masked)
 
+    class _VanishingPlaceholder:
+        """Formatter that returns a different token on every call."""
 
-def _require(condition: object, message: str) -> None:
-    """Raise a shell error when one self-test condition does not hold."""
-    if not condition:
-        raise ShellError(message)
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def format(self, *, index: int) -> str:
+            self.calls += 1
+            return f"__VANISHING_{self.calls}_{index}__"
+
+    original_placeholder = globals()["PLACEHOLDER"]
+    try:
+        globals()["PLACEHOLDER"] = _VanishingPlaceholder()
+        _expect_shell_error(
+            lambda: _mask_expressions("echo ${{ matrix.os }}"),
+            "a vanished expression placeholder",
+        )
+    finally:
+        globals()["PLACEHOLDER"] = original_placeholder
+
+
+def _selftest_errors() -> None:
+    """Exercise unreadable inputs, missing tools, and diagnostic restoration."""
+    unmet = False
+    _expect_shell_error(
+        lambda: _require(unmet, "fixture requirement"),
+        "an unmet requirement",
+    )
+    _expect_shell_error(
+        lambda: _expect_shell_error(lambda: None, "a no-op"),
+        "the error-expectation helper",
+    )
+    with tempfile.TemporaryDirectory(prefix="mpmc-yaml-selftest.") as directory:
+        base = Path(directory)
+        valid = base / "valid.yml"
+        valid.write_text("jobs: {}\n", encoding="utf-8")
+        document = _read_yaml(valid)
+        _require(document == {"jobs": {}}, f"valid YAML read {document!r}")
+        _expect_shell_error(
+            lambda: _read_yaml(base / "missing.yml"),
+            "an unreadable YAML file",
+        )
+        malformed = base / "malformed.yml"
+        malformed.write_text("jobs: [\n", encoding="utf-8")
+        _expect_shell_error(lambda: _read_yaml(malformed), "malformed YAML")
+
+        status, output = _run_tool(
+            [
+                sys.executable,
+                "-c",
+                "import sys; print('out'); print('err', file=sys.stderr)",
+            ]
+        )
+        _require(
+            (status, output) == (0, "out\nerr\n"),
+            f"analyzer run returned {(status, output)!r}",
+        )
+        _expect_shell_error(
+            lambda: _run_tool([str(base / "missing-tool")]),
+            "a missing analyzer",
+        )
+
+        fixture = ShellStep(
+            path=".github/workflows/a b.yml",
+            job="build",
+            step="fixture",
+            script="echo x",
+        )
+        script_path = _script_path(base, fixture, 3)
+        _require(
+            script_path == base / "003-.github_workflows_a_b.yml.sh",
+            f"script path is {script_path!r}",
+        )
+
+
+def _selftest_check_step() -> None:
+    """Exercise one script check with fake analyzers that pass and fail."""
+    with tempfile.TemporaryDirectory(prefix="mpmc-yaml-selftest.") as directory:
+        base = Path(directory)
+        shellcheck_ok = _write_fake_tool(base, "shellcheck-ok", 0, "")
+        shfmt_ok = _write_fake_tool(base, "shfmt-ok", 0, "")
+        shellcheck_bad = _write_fake_tool(
+            base,
+            "shellcheck-bad",
+            1,
+            "SC000 __MPMC_GITHUB_EXPRESSION_0__",
+        )
+        shfmt_bad = _write_fake_tool(
+            base,
+            "shfmt-bad",
+            1,
+            "format __MPMC_GITHUB_EXPRESSION_0__",
+        )
+        fixture = ShellStep(
+            path=".github/workflows/selftest.yml",
+            job="build",
+            step="fixture",
+            script='echo "${{ matrix.os }}"',
+        )
+        _require(
+            check_step(fixture, 0, base, shellcheck_ok, shfmt_ok) == [],
+            "a passing script was rejected",
+        )
+        newline_fixture = ShellStep(
+            path=".github/workflows/selftest.yml",
+            job="build",
+            step="fixture",
+            script="echo ok\n",
+        )
+        _require(
+            check_step(newline_fixture, 1, base, shellcheck_ok, shfmt_ok) == [],
+            "a script with a trailing newline was rejected",
+        )
+        failures = check_step(fixture, 2, base, shellcheck_bad, shfmt_bad)
+        expected_diagnostics = 2
+        _require(
+            len(failures) == expected_diagnostics,
+            f"failing analyzers returned {failures!r}",
+        )
+        _require(
+            "shfmt rejected the inline script" in failures[0]
+            and "${{ matrix.os }}" in failures[0],
+            f"shfmt diagnostic was {failures[0]!r}",
+        )
+        _require(
+            "ShellCheck rejected the inline script" in failures[1]
+            and "${{ matrix.os }}" in failures[1],
+            f"ShellCheck diagnostic was {failures[1]!r}",
+        )
+
+
+def _selftest_tracked_paths() -> None:
+    """Exercise git enumeration and its failure paths."""
+    tracked = tracked_paths()
+    _require(
+        "tools/check_yaml_shell.py" in tracked,
+        "tracked_paths omitted the checker",
+    )
+    original_run = subprocess.run
+
+    def failing_run(*_args: object, **_kwargs: object) -> object:
+        msg = "git is unavailable"
+        raise OSError(msg)
+
+    def rejected_run(
+        *_args: object, **_kwargs: object
+    ) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess([], 1, b"", b"git exploded")
+
+    def require_rejected() -> None:
+        try:
+            tracked_paths()
+        except ShellError as error:
+            _require("git exploded" in str(error), f"git failure was {error!r}")
+            return
+        msg = "selftest accepted a failed git listing"
+        raise ShellError(msg)
+
+    try:
+        globals()["subprocess"].run = failing_run
+        _expect_shell_error(tracked_paths, "a missing git executable")
+        globals()["subprocess"].run = rejected_run
+        require_rejected()
+        globals()["subprocess"].run = original_run
+        _expect_shell_error(require_rejected, "a successful git listing")
+    finally:
+        globals()["subprocess"].run = original_run
+
+
+def _selftest_paths() -> None:
+    """Exercise path selection and whole-file extraction with temporary inputs."""
+    original_root = globals()["ROOT"]
+    with tempfile.TemporaryDirectory(prefix="mpmc-yaml-selftest.") as directory:
+        base = Path(directory)
+        (base / ".github/workflows").mkdir(parents=True)
+        (base / ".github/actions/fixture").mkdir(parents=True)
+        (base / ".github/actions/empty").mkdir(parents=True)
+        (base / ".github/actions/node").mkdir(parents=True)
+        (base / ".github/workflows/fixture.yml").write_text(
+            "jobs:\n  build:\n    steps:\n      - run: echo hi\n",
+            encoding="utf-8",
+        )
+        (base / ".github/actions/fixture/action.yml").write_text(
+            "runs:\n  using: composite\n  steps:\n"
+            "    - shell: bash\n      run: echo hi\n",
+            encoding="utf-8",
+        )
+        (base / ".github/actions/empty/action.yml").write_text(
+            "runs:\n  using: composite\n  steps:\n    - uses: actions/checkout@v4\n",
+            encoding="utf-8",
+        )
+        (base / ".github/actions/node/action.yml").write_text(
+            "runs:\n  using: node20\n  main: index.js\n",
+            encoding="utf-8",
+        )
+        (base / ".github/workflows/empty.yml").write_text(
+            "jobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n",
+            encoding="utf-8",
+        )
+        shellcheck = _write_fake_tool(base, "shellcheck", 0, "")
+        shfmt = _write_fake_tool(base, "shfmt", 0, "")
+        names = [
+            ".github/workflows/fixture.yml",
+            ".github/actions/fixture/action.yml",
+            ".github/actions/node/action.yml",
+        ]
+        globals()["ROOT"] = base
+        try:
+            _require(
+                check_paths(names, shellcheck, shfmt) == [],
+                "passing inputs produced failures",
+            )
+            _expect_shell_error(
+                lambda: check_paths([".github/workflows/empty.yml"], shellcheck, shfmt),
+                "a workflow with no run script",
+            )
+            _expect_shell_error(
+                lambda: check_paths(
+                    [".github/actions/empty/action.yml"], shellcheck, shfmt
+                ),
+                "a composite action with no run script",
+            )
+            _expect_shell_error(
+                lambda: check_paths(
+                    [".github/actions/node/action.yml"], shellcheck, shfmt
+                ),
+                "a path list with no inline scripts",
+            )
+        finally:
+            globals()["ROOT"] = original_root
+
+    _require(_workflow_input(".github/workflows/fixture.yml"), "workflow path rejected")
+    _require(not _workflow_input("docs/config.yml"), "non-workflow path accepted")
+    _require(
+        _action_input(".github/actions/fixture/action.yml"), "action path rejected"
+    )
+    _require(
+        not _action_input(".github/actions/fixture/index.js"), "non-action accepted"
+    )
+
+
+def _selftest_run() -> None:
+    """Exercise the top-level run policy with patched discovery and analyzers."""
+    original_which = shutil.which
+    original_tracked = globals()["tracked_paths"]
+    original_check_paths = globals()["check_paths"]
+    original_run = globals()["_run"]
+
+    def missing_tool(_name: str) -> None:
+        return None
+
+    def present_tool(name: str) -> str:
+        return f"/fixture/{name}"
+
+    def no_tracked_paths() -> list[str]:
+        return []
+
+    def required_paths() -> list[str]:
+        return list(REQUIRED_INPUTS)
+
+    def no_failures(_paths: list[str], _shellcheck: str, _shfmt: str) -> list[str]:
+        return []
+
+    def fixture_failures(_paths: list[str], _shellcheck: str, _shfmt: str) -> list[str]:
+        return ["fixture failure"]
+
+    def failing_run(_options: argparse.Namespace) -> str:
+        msg = "fixture failure"
+        raise ShellError(msg)
+
+    try:
+        globals()["shutil"].which = missing_tool
+        _expect_shell_error(
+            lambda: _run(argparse.Namespace(selftest=False)),
+            "missing analyzers",
+        )
+
+        globals()["shutil"].which = present_tool
+        globals()["tracked_paths"] = no_tracked_paths
+        _expect_shell_error(
+            lambda: _run(argparse.Namespace(selftest=False)),
+            "missing required inputs",
+        )
+
+        globals()["tracked_paths"] = required_paths
+        globals()["check_paths"] = fixture_failures
+        _expect_shell_error(
+            lambda: _run(argparse.Namespace(selftest=False)),
+            "analyzer failures",
+        )
+
+        globals()["check_paths"] = no_failures
+        message = _run(argparse.Namespace(selftest=False))
+        _require(
+            message
+            == f"yaml-shell: checked {len(REQUIRED_INPUTS)} workflow/action files",
+            f"run message was {message!r}",
+        )
+
+        globals()["_run"] = failing_run
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            _require(main([]) == 1, "the CLI accepted a failure")
+        _require(
+            "fixture failure" in stderr.getvalue(),
+            f"CLI error was {stderr.getvalue()!r}",
+        )
+    finally:
+        globals()["shutil"].which = original_which
+        globals()["tracked_paths"] = original_tracked
+        globals()["check_paths"] = original_check_paths
+        globals()["_run"] = original_run
+
+
+def _selftest() -> None:
+    """Exercise extraction, masking, diagnostics, and the analyzer pipeline."""
+    _selftest_extraction()
+    _selftest_expressions()
+    _selftest_errors()
+    _selftest_check_step()
+    _selftest_tracked_paths()
+    _selftest_paths()
+    _selftest_run()
 
 
 def _run(options: argparse.Namespace) -> str:
@@ -712,5 +1103,7 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-if __name__ == "__main__":
+# The measured gate runs this file as a script, so the import-only arc of the
+# entry guard cannot be exercised; the guard line itself is covered.
+if __name__ == "__main__":  # pragma: no branch
     raise SystemExit(main())

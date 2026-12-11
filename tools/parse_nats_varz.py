@@ -16,11 +16,28 @@ Usage: ``curl -fsS http://127.0.0.1:8222/varz | parse_nats_varz.py``.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import sys
+import tempfile
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 _SELFTEST_IN_MSGS = 42
+_REJECTED_DOCUMENTS = {
+    "missing in_msgs": "{}",
+    "string in_msgs": '{"in_msgs": "42"}',
+    "boolean in_msgs": '{"in_msgs": true}',
+    "negative in_msgs": '{"in_msgs": -1}',
+    "fractional in_msgs": '{"in_msgs": 42.0}',
+    "null in_msgs": '{"in_msgs": null}',
+    "malformed JSON": '{"in_msgs":',
+    "non-object document": "[42]",
+}
 
 
 class VarzError(Exception):
@@ -61,7 +78,23 @@ def read_document(path: str | None) -> str:
         raise VarzError(msg) from error
 
 
-def _selftest() -> int:
+def _require(condition: object, message: str) -> None:
+    """Raise a self-test failure when one condition does not hold."""
+    if not condition:
+        raise VarzError(message)
+
+
+def _expect_varz_error(action: Callable[[], object], label: str) -> None:
+    """Require one fixture action to fail with a NATS /varz error."""
+    try:
+        action()
+    except VarzError:
+        return
+    msg = f"selftest accepted {label}"
+    raise VarzError(msg)
+
+
+def _document_failures() -> list[str]:
     """Exercise the accepted and rejected response shapes."""
     failures: list[str] = []
     accepted = {"in_msgs": _SELFTEST_IN_MSGS}
@@ -70,31 +103,128 @@ def _selftest() -> int:
             failures.append("valid in_msgs response returned the wrong value")
     except VarzError as error:
         failures.append(f"valid in_msgs response was rejected: {error}")
-    rejected = {
-        "missing in_msgs": "{}",
-        "string in_msgs": '{"in_msgs": "42"}',
-        "boolean in_msgs": '{"in_msgs": true}',
-        "negative in_msgs": '{"in_msgs": -1}',
-        "fractional in_msgs": '{"in_msgs": 42.0}',
-        "null in_msgs": '{"in_msgs": null}',
-        "malformed JSON": '{"in_msgs":',
-        "non-object document": "[42]",
-    }
-    for label, text in rejected.items():
+    for label, text in _REJECTED_DOCUMENTS.items():
         try:
             parse_in_msgs(text)
         except VarzError:
             continue
         failures.append(f"{label} was accepted")
+    return failures
+
+
+def _report_failures(failures: list[str]) -> int:
+    """Print self-test failures, or the success message when none remain."""
     if failures:
         for failure in failures:
             print(f"selftest: {failure}", file=sys.stderr)  # noqa: T201 - CLI output
         return 1
     print(  # noqa: T201 - CLI output
         "nats-varz selftest: ok (valid in_msgs, missing/string/bool/negative/"
-        "fractional/null values, malformed JSON, non-object document)"
+        "fractional/null values, malformed JSON, non-object document, CLI)"
     )
     return 0
+
+
+def _selftest_failure_paths() -> None:
+    """Prove the self-test detects wrong values and reports failures."""
+    original_parse = globals()["parse_in_msgs"]
+    try:
+
+        def wrong_value(_text: str) -> int:
+            return 0
+
+        globals()["parse_in_msgs"] = wrong_value
+        failures = _document_failures()
+        _require(
+            len(failures) == 1 + len(_REJECTED_DOCUMENTS),
+            f"wrong-value failures were {failures!r}",
+        )
+        _require(
+            failures[0] == "valid in_msgs response returned the wrong value",
+            f"the wrong-value failure was {failures[0]!r}",
+        )
+
+        def raising_parse(_text: str) -> int:
+            msg = "fixture failure"
+            raise VarzError(msg)
+
+        globals()["parse_in_msgs"] = raising_parse
+        failures = _document_failures()
+        _require(
+            failures == ["valid in_msgs response was rejected: fixture failure"],
+            f"rejection failures were {failures!r}",
+        )
+
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            _require(_report_failures(["fixture failure"]) == 1, "report status")
+        _require(
+            stderr.getvalue() == "selftest: fixture failure\n",
+            f"failure report was {stderr.getvalue()!r}",
+        )
+
+        unmet = False
+        _expect_varz_error(
+            lambda: _require(unmet, "fixture requirement"),
+            "an unmet requirement",
+        )
+        _expect_varz_error(
+            lambda: _expect_varz_error(lambda: None, "a no-op"),
+            "the error-expectation helper",
+        )
+    finally:
+        globals()["parse_in_msgs"] = original_parse
+
+
+def _selftest_cli() -> None:
+    """Exercise the stdin, file, and rejected command-line paths."""
+    original_stdin = sys.stdin
+    try:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            sys.stdin = io.StringIO('{"in_msgs": 7}')
+            _require(main([]) == 0, "the stdin CLI failed")
+        _require(stdout.getvalue() == "7\n", f"stdin output was {stdout.getvalue()!r}")
+
+        with tempfile.TemporaryDirectory(prefix="mpmc-varz-selftest.") as directory:
+            path = Path(directory) / "varz.json"
+            path.write_text('{"in_msgs": 9}', encoding="utf-8")
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                _require(main(["--file", str(path)]) == 0, "the file CLI failed")
+            _require(
+                stdout.getvalue() == "9\n",
+                f"file output was {stdout.getvalue()!r}",
+            )
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                _require(
+                    main(["--file", str(Path(directory) / "missing.json")]) == 1,
+                    "a missing file was accepted",
+                )
+            _require(
+                "could not read NATS /varz response" in stderr.getvalue(),
+                f"missing-file error was {stderr.getvalue()!r}",
+            )
+
+        sys.stdin = io.StringIO('{"in_msgs": -1}')
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            _require(main([]) == 1, "a negative counter was accepted")
+        _require(
+            "negative" in stderr.getvalue(),
+            f"negative-counter error was {stderr.getvalue()!r}",
+        )
+    finally:
+        sys.stdin = original_stdin
+
+
+def _selftest() -> int:
+    """Exercise the accepted and rejected response shapes."""
+    failures = _document_failures()
+    _selftest_failure_paths()
+    _selftest_cli()
+    return _report_failures(failures)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -121,5 +251,7 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-if __name__ == "__main__":
+# The measured gate runs this file as a script, so the import-only arc of the
+# entry guard cannot be exercised; the guard line itself is covered.
+if __name__ == "__main__":  # pragma: no branch
     raise SystemExit(main())
