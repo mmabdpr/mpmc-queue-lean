@@ -1937,12 +1937,15 @@ static void test_validate_shm_fd_edges(void) {
   close(descriptor);
 }
 
+static int create_exclusive_shm(const char *name) {
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_EXCL
+  return shm_open(name, O_RDWR | O_CREAT | O_EXCL, TEST_MODE_FILE_PRIVATE);
+}
+
 static void test_open_existing_cloexec_failure(void) {
   char name[TEST_BUFFER_BYTES];
   (void)snprintf(name, sizeof(name), "/mpmc-internals-%ld", (long)getpid());
-  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to O_EXCL
-  int descriptor =
-      shm_open(name, O_RDWR | O_CREAT | O_EXCL, TEST_MODE_FILE_PRIVATE);
+  int descriptor = create_exclusive_shm(name);
   CHECK(descriptor >= 0);
   if (descriptor >= 0) {
     close(descriptor);

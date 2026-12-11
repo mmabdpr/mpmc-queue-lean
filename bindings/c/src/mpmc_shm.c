@@ -1378,6 +1378,7 @@ static mpmc_shm_status mpmc_shm_format_into(char *out, size_t cap,
                                             const char *format, ...) {
   va_list args = {0};
   va_start(args, format);
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): the size is bounded by cap and a truncated or failed conversion is rejected; Annex-K _s variants do not exist on the supported platforms
   int count = (vsnprintf)(out, cap, format, args);
   va_end(args);
   if (count < 0) {
