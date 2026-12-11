@@ -14,8 +14,11 @@ selftest.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import re
+import runpy
 import sys
 import tempfile
 from dataclasses import dataclass, field
@@ -1037,7 +1040,602 @@ def _assert_repository_policy() -> None:
     )
 
 
+def _assert_record_merge() -> None:
+    left = FileCoverage(lines={1: 1, 2: 0}, branches={(1, 0, 0): 0})
+    left.cobertura_branches_covered = 1
+    left.cobertura_branches_total = 2
+    right = FileCoverage(lines={2: 3, 3: 0}, branches={(1, 0, 0): 5})
+    right.cobertura_branches_covered = 3
+    right.cobertura_branches_total = 4
+    left.merge(right)
+    _require(
+        condition=left.lines == {1: 1, 2: 3, 3: 0},
+        message=f"merge changed line hits: {left.lines}",
+    )
+    _require(
+        condition=left.branches == {(1, 0, 0): 5},
+        message=f"merge changed branch hits: {left.branches}",
+    )
+    _require(
+        condition=(
+            left.cobertura_branches_covered,
+            left.cobertura_branches_total,
+        )
+        == (3, 4),
+        message="merge did not keep the maximum Cobertura branch totals",
+    )
+
+
+def _assert_path_edges(root: Path) -> None:
+    _require(
+        condition=_trim_absolute_path("/etc/hosts", root) is None,
+        message="absolute path outside the root was accepted",
+    )
+    _require(
+        condition=not _is_exact_first_party_c_path("/abs/bindings/c/src/widget.c"),
+        message="absolute first-party path was accepted",
+    )
+    _require(
+        condition=not _is_exact_first_party_c_path(
+            "bindings/c/src/../src/widget.c",
+        ),
+        message="parent traversal first-party path was accepted",
+    )
+    _require(
+        condition=_first_party_c_path("bindings/c/src/absent.c", root) is None,
+        message="missing first-party path was accepted",
+    )
+    escape = root / "bindings/c/src/escape.c"
+    escape.symlink_to("/etc/hosts")
+    _require(
+        condition=_first_party_c_path("bindings/c/src/escape.c", root) is None,
+        message="symlink escape was accepted as a first-party path",
+    )
+
+
+def _assert_lcov_edges(root: Path) -> None:
+    report = root / "edges.info"
+    report.write_text(
+        "TN:no-record\n"
+        "DA:1,1\n"
+        "SF:/etc/hosts\n"
+        "DA:1,1\n"
+        f"SF:{root}/bindings/c/src/widget.c\n"
+        "DA:1\n"
+        "BRDA:2,0,0\n"
+        "DA:2,0\n"
+        "BRDA:2,0,0,-\n"
+        "TN:other\n"
+        "end_of_record\n"
+        "DA:3,1\n",
+        encoding="utf-8",
+    )
+    records = parse_lcov(report, root)
+    _require(
+        condition=sorted(records) == ["bindings/c/src/widget.c"],
+        message=f"edge lcov paths: {sorted(records)}",
+    )
+    coverage = records["bindings/c/src/widget.c"]
+    _require(
+        condition=coverage.lines == {2: 0},
+        message=f"edge lcov lines: {coverage.lines}",
+    )
+    _require(
+        condition=coverage.branches == {(2, 0, 0): -1},
+        message=f"edge lcov branch misses: {coverage.branches}",
+    )
+
+
+def _assert_cobertura_edges(root: Path) -> None:
+    widget = f"{root}/bindings/c/src/widget.c"
+    report = root / "edges.xml"
+    report.write_text(
+        "<coverage><sources>"
+        "<source>/outside</source>"
+        f"<source>{root}</source>"
+        "</sources><packages><package><classes>"
+        f'<class name="Attrs" filename="{widget}"><lines>'
+        "<unexpected/>"
+        '<line number="1" hits="1" branch="true" extra="x" '
+        'condition-coverage="50% (1/2)" />'
+        '<line number="1" hits="1" />'
+        "</lines></class>"
+        f'<class filename="{widget}"><methods/></class>'
+        f'<class filename="{widget}"><lines>'
+        "<unexpected/>"
+        '<line hits="0" />'
+        '<line number="2" hits="0" />'
+        '<line number="3" extra="x" />'
+        '<line number="4" hits="0" condition-coverage="bogus" extra="y" />'
+        "</lines></class>"
+        '<class filename="relative-missing.c"><lines>'
+        '<line number="7" hits="0" />'
+        "</lines></class>"
+        '<class filename="/etc/hosts"><lines>'
+        '<line number="1" hits="1" />'
+        "</lines></class>"
+        '<class name="NoFilename"><lines>'
+        '<line number="1" hits="1" />'
+        "</lines></class>"
+        '<class filename="../outside.c"><lines>'
+        '<line number="1" hits="1" />'
+        "</lines></class>"
+        "</classes></package></packages></coverage>",
+        encoding="utf-8",
+    )
+    records = parse_cobertura(report, root)
+    _require(
+        condition=sorted(records)
+        == [
+            "bindings/c/src/widget.c",
+            "relative-missing.c",
+        ],
+        message=f"edge cobertura paths: {sorted(records)}",
+    )
+    coverage = records["bindings/c/src/widget.c"]
+    _require(
+        condition=coverage.lines == {1: 1, 2: 0, 4: 0},
+        message=f"edge cobertura lines: {coverage.lines}",
+    )
+    _require(
+        condition=(
+            coverage.cobertura_branches_covered,
+            coverage.cobertura_branches_total,
+        )
+        == (1, 2),
+        message="edge cobertura branches",
+    )
+
+
+def _assert_selection_and_rendering() -> None:
+    records = {
+        "bindings/c/src/widget.c": FileCoverage(lines={1: 1}),
+        "Mpmc/Kernel.lean": FileCoverage(lines={1: 0}),
+    }
+    _require(
+        condition=sorted(selected_paths(records, [], [])) == sorted(records),
+        message="empty filters dropped records",
+    )
+    _require(
+        condition=sorted(selected_paths(records, [r"widget\.c$"], []))
+        == ["bindings/c/src/widget.c"],
+        message="include filter did not select the widget record",
+    )
+    _require(
+        condition=sorted(selected_paths(records, [], [r"widget\.c$"]))
+        == ["Mpmc/Kernel.lean"],
+        message="exclude filter did not drop the widget record",
+    )
+
+    widget = FileCoverage(
+        lines={1: 1, 2: 0},
+        branches={(1, 0, 0): 1, (1, 1, 0): 0},
+    )
+    plain = FileCoverage(lines={3: 0})
+    full = {
+        "bindings/c/src/widget.c": widget,
+        "plain.c": plain,
+    }
+    overall = summarize(full)
+    text = render_table("render", full, overall)
+    _require(
+        condition="TOTAL lines 33.33% (1/3)  branches 50.00% (1/2)" in text,
+        message="render table totals are wrong",
+    )
+    _require(condition="(none)" in text, message="missing branch row")
+    plain_text = render_table(
+        "plain", {"plain.c": plain}, summarize({"plain.c": plain})
+    )
+    _require(
+        condition="TOTAL lines 0.00% (0/1)  branches (none)" in plain_text,
+        message="plain render totals are wrong",
+    )
+    empty_text = render_table("empty", {}, summarize({}))
+    _require(
+        condition="TOTAL lines 100.00% (0/0)  branches (none)" in empty_text,
+        message="empty render totals are wrong",
+    )
+
+    payload = _json_report("render", full, overall)
+    _require(condition=payload["label"] == "render", message="json label is wrong")
+    _require(
+        condition=payload["totals"]
+        == {
+            "lines_covered": 1,
+            "lines_total": 3,
+            "branches_covered": 1,
+            "branches_total": 2,
+        },
+        message="json totals are wrong",
+    )
+    _require(
+        condition=payload["files"]
+        == [
+            {
+                "path": "bindings/c/src/widget.c",
+                "lines_covered": 1,
+                "lines_total": 2,
+                "branches_covered": 1,
+                "branches_total": 2,
+            },
+            {
+                "path": "plain.c",
+                "lines_covered": 0,
+                "lines_total": 1,
+                "branches_covered": 0,
+                "branches_total": 0,
+            },
+        ],
+        message="json files are wrong",
+    )
+
+
+def _assert_collect_and_outputs(root: Path) -> None:
+    lcov_report = root / "collect.info"
+    lcov_report.write_text(
+        f"SF:{root}/bindings/c/src/widget.c\nDA:1,1\nend_of_record\n",
+        encoding="utf-8",
+    )
+    cobertura_report = root / "collect.xml"
+    cobertura_report.write_text(
+        f"<coverage><sources><source>{root}</source></sources>"
+        "<packages><package><classes>"
+        '<class filename="bindings/c/src/widget.c"><lines>'
+        '<line number="1" hits="1" />'
+        '<line number="2" hits="0" />'
+        "</lines></class></classes></package></packages></coverage>",
+        encoding="utf-8",
+    )
+    records = _collect([lcov_report], [cobertura_report], root)
+    _require(
+        condition=sorted(records) == ["bindings/c/src/widget.c"],
+        message="collect did not merge both report kinds",
+    )
+    coverage = records["bindings/c/src/widget.c"]
+    _require(
+        condition=coverage.lines == {1: 1, 2: 0},
+        message=f"collect lines: {coverage.lines}",
+    )
+    text_path = root / "output.txt"
+    json_path = root / "output.json"
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        _write_outputs("collect", records, summarize(records), json_path, text_path)
+    _require(
+        condition=output.getvalue().startswith("coverage: collect"),
+        message="write_outputs did not print the table",
+    )
+    _require(
+        condition=text_path.read_text(encoding="utf-8") == output.getvalue(),
+        message="text output differs from stdout",
+    )
+    _require(condition=json_path.exists(), message="json output was not written")
+    silent = io.StringIO()
+    with contextlib.redirect_stdout(silent):
+        _write_outputs("collect-plain", records, summarize(records), None, None)
+    _require(
+        condition=silent.getvalue().startswith("coverage: collect-plain"),
+        message="write_outputs without files did not print",
+    )
+
+
+def _write_cli_report(root: Path) -> tuple[Path, str]:
+    report = root / "cli.info"
+    report.write_text(
+        f"SF:{root}/bindings/c/src/widget.c\n"
+        "DA:1,1\n"
+        "DA:2,0\n"
+        "BRDA:2,0,0,0\n"
+        "BRDA:2,0,1,0\n"
+        "end_of_record\n",
+        encoding="utf-8",
+    )
+    return report, str(root / "bindings/c/src/widget.c")
+
+
+def _run_main(arguments: list[str]) -> tuple[int, str, str]:
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    with (
+        contextlib.redirect_stdout(stdout),
+        contextlib.redirect_stderr(stderr),
+    ):
+        code = main(arguments)
+    return code, stdout.getvalue(), stderr.getvalue()
+
+
+def _assert_cli_paths(root: Path) -> None:
+    report, _ = _write_cli_report(root)
+    json_path = root / "cli.json"
+    text_path = root / "cli.txt"
+    code, stdout, stderr = _run_main(
+        [
+            "--root",
+            str(root),
+            "--lcov",
+            str(report),
+            "--label",
+            "cli",
+            "--json",
+            str(json_path),
+            "--text",
+            str(text_path),
+        ],
+    )
+    _require(condition=code == 0, message=f"cli success failed: {stderr}")
+    _require(
+        condition=json.loads(json_path.read_text(encoding="utf-8"))["totals"]
+        == {
+            "lines_covered": 1,
+            "lines_total": 2,
+            "branches_covered": 0,
+            "branches_total": 2,
+        },
+        message="cli json totals are wrong",
+    )
+    _require(
+        condition=text_path.read_text(encoding="utf-8") == stdout,
+        message="cli text file differs from stdout",
+    )
+    _require(condition=stderr == "", message="cli wrote stderr on success")
+
+    code, _, _ = _run_main(
+        ["--root", str(root), "--lcov", str(report), "--label", "cli-plain"],
+    )
+    _require(condition=code == 0, message="cli plain success failed")
+
+    code, _, stderr = _run_main(
+        ["--root", str(root), "--lcov", str(report), "--min-lines", "100"],
+    )
+    _require(
+        condition=code == 1 and "line coverage" in stderr,
+        message="cli line threshold did not fail",
+    )
+    code, _, stderr = _run_main(
+        ["--root", str(root), "--lcov", str(report), "--min-branches", "100"],
+    )
+    _require(
+        condition=code == 1 and "branch coverage" in stderr,
+        message="cli branch threshold did not fail",
+    )
+
+    empty_report = root / "empty.info"
+    empty_report.write_text("TN:empty\n", encoding="utf-8")
+    code, _, stderr = _run_main(
+        ["--root", str(root), "--lcov", str(empty_report), "--require-data"],
+    )
+    _require(
+        condition=code == 1 and "no measured lines" in stderr,
+        message="cli require-data did not fail",
+    )
+
+    bad_generated = root / "bad-generated.txt"
+    bad_generated.write_text(
+        "bindings/c/include/mpmc/detail/*.inc:generated\n",
+        encoding="utf-8",
+    )
+    code, _, stderr = _run_main(
+        [
+            "--root",
+            str(root),
+            "--lcov",
+            str(empty_report),
+            "--generated-policy",
+            str(bad_generated),
+        ],
+    )
+    _require(
+        condition=code == 1 and "exact first-party C" in stderr,
+        message="cli invalid generated policy did not fail",
+    )
+
+    bad_suppressions = root / "bad-suppressions.txt"
+    bad_suppressions.write_text(
+        "bindings/c/src/widget.c:2:function:reason\n",
+        encoding="utf-8",
+    )
+    code, _, stderr = _run_main(
+        [
+            "--root",
+            str(root),
+            "--lcov",
+            str(report),
+            "--suppressions",
+            str(bad_suppressions),
+        ],
+    )
+    _require(
+        condition=code == 1 and "unknown kind" in stderr,
+        message="cli invalid suppression policy did not fail",
+    )
+
+    missing = root / "absent-policy.txt"
+    code, _, stderr = _run_main(
+        [
+            "--root",
+            str(root),
+            "--lcov",
+            str(report),
+            "--generated-policy",
+            str(missing),
+        ],
+    )
+    _require(
+        condition=code == 1 and "cannot read generated policy" in stderr,
+        message="cli missing generated policy did not fail",
+    )
+    code, _, stderr = _run_main(
+        [
+            "--root",
+            str(root),
+            "--lcov",
+            str(report),
+            "--suppressions",
+            str(missing),
+        ],
+    )
+    _require(
+        condition=code == 1 and "cannot read suppressions" in stderr,
+        message="cli missing suppression policy did not fail",
+    )
+
+    combined = root / "combined.info"
+    combined.write_text(
+        f"SF:{root}/bindings/c/src/widget.c\n"
+        "DA:1,1\n"
+        "DA:2,0\n"
+        "BRDA:2,0,0,0\n"
+        "end_of_record\n"
+        f"SF:{root}/bindings/c/include/mpmc/detail/kernel.inc\n"
+        "DA:1,0\n"
+        "end_of_record\n"
+        f"SF:{root}/bindings/c/include/mpmc/detail/other.inc\n"
+        "DA:1,1\n"
+        "end_of_record\n",
+        encoding="utf-8",
+    )
+    good_generated = root / "good-generated.txt"
+    good_generated.write_text(
+        "bindings/c/include/mpmc/detail/kernel.inc:generated\n",
+        encoding="utf-8",
+    )
+    good_suppressions = root / "good-suppressions.txt"
+    good_suppressions.write_text(
+        "bindings/c/src/widget.c:2:line:unreachable\n"
+        "bindings/c/src/widget.c:2:branch:unreachable\n",
+        encoding="utf-8",
+    )
+    code, stdout, stderr = _run_main(
+        [
+            "--root",
+            str(root),
+            "--lcov",
+            str(combined),
+            "--generated-policy",
+            str(good_generated),
+            "--suppressions",
+            str(good_suppressions),
+            "--min-lines",
+            "100",
+            "--min-branches",
+            "100",
+        ],
+    )
+    _require(
+        condition=code == 0,
+        message=f"cli policy run failed: {stderr}",
+    )
+    _require(
+        condition="other.inc" in stdout and "kernel.inc" not in stdout,
+        message="cli policy filtering is wrong",
+    )
+    _require(
+        condition="TOTAL lines 100.00% (2/2)  branches (none)" in stdout,
+        message="cli policy totals are wrong",
+    )
+
+
+def _assert_require_failure() -> None:
+    failures: list[str] = []
+    try:
+        _require(condition=False, message="expected selftest failure")
+    except SystemExit as error:
+        failures.append(str(error))
+    _require(
+        condition=failures
+        == ["coverage_summary suppressions selftest: expected selftest failure"],
+        message=f"_require failure text mismatch: {failures}",
+    )
+
+
+def _fake_lcov_wrong_lines(path: Path, root: Path) -> dict[str, FileCoverage]:
+    _ = path, root
+    return {"selftest.c": FileCoverage(lines={1: 1, 2: 1})}
+
+
+def _fake_lcov_wrong_branches(path: Path, root: Path) -> dict[str, FileCoverage]:
+    _ = path, root
+    return {
+        "selftest.c": FileCoverage(
+            lines={1: 1, 2: 0},
+            branches={(1, 0, 0): 1},
+        ),
+    }
+
+
+def _fake_cobertura_wrong_lines(path: Path, root: Path) -> dict[str, FileCoverage]:
+    _ = path, root
+    return {"selftest.c": FileCoverage(lines={1: 1, 2: 1})}
+
+
+def _fake_cobertura_wrong_branches(path: Path, root: Path) -> dict[str, FileCoverage]:
+    _ = path, root
+    coverage = FileCoverage(lines={1: 1, 2: 0})
+    coverage.cobertura_branches_covered = 1
+    coverage.cobertura_branches_total = 2
+    return {"selftest.c": coverage}
+
+
+def _fake_threshold_empty(*args: object, **kwargs: object) -> list[str]:
+    _ = args, kwargs
+    return []
+
+
+def _fake_threshold_error(*args: object, **kwargs: object) -> list[str]:
+    _ = args, kwargs
+    return ["forced threshold failure"]
+
+
+def _expect_selftest_failure(message: str) -> None:
+    failures: list[str] = []
+    try:
+        _selftest()
+    except SystemExit as error:
+        failures.append(str(error))
+    _require(
+        condition=failures == [f"coverage_summary selftest: {message}"],
+        message=f"selftest failure mismatch: {failures}",
+    )
+
+
+def _assert_selftest_failure_paths() -> None:
+    original_parse_lcov = globals()["parse_lcov"]
+    original_parse_cobertura = globals()["parse_cobertura"]
+    original_threshold_errors = globals()["threshold_errors"]
+    try:
+        globals()["parse_lcov"] = _fake_lcov_wrong_lines
+        _expect_selftest_failure("wrong line totals")
+        globals()["parse_lcov"] = _fake_lcov_wrong_branches
+        _expect_selftest_failure("wrong branch totals")
+        globals()["parse_lcov"] = original_parse_lcov
+        globals()["threshold_errors"] = _fake_threshold_empty
+        _expect_selftest_failure("threshold did not fail")
+        globals()["threshold_errors"] = _fake_threshold_error
+        _expect_selftest_failure("threshold rejected ok data")
+        globals()["threshold_errors"] = original_threshold_errors
+        globals()["parse_cobertura"] = _fake_cobertura_wrong_lines
+        _expect_selftest_failure("wrong Cobertura line totals")
+        globals()["parse_cobertura"] = _fake_cobertura_wrong_branches
+        _expect_selftest_failure("wrong Cobertura branch totals")
+    finally:
+        globals()["parse_lcov"] = original_parse_lcov
+        globals()["parse_cobertura"] = original_parse_cobertura
+        globals()["threshold_errors"] = original_threshold_errors
+
+
+def _assert_module_import() -> None:
+    namespace = runpy.run_path(
+        __file__,
+        run_name="coverage_summary_import_selftest",
+    )
+    _require(
+        condition=namespace.get("_NO_BRANCH") == "(none)",
+        message="imported module did not execute",
+    )
+
+
 def _suppressions_selftest() -> int:
+    _assert_require_failure()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         _write_fixture_files(root)
@@ -1045,6 +1643,15 @@ def _suppressions_selftest() -> int:
         _assert_threshold_after_policy(root)
         _assert_suppression_rejections(root)
         _assert_generated_policy(root)
+        _assert_record_merge()
+        _assert_path_edges(root)
+        _assert_lcov_edges(root)
+        _assert_cobertura_edges(root)
+        _assert_selection_and_rendering()
+        _assert_collect_and_outputs(root)
+        _assert_cli_paths(root)
+        _assert_selftest_failure_paths()
+    _assert_module_import()
     _assert_repository_policy()
     sys.stdout.write("coverage_summary suppressions selftest: ok\n")
     return 0
