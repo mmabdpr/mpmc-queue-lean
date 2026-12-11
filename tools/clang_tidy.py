@@ -35,6 +35,8 @@ stripping, platform/version selection, and allowlist logic on every host.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import platform
@@ -43,13 +45,14 @@ import re
 import subprocess
 import sys
 import tempfile
+import types
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Iterator, Mapping
 
 ROOT = Path(__file__).resolve().parents[1]
 ROOT_CONFIG = ROOT / ".clang-tidy"
@@ -3075,9 +3078,1820 @@ def run_cppcoreguidelines_selftest(tidy: str) -> None:
             print(f"clang-tidy: self-test: {probe.check} is active for a probe")  # noqa: T201 - CLI output
 
 
-def main() -> int:
+class _FakeSubprocess:
+    """Programmable stand-in for the subprocess module used by self-tests."""
+
+    def __init__(self, handler: Callable[..., object]) -> None:
+        """Store the response handler for every fake process launch."""
+        self.handler = handler
+
+    def run(self, command: list[str], **keywords: object) -> object:
+        """Return one handler response and ignore the process semantics."""
+        return self.handler(command, **keywords)
+
+
+def _fake_result(
+    returncode: int = 0, stdout: object = "", stderr: object = ""
+) -> object:
+    """Return one fake completed-process result."""
+    return types.SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+@contextlib.contextmanager
+def _selftest_patch(**attributes: object) -> Iterator[None]:
+    """Temporarily replace module globals for one self-test fixture."""
+    previous = {name: globals()[name] for name in attributes}
+    globals().update(attributes)
+    try:
+        yield
+    finally:
+        globals().update(previous)
+
+
+def _selftest_require(condition: object, message: str) -> None:
+    """Raise a self-test failure when one fixture condition does not hold."""
+    if not condition:
+        msg = f"clang-tidy: offline self-test failed: {message}"
+        raise SystemExit(msg)
+
+
+def _selftest_expect_exit(action: Callable[[], object], label: str) -> None:
+    """Require one self-test action to fail with SystemExit."""
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            action()
+        except SystemExit:
+            return
+    msg = f"clang-tidy: offline self-test accepted {label}"
+    raise SystemExit(msg)
+
+
+def _selftest_noop(*_arguments: object, **_keywords: object) -> None:
+    """Do nothing for an injected analysis-path dependency."""
+
+
+def _selftest_compile_discovery() -> None:
+    """Exercise configuration, Bazel parsing, and unit discovery."""
+    failed_condition = len(()) != 0
+    _selftest_expect_exit(
+        lambda: _selftest_require(failed_condition, "fixture"),
+        "a failed self-test condition",
+    )
+    _selftest_expect_exit(
+        lambda: _selftest_expect_exit(_selftest_noop, "fixture"),
+        "an accepted failure fixture",
+    )
+    _selftest_require(
+        relative(ROOT / "tools") == "tools", "relative() did not strip the root"
+    )
+    _selftest_require(relative(Path("/")) == "/", "relative() changed an outside path")
+    _selftest_require(
+        host_cx16_flags()
+        == (
+            () if platform.machine().lower() not in ("x86_64", "amd64") else ("-mcx16",)
+        ),
+        "host_cx16_flags() disagreed with the host architecture",
+    )
+    with _selftest_patch(platform=types.SimpleNamespace(machine=lambda: "x86_64")):
+        _selftest_require(host_cx16_flags() == ("-mcx16",), "missing x86-64 CX16 flag")
+    with _selftest_patch(platform=types.SimpleNamespace(machine=lambda: "AMD64")):
+        _selftest_require(host_cx16_flags() == ("-mcx16",), "missing AMD64 CX16 flag")
+    with _selftest_patch(platform=types.SimpleNamespace(machine=lambda: "aarch64")):
+        _selftest_require(host_cx16_flags() == (), "arm64 accepted -mcx16")
+
+    with _selftest_patch(
+        subprocess=_FakeSubprocess(lambda _command, **_keywords: _fake_result())
+    ):
+        verify_config("clang-tidy", ROOT_CONFIG)
+    with _selftest_patch(
+        subprocess=_FakeSubprocess(
+            lambda _command, **_keywords: _fake_result(1, "bad", "")
+        )
+    ):
+        _selftest_expect_exit(
+            lambda: verify_config("clang-tidy", ROOT_CONFIG),
+            "a failing configuration status",
+        )
+    with _selftest_patch(
+        subprocess=_FakeSubprocess(
+            lambda _command, **_keywords: _fake_result(0, "", "warning")
+        )
+    ):
+        _selftest_expect_exit(
+            lambda: verify_config("clang-tidy", ROOT_CONFIG),
+            "a configuration warning",
+        )
+
+    with _selftest_patch(
+        subprocess=_FakeSubprocess(
+            lambda _command, **_keywords: _fake_result(0, "execution-root\n")
+        )
+    ):
+        _selftest_require(
+            run_bazel(["info", "execution_root"]) == "execution-root\n",
+            "run_bazel() lost Bazel stdout",
+        )
+
+    def _expect_failed_bazel(status: int) -> None:
+        """Run one Bazel query and require the failure guard to reject status 0."""
+        with (
+            _selftest_patch(
+                subprocess=_FakeSubprocess(
+                    lambda _command, **_keywords: _fake_result(
+                        status, "", "bazel failed"
+                    )
+                )
+            ),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            try:
+                run_bazel(["query"])
+            except SystemExit as error:
+                _selftest_require(
+                    error.code == status, "run_bazel() lost the exit status"
+                )
+            else:
+                msg = "clang-tidy: offline self-test accepted a failed Bazel query"
+                raise SystemExit(msg)
+
+    _expect_failed_bazel(7)
+    _selftest_expect_exit(lambda: _expect_failed_bazel(0), "a successful Bazel query")
+
+    with _selftest_patch(
+        subprocess=_FakeSubprocess(
+            lambda _command, **_keywords: _fake_result(0, " value \n")
+        )
+    ):
+        _selftest_require(command_output(["tool"]) == "value", "command_output()")
+
+    with _selftest_patch(sys=types.SimpleNamespace(platform="linux")):
+        values = placeholders(Path("/execution"))
+        _selftest_require(
+            values == {"__BAZEL_EXECUTION_ROOT__": "/execution"},
+            "non-Darwin placeholders added host SDK values",
+        )
+
+    def _host_lookup(command: list[str]) -> str:
+        """Return one fake Xcode host lookup."""
+        return "sdk-path" if command[0] == "xcrun" else "developer-dir"
+
+    with _selftest_patch(
+        sys=types.SimpleNamespace(platform="darwin"), command_output=_host_lookup
+    ):
+        values = placeholders(Path("/execution"))
+        _selftest_require(
+            values["__BAZEL_XCODE_SDKROOT__"] == "sdk-path"
+            and values["__BAZEL_XCODE_DEVELOPER_DIR__"] == "developer-dir",
+            "Darwin placeholders did not use the host lookups",
+        )
+    _selftest_require(
+        substitute("x-__KEY__", {"__KEY__": "value"}) == "x-value",
+        "substitute() did not replace a placeholder",
+    )
+
+
+def _selftest_compile_units() -> None:
+    """Exercise source selection, compile actions, and aquery parsing."""
+    _selftest_require(_first_party_source(["cc", "-c"]) is None, "missing source")
+    _selftest_require(_first_party_source([]) is None, "missing -c")
+    _selftest_require(
+        _first_party_source(["cc", "-c", "./bindings/c/src/a.c"])
+        == ("bindings/c/src/a.c", 1),
+        "_first_party_source() did not normalize a ./ path",
+    )
+    _selftest_require(
+        _first_party_source(["cc", "-c", "bindings/c/src/a.txt"]) is None,
+        "_first_party_source() accepted a non-source suffix",
+    )
+    _selftest_require(
+        _first_party_source(["cc", "-c", "external/a.c"]) is None,
+        "_first_party_source() accepted a non-first-party prefix",
+    )
+
+    arguments = [
+        "clang",
+        "-o",
+        "out.o",
+        "-c",
+        "bindings/c/src/a.c",
+        "-I__BAZEL_EXECUTION_ROOT__/include",
+        "-DVALUE=1",
+    ]
+    flags = _compile_flags(arguments, 3, {"__BAZEL_EXECUTION_ROOT__": "/exec"})
+    _selftest_require(
+        flags == ["-I/exec/include", "-DVALUE=1"],
+        f"_compile_flags() returned {flags}",
+    )
+
+    substitutions = {"__BAZEL_EXECUTION_ROOT__": "/exec"}
+    with _selftest_patch(platform=types.SimpleNamespace(machine=lambda: "x86_64")):
+        data = {
+            "actions": [
+                {},
+                {"arguments": ["clang", "-c", "external/a.c"]},
+                {
+                    "arguments": [
+                        "clang",
+                        "-c",
+                        "bindings/c/src/a.c",
+                        "-I__BAZEL_EXECUTION_ROOT__/include",
+                        "-o",
+                        "out.o",
+                    ]
+                },
+            ]
+        }
+    units = _action_units(data, substitutions)
+    _selftest_require(
+        units == [TranslationUnit("bindings/c/src/a.c", ("-I/exec/include",))],
+        f"_action_units() returned {units}",
+    )
+    _selftest_expect_exit(
+        lambda: _action_units(
+            {
+                "actions": [
+                    {
+                        "arguments": [
+                            "clang",
+                            "-c",
+                            "bindings/c/src/a.c",
+                            "-DUNRESOLVED=__BAZEL_FOO__",
+                        ]
+                    }
+                ]
+            },
+            substitutions,
+        ),
+        "an unresolved Bazel placeholder",
+    )
+
+    payload = json.dumps(
+        {
+            "actions": [
+                {
+                    "arguments": [
+                        "clang",
+                        "-c",
+                        "bindings/c/src/a.c",
+                        "-I__BAZEL_EXECUTION_ROOT__/include",
+                    ]
+                }
+            ]
+        }
+    )
+    commands: list[list[str]] = []
+
+    def _bazel_payload(command: list[str], **_keywords: object) -> str:
+        """Return a fake aquery payload and record the command."""
+        commands.append(command)
+        return payload
+
+    with _selftest_patch(
+        run_bazel=_bazel_payload,
+        placeholders=lambda _root: substitutions,
+    ):
+        queried = aquery_units(Path("/execution"), None)
+        _selftest_require(
+            queried == [TranslationUnit("bindings/c/src/a.c", ("-I/exec/include",))],
+            f"aquery_units() returned {queried}",
+        )
+        queried = aquery_units(Path("/execution"), LSE_CONFIG)
+        _selftest_require(
+            queried == [TranslationUnit("bindings/c/src/a.c", ("-I/exec/include",))],
+            f"configured aquery_units() returned {queried}",
+        )
+    _selftest_require(
+        "-c" in commands[0] and "--config=arm64-lse" not in commands[0],
+        "the production aquery gained an LSE config",
+    )
+    _selftest_require(
+        "--config=arm64-lse" in commands[1], "the LSE aquery lost its config"
+    )
+
+    with _selftest_patch(
+        run_bazel=lambda _command: (_ for _ in ()).throw(SystemExit(2)),
+        placeholders=lambda _root: substitutions,
+    ):
+        _selftest_expect_exit(
+            lambda: aquery_units(Path("/execution"), None),
+            "a failing production aquery",
+        )
+        _selftest_expect_exit(
+            lambda: aquery_units(Path("/execution"), LSE_CONFIG),
+            "a failing LSE aquery",
+        )
+    with _selftest_patch(
+        run_bazel=lambda _command: '{"actions": []}',
+        placeholders=lambda _root: substitutions,
+    ):
+        _selftest_expect_exit(
+            lambda: aquery_units(Path("/execution"), LSE_CONFIG),
+            "an empty LSE aquery",
+        )
+
+    configs: list[str | None] = []
+
+    def _fake_aquery(_root: Path, config: str | None) -> list[TranslationUnit]:
+        """Record one fake aquery pass and return no Bazel units."""
+        configs.append(config)
+        return []
+
+    with _selftest_patch(lse_profile_required=lambda: False, aquery_units=_fake_aquery):
+        units = compile_actions(Path("/execution"))
+        _selftest_require(configs == [None], f"compile_actions() configs {configs}")
+        _selftest_require(
+            len(units) == len(EXPLICIT_PROFILES),
+            f"compile_actions() returned {len(units)} units",
+        )
+    configs.clear()
+    with _selftest_patch(lse_profile_required=lambda: True, aquery_units=_fake_aquery):
+        compile_actions(Path("/execution"))
+        _selftest_require(
+            configs == [None, LSE_CONFIG], f"LSE compile configs {configs}"
+        )
+
+    duplicate_source, duplicate_flags = EXPLICIT_PROFILES[0]
+    with _selftest_patch(
+        lse_profile_required=lambda: False,
+        aquery_units=lambda _root, _config: [
+            TranslationUnit(duplicate_source, ("-bazel",))
+        ],
+    ):
+        units = compile_actions(Path("/execution"))
+        _selftest_require(
+            TranslationUnit(duplicate_source, duplicate_flags) not in units,
+            "compile_actions() duplicated a Bazel source as an explicit profile",
+        )
+        _selftest_require(
+            len(units) == len(EXPLICIT_PROFILES),
+            "compile_actions() did not skip the duplicate source",
+        )
+
+
+def _selftest_unit_inventory() -> None:
+    """Exercise the missing-source, tracked inventory, and LSE fixtures."""
+    with (
+        tempfile.TemporaryDirectory(prefix="mpmc-clang-tidy-empty-") as tmp,
+        _selftest_patch(
+            ROOT=Path(tmp),
+            lse_profile_required=lambda: False,
+            aquery_units=lambda _root, _config: [],
+        ),
+    ):
+        _selftest_expect_exit(
+            lambda: compile_actions(Path("/execution")),
+            "a missing explicit source",
+        )
+
+    commands: list[list[str]] = []
+
+    def _tracked_git(command: list[str], **_keywords: object) -> object:
+        """Return a fake tracked-file inventory."""
+        commands.append(command)
+        return _fake_result(0, b"bindings/b.c\0bindings/a.c\0bindings/._sidecar.c\0")
+
+    with _selftest_patch(subprocess=_FakeSubprocess(_tracked_git)):
+        tracked = tracked_c_family(SOURCE_SUFFIXES)
+        _selftest_require(
+            tracked == ["bindings/b.c", "bindings/a.c"],
+            f"tracked_c_family() returned {tracked}",
+        )
+    _selftest_require(
+        commands[0][-4:] == ["*.c", "*.cc", "*.cpp", "*.cxx"],
+        f"tracked_c_family() patterns {commands[0]}",
+    )
+
+    with _selftest_patch(
+        sys=types.SimpleNamespace(platform="linux"),
+        platform=types.SimpleNamespace(machine=lambda: "aarch64"),
+    ):
+        _selftest_require(lse_profile_required(), "arm64 Linux did not require LSE")
+    with _selftest_patch(
+        sys=types.SimpleNamespace(platform="linux"),
+        platform=types.SimpleNamespace(machine=lambda: "x86_64"),
+    ):
+        _selftest_require(not lse_profile_required(), "x86-64 Linux required LSE")
+    with _selftest_patch(
+        sys=types.SimpleNamespace(platform="darwin"),
+        platform=types.SimpleNamespace(machine=lambda: "aarch64"),
+    ):
+        _selftest_require(not lse_profile_required(), "Darwin required LSE")
+
+
+def _selftest_preprocessor_paths() -> None:
+    """Exercise dependency flags, preprocessor paths, and header observation."""
+    dependencies = (
+        "-MD",
+        "-MF",
+        "dep.d",
+        "-MT",
+        "target",
+        "-MP",
+        "-MQx",
+        "-MJfoo",
+        "-DVALUE=1",
+        "-MMD",
+        "-I.",
+        "-Wno-error",
+    )
+    stripped = strip_dependency_flags(dependencies)
+    _selftest_require(
+        stripped == ("-DVALUE=1", "-I.", "-Wno-error"),
+        f"strip_dependency_flags() returned {stripped}",
+    )
+
+    words = _makefile_words(
+        "target: alpha beta\\ gamma delta\\\\ epsilon\\\nzeta  eta\n"
+    )
+    _selftest_require(
+        words == ["alpha", "beta gamma", "delta\\", "epsilon", "zeta", "eta"],
+        f"_makefile_words() returned {words}",
+    )
+    _selftest_require(
+        _makefile_words("target: tail\\") == ["tail\\"],
+        "_makefile_words() lost a trailing escape",
+    )
+    _selftest_expect_exit(
+        lambda: _makefile_words("no rule"), "preprocessor output without a rule"
+    )
+
+    with tempfile.TemporaryDirectory(prefix="mpmc-clang-tidy-paths-") as tmp:
+        root = Path(tmp).resolve()
+        inside = root / "include" / "a.h"
+        _selftest_require(
+            _repository_path(str(inside), root) == "include/a.h",
+            "_repository_path() did not map an absolute path",
+        )
+        _selftest_require(
+            _repository_path("/", root) is None,
+            "_repository_path() accepted an outside absolute path",
+        )
+        _selftest_require(
+            _repository_path("..", root) is None, "_repository_path() accepted .."
+        )
+        _selftest_require(
+            _repository_path("../a.h", root) is None,
+            "_repository_path() accepted a parent path",
+        )
+        _selftest_require(
+            _repository_path("./a/../b.h", root) == "b.h",
+            "_repository_path() did not normalize a relative path",
+        )
+
+        def _preprocessor(command: list[str], **_keywords: object) -> object:
+            """Return a fake preprocessor dependency file."""
+            _selftest_require(
+                command[-1] == "source.c", "preprocessor source argument changed"
+            )
+            return _fake_result(
+                0,
+                f"source.c: include/b.h {inside} /\n",
+            )
+
+        with _selftest_patch(subprocess=_FakeSubprocess(_preprocessor)):
+            headers = preprocessor_headers("cc", "source.c", (), root, root)
+            _selftest_require(
+                headers == {"include/b.h", "include/a.h"},
+                f"preprocessor_headers() returned {headers}",
+            )
+    with _selftest_patch(
+        subprocess=_FakeSubprocess(
+            lambda _command, **_keywords: (_ for _ in ()).throw(FileNotFoundError())
+        )
+    ):
+        _selftest_expect_exit(
+            lambda: preprocessor_headers("missing-cc", "a.c", (), ROOT, ROOT),
+            "a missing C compiler",
+        )
+    with _selftest_patch(
+        subprocess=_FakeSubprocess(
+            lambda _command, **_keywords: _fake_result(1, "", "scan failed")
+        )
+    ):
+        _selftest_expect_exit(
+            lambda: preprocessor_headers("cc", "a.c", (), ROOT, ROOT),
+            "a failing preprocessor scan",
+        )
+
+
+def _selftest_coverage_audit() -> None:
+    """Exercise the source, header, and public-header coverage audit failures."""
+    unit = TranslationUnit("bindings/c/src/a.c", ("-MD", "-Ibazel-out/include"))
+    with _selftest_patch(
+        preprocessor_headers=lambda *_arguments: {"bindings/a.h", "other.h"}
+    ):
+        observed = _observed_headers("cc", unit, Path("/execution"), {"bindings/a.h"})
+        _selftest_require(
+            observed == {"bindings/a.h"}, f"_observed_headers() returned {observed}"
+        )
+
+    sources = {"bindings/a.c", "bindings/excluded.c"}
+    headers = {"bindings/a.h", "bindings/pub.h", "bindings/excluded.h"}
+
+    def _tracked_by_suffix(suffixes: set[str]) -> list[str]:
+        """Return the fake source or header inventory."""
+        return sorted(sources if suffixes == SOURCE_SUFFIXES else headers)
+
+    def _observed_for_audit(
+        _compiler: str,
+        audit_unit: TranslationUnit,
+        _execution_root: Path,
+        known_headers: set[str],
+    ) -> set[str]:
+        """Return the fake observed headers for one audit unit."""
+        observed_units = {
+            "bindings/a.c": {"bindings/a.h"},
+            "bindings/pub.h": {"bindings/pub.h"},
+        }
+        return observed_units.get(audit_unit.source, set()) & known_headers
+
+    with _selftest_patch(
+        EXCLUDED={"bindings/a.c": "  "},
+        tracked_c_family=_tracked_by_suffix,
+    ):
+        _selftest_expect_exit(
+            lambda: coverage_audit([], "cc", Path("/execution")),
+            "an exclusion without a reason",
+        )
+    with _selftest_patch(
+        EXCLUDED={"docs/not-tracked.c": "reason"},
+        tracked_c_family=_tracked_by_suffix,
+    ):
+        _selftest_expect_exit(
+            lambda: coverage_audit([], "cc", Path("/execution")),
+            "an exclusion for an untracked file",
+        )
+    with _selftest_patch(
+        EXCLUDED={},
+        tracked_c_family=_tracked_by_suffix,
+        _observed_headers=_observed_for_audit,
+    ):
+        _selftest_expect_exit(
+            lambda: coverage_audit([], "cc", Path("/execution")),
+            "an unprofiled source",
+        )
+    with _selftest_patch(
+        EXCLUDED={},
+        PUBLIC_HEADERS=(),
+        tracked_c_family=lambda suffixes: (
+            ["bindings/a.c"] if suffixes == SOURCE_SUFFIXES else ["bindings/a.h"]
+        ),
+        _observed_headers=lambda *_arguments: set(),
+    ):
+        _selftest_expect_exit(
+            lambda: coverage_audit(
+                [TranslationUnit("bindings/a.c", ())], "cc", Path("/execution")
+            ),
+            "an unobserved header",
+        )
+    with _selftest_patch(
+        EXCLUDED={},
+        PUBLIC_HEADERS=("bindings/pub.h",),
+        tracked_c_family=lambda suffixes: (
+            ["bindings/a.c"]
+            if suffixes == SOURCE_SUFFIXES
+            else ["bindings/a.h", "bindings/pub.h"]
+        ),
+        _observed_headers=lambda *_arguments: {"bindings/a.h", "bindings/pub.h"},
+    ):
+        _selftest_expect_exit(
+            lambda: coverage_audit(
+                [TranslationUnit("bindings/a.c", ())], "cc", Path("/execution")
+            ),
+            "an unobserved public header",
+        )
+    with _selftest_patch(
+        EXCLUDED={
+            "bindings/excluded.c": "reason",
+            "bindings/excluded.h": "reason",
+        },
+        PUBLIC_HEADERS=("bindings/pub.h",),
+        tracked_c_family=_tracked_by_suffix,
+        _observed_headers=_observed_for_audit,
+    ):
+        summary = coverage_audit(
+            [
+                TranslationUnit("bindings/a.c", ()),
+                TranslationUnit("bindings/pub.h", ()),
+            ],
+            "cc",
+            Path("/execution"),
+        )
+        _selftest_require(
+            "sources 1/2 covered, 1 excluded" in summary
+            and "headers 2/3 covered, 1 excluded" in summary,
+            f"coverage_audit() summary {summary}",
+        )
+
+
+def _selftest_line_filter() -> None:
+    """Exercise first-party inventory, line filtering, and run_tidy."""
+    git_commands: list[list[str]] = []
+
+    def _first_party_git(command: list[str], **_keywords: object) -> object:
+        """Return a fake first-party inventory."""
+        git_commands.append(command)
+        return _fake_result(
+            0,
+            b"bindings/a.c\0bench/b.h\0docs/ignored.c\0bindings/._x.c\0",
+        )
+
+    with _selftest_patch(subprocess=_FakeSubprocess(_first_party_git)):
+        files = tracked_first_party_files()
+        _selftest_require(
+            files == ["bindings/a.c", "bench/b.h"],
+            f"tracked_first_party_files() returned {files}",
+        )
+    _selftest_require(
+        git_commands[0][3:] == ["--", *FILTER_SUFFIXES],
+        "first-party inventory lost its suffix patterns",
+    )
+
+    with tempfile.TemporaryDirectory(prefix="mpmc-clang-tidy-filter-") as tmp:
+        filter_root = Path(tmp)
+        (filter_root / "bindings").mkdir()
+        (filter_root / "bindings" / "a.c").write_text(
+            '#include "../shm/common.h"\n#include "/../outside.h"\n'
+            '#include "plain.h"\n',
+            encoding="utf-8",
+        )
+        (filter_root / "bindings" / "b.h").write_text(
+            "#pragma once\n", encoding="utf-8"
+        )
+        with _selftest_patch(
+            ROOT=filter_root,
+            tracked_first_party_files=lambda: ["bindings/a.c", "bindings/b.h"],
+        ):
+            entries = json.loads(first_party_line_filter())
+        names = {entry["name"] for entry in entries}
+        _selftest_require(
+            names == {"bindings/a.c", "bindings/b.h", "bindings/../shm/common.h"},
+            f"first_party_line_filter() names {names}",
+        )
+
+    _selftest_require(
+        localize_flag("bazel-out/gen.o", Path("/execution"))
+        == "/execution/bazel-out/gen.o",
+        "localize_flag() did not map a generated path",
+    )
+    _selftest_require(
+        localize_flag("bindings/a.c", Path("/execution")) == "bindings/a.c",
+        "localize_flag() changed a relative path",
+    )
+    localized = localize_flags(
+        (
+            "-I",
+            "bazel-out/include",
+            "-isystem",
+            "bindings/c/include",
+            "-isystem",
+            "bazel-out/system",
+            "-isystembindings/cpp/include",
+            "-isystembazel-out/ext",
+            "-Ifoo",
+            "-Ibazel-out/gen",
+            "bazel-out/object.o",
+            "bindings/a.c",
+            "-include",
+            "bindings/c/include/mpmc.h",
+        ),
+        Path("/execution"),
+    )
+    _selftest_require(
+        localized
+        == (
+            "-I",
+            "/execution/bazel-out/include",
+            "-I",
+            "bindings/c/include",
+            "-isystem",
+            "/execution/bazel-out/system",
+            "-Ibindings/cpp/include",
+            "-isystem/execution/bazel-out/ext",
+            "-Ifoo",
+            "-I/execution/bazel-out/gen",
+            "/execution/bazel-out/object.o",
+            "bindings/a.c",
+            "-include",
+            "bindings/c/include/mpmc.h",
+        ),
+        f"localize_flags() returned {localized}",
+    )
+    _selftest_require(
+        localize_flags(("-isystem",), Path("/execution")) == ("-isystem", ""),
+        "localize_flags() lost an empty trailing include root",
+    )
+
+    responses = [
+        _fake_result(0, ""),
+        _fake_result(0, "unknown check 'x'"),
+        _fake_result(4, "", "boom"),
+    ]
+    tidy_commands: list[list[str]] = []
+
+    def _tidy_response(command: list[str], **_keywords: object) -> object:
+        """Return the next fake clang-tidy result and record its command."""
+        tidy_commands.append(command)
+        return responses.pop(0)
+
+    with _selftest_patch(subprocess=_FakeSubprocess(_tidy_response)):
+        _, status, _ = run_tidy(
+            "tidy", Path("/execution"), TranslationUnit("bindings/a.c", ()), "[]"
+        )
+        _selftest_require(status == 0, "run_tidy() changed a clean status")
+        _, status, _ = run_tidy(
+            "tidy", Path("/execution"), TranslationUnit("bindings/a.c", ()), "[]"
+        )
+        _selftest_require(status == 1, "run_tidy() ignored a config diagnostic")
+        failure_status = 4
+        _, status, _ = run_tidy(
+            "tidy",
+            Path("/execution"),
+            TranslationUnit("bindings/c/tests/a.c", ()),
+            "[]",
+        )
+        _selftest_require(status == failure_status, "run_tidy() lost a failing status")
+    _selftest_require(
+        f"--config-file={ROOT_CONFIG}" in tidy_commands[0]
+        and f"--config-file={CHILD_CONFIG}" in tidy_commands[2],
+        "run_tidy() selected the wrong profile",
+    )
+    _selftest_expect_exit(
+        lambda: _directive("int value;"), "a fixture without a NOLINT directive"
+    )
+
+
+def _directive(line: str) -> re.Match[str]:
+    """Return the NOLINT directive in one fixture line."""
+    match = NOLINT_DIRECTIVE.search(line)
+    if match is None:
+        msg = f"clang-tidy: offline self-test fixture lacks a NOLINT: {line!r}"
+        raise SystemExit(msg)
+    return match
+
+
+def _selftest_include_cleaner_helpers() -> None:
+    """Exercise baseline, version, stripping, and diagnostic helpers."""
+    _selftest_require(
+        include_cleaner_baseline("linux-gnu", "18.1.8").platform == "linux",
+        "include_cleaner_baseline() did not map a Linux platform",
+    )
+    _selftest_require(
+        include_cleaner_baseline("darwin", "18.1.8").platform == "darwin",
+        "include_cleaner_baseline() did not map Darwin",
+    )
+    with contextlib.redirect_stderr(io.StringIO()):
+        _selftest_expect_exit(
+            lambda: include_cleaner_baseline("win32", "18.1.8"),
+            "an unreviewed platform",
+        )
+        _selftest_expect_exit(
+            lambda: include_cleaner_baseline("linux", "18.1.9"),
+            "an unreviewed version",
+        )
+
+    versions = [
+        _fake_result(0, "LLVM version 18.1.8\n"),
+        _fake_result(3, "LLVM version 18.1.8\n"),
+        _fake_result(0, "development build\n"),
+    ]
+
+    def _version_response(_command: list[str], **_keywords: object) -> object:
+        """Return the next fake clang-tidy version result."""
+        return versions.pop(0)
+
+    with _selftest_patch(subprocess=_FakeSubprocess(_version_response)):
+        _selftest_require(
+            clang_tidy_version("tidy") == "18.1.8", "clang_tidy_version()"
+        )
+        with contextlib.redirect_stderr(io.StringIO()):
+            _selftest_expect_exit(
+                lambda: clang_tidy_version("tidy"),
+                "a failing version command",
+            )
+            _selftest_expect_exit(
+                lambda: clang_tidy_version("tidy"),
+                "a versionless binary",
+            )
+
+    bare = _directive("// NOLINT")
+    named = _directive("// NOLINT(misc-include-cleaner)")
+    other = _directive("// NOLINT(readability-*)")
+    _selftest_require(
+        _nolint_mentions_include_cleaner(bare)
+        and _nolint_mentions_include_cleaner(named)
+        and not _nolint_mentions_include_cleaner(other),
+        "_nolint_mentions_include_cleaner() misclassified a directive",
+    )
+    lines = [
+        "// NOLINTNEXTLINE(misc-include-cleaner)\n",
+        "int value = 1; // NOLINT(misc-include-cleaner)\n",
+        "/* NOLINT(other) */ int other = 2;\n",
+        "int NOLINT(misc-include-cleaner) = 3;\n",
+        "// NOLINTNEXTLINE\n",
+        "/* NOLINTBEGIN(misc-include-cleaner) */\n",
+        "/* NOLINTEND */\n",
+    ]
+    directives = _nolint_directives(lines)
+    _selftest_require(
+        [index for index, _match in directives] == [0, 1, 2, 4, 5, 6],
+        f"_nolint_directives() returned {directives}",
+    )
+
+    pair = [
+        (0, _directive("// NOLINTBEGIN(misc-include-cleaner)")),
+        (1, _directive("// NOLINTEND")),
+    ]
+    _selftest_require(
+        _include_cleaner_removals(pair)
+        == {(0, pair[0][1].start()), (1, pair[1][1].start())},
+        "a BEGIN/END pair naming include-cleaner was not removed",
+    )
+    other_pair = [
+        (0, _directive("// NOLINTBEGIN(other)")),
+        (1, _directive("// NOLINTEND(other)")),
+    ]
+    _selftest_require(
+        _include_cleaner_removals(other_pair) == set(),
+        "an unrelated BEGIN/END pair was removed",
+    )
+    _selftest_require(
+        _include_cleaner_removals([(0, _directive("// NOLINTEND"))]) == set(),
+        "an unmatched END was removed",
+    )
+    unmatched = [(0, _directive("// NOLINTBEGIN(misc-include-cleaner)"))]
+    _selftest_require(
+        _include_cleaner_removals(unmatched) == {(0, unmatched[0][1].start())},
+        "an unmatched include-cleaner BEGIN was not removed",
+    )
+    _selftest_require(
+        _include_cleaner_removals([(0, _directive("// NOLINTBEGIN(other)"))]) == set(),
+        "an unmatched unrelated BEGIN was removed",
+    )
+    _selftest_require(
+        _include_cleaner_removals([(0, bare)]) == {(0, bare.start())}
+        and _include_cleaner_removals([(0, named)]) == {(0, named.start())}
+        and _include_cleaner_removals([(0, other)]) == set(),
+        "standalone include-cleaner directives were misclassified",
+    )
+
+    removal_lines = ["// NOLINT(misc-include-cleaner) keep\n"]
+    start = _directive(removal_lines[0]).start()
+    _remove_nolint_directives(removal_lines, {(0, start)})
+    _selftest_require(
+        "NOLINT" not in removal_lines[0], "_remove_nolint_directives() kept a token"
+    )
+    untouched = ["// keep NOLINT\n"]
+    _remove_nolint_directives(untouched, {(0, 0)})
+    _selftest_require(
+        untouched == ["// keep NOLINT\n"],
+        "_remove_nolint_directives() removed a non-directive position",
+    )
+
+    text = (
+        "// NOLINTBEGIN(misc-include-cleaner)\n"
+        "int value;\n"
+        "// NOLINTEND\n"
+        "// NOLINT(other)\n"
+        "// NOLINTNEXTLINE(misc-include-cleaner)\n"
+        "int second;\n"
+    )
+    stripped_text = strip_include_cleaner_nolints(text)
+    _selftest_require(
+        "misc-include-cleaner" not in stripped_text
+        and len(stripped_text.splitlines()) == len(text.splitlines()),
+        "strip_include_cleaner_nolints() changed the fixture",
+    )
+    _selftest_require(
+        "NOLINT(other)" in stripped_text,
+        "strip_include_cleaner_nolints() removed another check",
+    )
+
+    with _selftest_patch(
+        subprocess=_FakeSubprocess(
+            lambda _command, **_keywords: _fake_result(2, "out", "err")
+        )
+    ):
+        source, status, output = _run_include_cleaner(
+            "tidy", "probe.c", ("-DVALUE=1",), ROOT
+        )
+    _selftest_require(
+        (source, status, output) == ("probe.c", 2, "outerr"),
+        "_run_include_cleaner() changed the result",
+    )
+
+    with tempfile.TemporaryDirectory(prefix="mpmc-clang-tidy-diagnostics-") as tmp:
+        copy_root = Path(tmp)
+        parsed, malformed = _include_cleaner_diagnostics(
+            "\n".join(
+                (
+                    "noise",
+                    (
+                        f"{copy_root}/probe.c:4:7: error: first "
+                        "[misc-include-cleaner,-warnings-as-errors]"
+                    ),
+                    f"{copy_root}/probe.c:9:2: error: second [misc-include-cleaner]",
+                    (
+                        f"{copy_root}/probe.c:bad:1: error: unparsed "
+                        "[misc-include-cleaner]"
+                    ),
+                    f"{copy_root}/probe.c:1:1: warning: ignored [misc-include-cleaner]",
+                    "other.c:1:1: error: missing check",
+                )
+            ),
+            copy_root,
+        )
+        _selftest_require(
+            parsed
+            == {
+                "probe.c:4:7: first",
+                "probe.c:9:2: second",
+            },
+            f"_include_cleaner_diagnostics() parsed {parsed}",
+        )
+        _selftest_require(
+            len(malformed) == 1,
+            "_include_cleaner_diagnostics() missed a malformed line",
+        )
+
+
+def _selftest_allowlist_helpers() -> None:
+    """Exercise exact allowlist flattening and difference reporting."""
+    flat = _flat_include_cleaner_allowlist(
+        {"probe.c": ((3, 4, "message"),), "other.c": ((5, 6, "second"),)}
+    )
+    _selftest_require(
+        flat == {"probe.c:3:4: message", "other.c:5:6: second"},
+        "_flat_include_cleaner_allowlist()",
+    )
+    _selftest_require(
+        _include_cleaner_difference({"a", "b"}, {"b"}) == (["a"], []),
+        "_include_cleaner_difference() missed a new diagnostic",
+    )
+    _selftest_require(
+        _include_cleaner_difference({"b"}, {"a", "b"}) == ([], ["a"]),
+        "_include_cleaner_difference() missed a stale entry",
+    )
+
+
+def _selftest_include_cleaner_audit() -> None:
+    """Exercise the annotation-stripped audit and its failure paths."""
+
+    def tracked_first_party() -> list[str]:
+        """Return one tracked source so the audit copy loop is exercised."""
+        return ["bindings/c/src/mpmc_shm.c"]
+
+    unit = TranslationUnit("probe.c", ())
+
+    def _audit_response(command: list[str], **keywords: object) -> object:
+        """Return one fake include-cleaner diagnostic for the audit copy."""
+        cwd = Path(str(keywords["cwd"]))
+        source = command[4]
+        return _fake_result(
+            1,
+            f"{cwd}/{source}:1:2: error: reviewed finding [misc-include-cleaner]\n",
+        )
+
+    baseline = IncludeCleanerBaseline(
+        "linux", "18.1.8", {"probe.c": ((1, 2, "reviewed finding"),)}
+    )
+    with _selftest_patch(
+        tracked_first_party_files=tracked_first_party,
+        subprocess=_FakeSubprocess(_audit_response),
+    ):
+        include_cleaner_audit("tidy", [unit], Path("/execution"), 1, baseline)
+
+    empty = IncludeCleanerBaseline("linux", "18.1.8", {})
+    with _selftest_patch(
+        tracked_first_party_files=tracked_first_party,
+        subprocess=_FakeSubprocess(
+            lambda _command, **_keywords: _fake_result(0, "", "")
+        ),
+    ):
+        include_cleaner_audit("tidy", [unit], Path("/execution"), 1, empty)
+
+    def _expect_audit_failure(
+        response: Callable[..., object],
+        label: str,
+        expected: IncludeCleanerBaseline,
+    ) -> None:
+        """Require one fake audit response to fail the stripped audit."""
+        with _selftest_patch(
+            tracked_first_party_files=tracked_first_party,
+            subprocess=_FakeSubprocess(response),
+        ):
+            _selftest_expect_exit(
+                lambda: include_cleaner_audit(
+                    "tidy", [unit], Path("/execution"), 1, expected
+                ),
+                label,
+            )
+
+    _expect_audit_failure(
+        lambda _command, **_keywords: _fake_result(
+            0, "malformed error: x [misc-include-cleaner]\n"
+        ),
+        "a malformed audit diagnostic",
+        empty,
+    )
+    _expect_audit_failure(
+        lambda _command, **_keywords: _fake_result(1, "", "boom"),
+        "a failed audit run",
+        empty,
+    )
+    _expect_audit_failure(_audit_response, "a new audit diagnostic", empty)
+    _expect_audit_failure(
+        lambda _command, **_keywords: _fake_result(0, "", ""),
+        "a stale audit entry",
+        baseline,
+    )
+
+
+def _selftest_include_cleaner_runners() -> None:
+    """Exercise the include-cleaner self-test runners and their failures."""
+    with _selftest_patch(
+        subprocess=_FakeSubprocess(
+            lambda _command, **_keywords: _fake_result(0, "source.c: live.h\n")
+        )
+    ):
+        run_dependency_selftest("cc")
+    with _selftest_patch(
+        subprocess=_FakeSubprocess(
+            lambda _command, **_keywords: _fake_result(0, "source.c:\n")
+        )
+    ):
+        _selftest_expect_exit(
+            lambda: run_dependency_selftest("cc"), "a missing live header"
+        )
+    with _selftest_patch(
+        subprocess=_FakeSubprocess(
+            lambda _command, **_keywords: _fake_result(0, "source.c: live.h dead.h\n")
+        )
+    ):
+        _selftest_expect_exit(
+            lambda: run_dependency_selftest("cc"), "an inactive-branch header"
+        )
+
+    def _specific_response(command: list[str], **_keywords: object) -> object:
+        """Return the check-specific fixture diagnostics."""
+        text = Path(command[4]).read_text(encoding="utf-8")
+        if "NOLINTNEXTLINE(readability-redundant-declaration)" in text:
+            return _fake_result(0, "readability-identifier-length\n", "")
+        return _fake_result(0, "readability-redundant-declaration\n", "")
+
+    with _selftest_patch(subprocess=_FakeSubprocess(_specific_response)):
+        run_check_specific_selftest("tidy")
+    with _selftest_patch(
+        subprocess=_FakeSubprocess(
+            lambda _command, **_keywords: _fake_result(0, "", "")
+        )
+    ):
+        _selftest_expect_exit(
+            lambda: run_check_specific_selftest("tidy"),
+            "a missing duplicate-declaration finding",
+        )
+    with _selftest_patch(
+        subprocess=_FakeSubprocess(
+            lambda _command, **_keywords: _fake_result(
+                0,
+                "readability-identifier-length readability-redundant-declaration\n",
+                "",
+            )
+        )
+    ):
+        _selftest_expect_exit(
+            lambda: run_check_specific_selftest("tidy"),
+            "a check-specific NOLINT that also suppressed include-cleaner",
+        )
+
+    selftest_outputs = {
+        "unsafe.c": (1, ANALYZER_CHECK),
+        "suppressed.c": (0, ""),
+    }
+
+    def _analyzer_response(command: list[str], **_keywords: object) -> object:
+        """Return the expected analyzer fixture status and output."""
+        code, text = selftest_outputs[Path(command[3]).name]
+        return _fake_result(code, text, "")
+
+    with _selftest_patch(subprocess=_FakeSubprocess(_analyzer_response)):
+        run_selftest("tidy")
+
+    def _expect_analyzer_failure(name: str, code: int, text: str, label: str) -> None:
+        """Require one analyzer fixture response to fail the self-test."""
+        selftest_outputs[name] = (code, text)
+        with _selftest_patch(subprocess=_FakeSubprocess(_analyzer_response)):
+            _selftest_expect_exit(lambda: run_selftest("tidy"), label)
+        selftest_outputs[name] = (1, ANALYZER_CHECK) if name == "unsafe.c" else (0, "")
+
+    _expect_analyzer_failure("unsafe.c", 0, ANALYZER_CHECK, "an accepted finding")
+    _expect_analyzer_failure("unsafe.c", 1, "clean", "a silent analyzer")
+    _expect_analyzer_failure("suppressed.c", 0, ANALYZER_CHECK, "a reported NOLINT")
+    _expect_analyzer_failure("suppressed.c", 1, "", "a failing suppressed fixture")
+
+
+def _selftest_cleaner_runners() -> None:
+    """Exercise include-cleaner stripping and allowlist runners."""
+
+    def _cleaner_response(mode: str) -> Callable[..., object]:
+        """Return a fake include-cleaner response for one runner mode."""
+
+        def _respond(command: list[str], **keywords: object) -> object:
+            """Return a diagnostics response based on the fixture text."""
+            if mode == "clean":
+                return _fake_result(0, "", "")
+            if mode == "report":
+                return _fake_result(1, "misc-include-cleaner\n", "")
+            if mode == "stripped-clean" and command[4] == "stripped.c":
+                return _fake_result(0, "", "")
+            text = (Path(str(keywords["cwd"])) / command[4]).read_text(encoding="utf-8")
+            if "NOLINTNEXTLINE(misc-include-cleaner)" in text:
+                return _fake_result(0, "", "")
+            return _fake_result(1, "misc-include-cleaner\n", "")
+
+        return _respond
+
+    with _selftest_patch(subprocess=_FakeSubprocess(_cleaner_response("normal"))):
+        run_include_cleaner_selftest("tidy")
+    with _selftest_patch(subprocess=_FakeSubprocess(_cleaner_response("clean"))):
+        _selftest_expect_exit(
+            lambda: run_include_cleaner_selftest("tidy"),
+            "a missing used-header finding",
+        )
+    with _selftest_patch(subprocess=_FakeSubprocess(_cleaner_response("report"))):
+        _selftest_expect_exit(
+            lambda: run_include_cleaner_selftest("tidy"),
+            "a suppressed-header finding",
+        )
+    with _selftest_patch(
+        subprocess=_FakeSubprocess(_cleaner_response("stripped-clean")),
+    ):
+        _selftest_expect_exit(
+            lambda: run_include_cleaner_selftest("tidy"),
+            "a stripped annotation that stayed suppressed",
+        )
+
+
+def _selftest_allowlist_runners() -> None:
+    """Exercise the exact include-cleaner allowlist self-tests and drift."""
+    run_include_cleaner_allowlist_selftest()
+    with _selftest_patch(
+        _include_cleaner_diagnostics=lambda *_arguments: (set(), ["bad"]),
+        _include_cleaner_baseline_selftest=lambda: None,
+    ):
+        _selftest_expect_exit(
+            run_include_cleaner_allowlist_selftest,
+            "a malformed allowlist fixture",
+        )
+    with _selftest_patch(
+        _include_cleaner_difference=lambda *_arguments: (["new"], []),
+        _include_cleaner_baseline_selftest=lambda: None,
+    ):
+        _selftest_expect_exit(
+            run_include_cleaner_allowlist_selftest,
+            "a mismatched exact allowlist",
+        )
+
+    def _difference_sequence(
+        responses: list[tuple[list[str], list[str]]],
+    ) -> Callable[..., tuple[list[str], list[str]]]:
+        """Return a fake difference helper with queued responses."""
+
+        def _difference(
+            _observed: set[str], _allowlist: set[str]
+        ) -> tuple[list[str], list[str]]:
+            """Return the next queued difference response."""
+            return responses.pop(0)
+
+        return _difference
+
+    with _selftest_patch(
+        _include_cleaner_difference=_difference_sequence([([], []), ([], [])]),
+        _include_cleaner_baseline_selftest=lambda: None,
+    ):
+        _selftest_expect_exit(
+            run_include_cleaner_allowlist_selftest,
+            "a new allowlist diagnostic",
+        )
+    with _selftest_patch(
+        _include_cleaner_difference=_difference_sequence(
+            [([], []), (["probe.c:12:1: new finding"], []), ([], [])]
+        ),
+        _include_cleaner_baseline_selftest=lambda: None,
+    ):
+        _selftest_expect_exit(
+            run_include_cleaner_allowlist_selftest,
+            "a stale allowlist entry",
+        )
+
+    with _selftest_patch(
+        include_cleaner_baseline=lambda _platform, _version: IncludeCleanerBaseline(
+            "other", "18.1.8", {}
+        )
+    ):
+        _selftest_expect_exit(
+            _include_cleaner_baseline_selftest,
+            "a wrong Linux baseline platform",
+        )
+
+    def _baseline_by_platform(
+        _platform_name: str, version: str
+    ) -> IncludeCleanerBaseline:
+        """Return a Linux baseline for every requested platform."""
+        return IncludeCleanerBaseline("linux", version, {})
+
+    with _selftest_patch(include_cleaner_baseline=_baseline_by_platform):
+        _selftest_expect_exit(
+            _include_cleaner_baseline_selftest,
+            "a wrong Darwin baseline platform",
+        )
+
+    def _accepted_baseline(platform_name: str, version: str) -> IncludeCleanerBaseline:
+        """Return an accepted baseline for every requested platform."""
+        baseline_platform = (
+            platform_name if platform_name in ("linux", "darwin") else "other"
+        )
+        return IncludeCleanerBaseline(baseline_platform, version, {})
+
+    with _selftest_patch(include_cleaner_baseline=_accepted_baseline):
+        _selftest_expect_exit(
+            _include_cleaner_baseline_selftest,
+            "an unreviewed platform/toolchain",
+        )
+    with _selftest_patch(_include_cleaner_difference=lambda *_arguments: ([], [])):
+        _selftest_expect_exit(
+            _include_cleaner_baseline_selftest,
+            "a missing Linux allowlist entry",
+        )
+
+    original_difference = _include_cleaner_difference
+    difference_calls = 0
+
+    def _first_exact_difference(
+        observed: set[str], allowlist: set[str]
+    ) -> tuple[list[str], list[str]]:
+        """Return one exact difference, then fail the extra-entry fixture."""
+        nonlocal difference_calls
+        if difference_calls == 0:
+            difference_calls += 1
+            return original_difference(observed, allowlist)
+        return [], []
+
+    with _selftest_patch(_include_cleaner_difference=_first_exact_difference):
+        _selftest_expect_exit(
+            _include_cleaner_baseline_selftest,
+            "an extra Linux allowlist diagnostic",
+        )
+
+
+def _selftest_family_helpers() -> None:
+    """Exercise narrowing checks and one family probe."""
+    config = (
+        '  - "modernize-*"\n'
+        '  - "-modernize-use-auto"\n'
+        '  - "-google-runtime-int"\n'
+        "  - not-a-directive\n"
+    )
+    docs = "documented reason\n"
+    violations = _family_narrowing_violations(
+        config, docs, {("modernize", "modernize-use-auto"): "documented reason"}
+    )
+    _selftest_require(
+        violations == ["google-runtime-int is disabled without a documented exception"],
+        f"_family_narrowing_violations() returned {violations}",
+    )
+    violations = _family_narrowing_violations(
+        config, docs, {("modernize", "modernize-use-auto"): "missing reason"}
+    )
+    expected_violations = 2
+    _selftest_require(
+        len(violations) == expected_violations and "missing reason" in violations[0],
+        f"_family_narrowing_violations() returned {violations}",
+    )
+
+    probe = FamilyProbe("llvm", "llvm-probe-check", "int value;\n", header=True)
+    command: list[str] = []
+
+    def _probe_response(argv: list[str], **_keywords: object) -> object:
+        """Record one probe command and report its diagnostic."""
+        command.extend(argv)
+        return _fake_result(1, "llvm-probe-check\n", "")
+
+    with tempfile.TemporaryDirectory(prefix="mpmc-family-probe-") as tmp:
+        with _selftest_patch(subprocess=_FakeSubprocess(_probe_response)):
+            output, status = _run_family_probe("tidy", probe, Path(tmp))
+        _selftest_require(
+            "llvm-probe-check" in output and status == 1,
+            "_run_family_probe() lost a family diagnostic",
+        )
+        _selftest_require(
+            command[-2:] == ["-x", "c++-header"],
+            "a header probe did not ask for the C++ header language",
+        )
+        plain = FamilyProbe("llvm", "llvm-plain-check", "int value;\n")
+        with _selftest_patch(
+            subprocess=_FakeSubprocess(
+                lambda _argv, **_keywords: _fake_result(1, "llvm-plain-check\n", "")
+            )
+        ):
+            _run_family_probe("tidy", plain, Path(tmp))
+
+    _require_family_glob("llvm", ROOT_CONFIG.read_text(encoding="utf-8"))
+    _selftest_expect_exit(
+        lambda: _require_family_glob("llvm", "Checks:\n"),
+        "a missing family glob",
+    )
+    _selftest_expect_exit(
+        lambda: _require_family_glob("llvm", '  - "llvm-*"\n  - "llvm-individual"\n'),
+        "an individually listed family check",
+    )
+
+
+def _selftest_family_runners() -> None:
+    """Exercise each family self-test runner and its failure paths."""
+    lookups: list[str] = []
+
+    def _family_probe_response(command: list[str], **_keywords: object) -> object:
+        """Return a fake diagnostic for the requested family probe."""
+        lookups.append(command[3])
+        stem = Path(command[3]).name.split(".", 1)[0]
+        check = stem.split("-", 1)[1].removesuffix("-probe")
+        return _fake_result(1, f"{check}\n", "")
+
+    with _selftest_patch(subprocess=_FakeSubprocess(_family_probe_response)):
+        run_family_selftest("tidy")
+    _selftest_require(
+        len(lookups) == len(FAMILY_PROBES),
+        "family runners did not analyze every probe",
+    )
+
+    with _selftest_patch(_family_narrowing_violations=lambda *_arguments: ["bad"]):
+        _selftest_expect_exit(
+            lambda: run_family_selftest("tidy"), "an undocumented family narrowing"
+        )
+    with _selftest_patch(_family_narrowing_violations=lambda *_arguments: []):
+        _selftest_expect_exit(
+            lambda: run_family_selftest("tidy"),
+            "a synthetic narrowing that was not rejected",
+        )
+
+    def _documented_counter() -> Callable[..., list[str]]:
+        """Return a counter that rejects only the documented-exception probe."""
+        responses = iter(
+            (
+                [],
+                ["google-runtime-int is disabled"],
+                ["bad documented exception"],
+                [],
+            )
+        )
+
+        def _violations(*_arguments: object) -> list[str]:
+            """Return the next queued narrowing response."""
+            return next(responses)
+
+        return _violations
+
+    with _selftest_patch(_family_narrowing_violations=_documented_counter()):
+        _selftest_expect_exit(
+            lambda: run_family_selftest("tidy"),
+            "a documented family exception",
+        )
+
+    def _undocumented_counter() -> Callable[..., list[str]]:
+        """Return a counter that accepts the first three narrowing probes."""
+        responses = iter(([], ["google-runtime-int is disabled"], [], []))
+
+        def _violations(*_arguments: object) -> list[str]:
+            """Return the next queued narrowing response."""
+            return next(responses)
+
+        return _violations
+
+    with _selftest_patch(_family_narrowing_violations=_undocumented_counter()):
+        _selftest_expect_exit(
+            lambda: run_family_selftest("tidy"),
+            "a missing documented exception reason",
+        )
+
+    with _selftest_patch(
+        subprocess=_FakeSubprocess(
+            lambda _command, **_keywords: _fake_result(0, "", "")
+        )
+    ):
+        _selftest_expect_exit(
+            lambda: run_family_selftest("tidy"), "a silent family probe"
+        )
+
+
+def _selftest_glob_family_runners() -> None:
+    """Exercise the glob-family runner and its installed-set failures."""
+
+    def _glob_response(command: list[str], **_keywords: object) -> object:
+        """Return fake checks or a probe diagnostic for a glob family."""
+        if "--list-checks" in command:
+            family = command[-1].rsplit("-*,", 1)[1].removesuffix("-*")
+            probes = LLVM_PROBES if family == "llvm" else HICPP_PROBES
+            return _fake_result(0, "\n".join(probe.check for probe in probes), "")
+        stem = Path(command[3]).name.split(".", 1)[0]
+        check = stem.split("-", 1)[1].removesuffix("-probe")
+        return _fake_result(1, f"{check}\n", "")
+
+    with _selftest_patch(subprocess=_FakeSubprocess(_glob_response)):
+        run_glob_family_selftest("tidy", "llvm", LLVM_PROBES)
+        run_glob_family_selftest("tidy", "hicpp", HICPP_PROBES)
+    with _selftest_patch(subprocess=_FakeSubprocess(_glob_response)):
+        _selftest_expect_exit(
+            lambda: run_glob_family_selftest("tidy", "llvm", HICPP_PROBES),
+            "a family probe from another family",
+        )
+    with _selftest_patch(
+        subprocess=_FakeSubprocess(
+            lambda _command, **_keywords: _fake_result(0, "", "")
+        )
+    ):
+        _selftest_expect_exit(
+            lambda: run_glob_family_selftest("tidy", "llvm", LLVM_PROBES),
+            "a missing installed family check",
+        )
+
+    def _glob_list_ok(_command: list[str], **_keywords: object) -> object:
+        """Return the installed llvm family but a silent probe."""
+        return _fake_result(0, "\n".join(probe.check for probe in LLVM_PROBES), "")
+
+    with _selftest_patch(
+        subprocess=_FakeSubprocess(
+            lambda command, **_keywords: (
+                _glob_list_ok(command)
+                if "--list-checks" in command
+                else _fake_result(0, "", "")
+            )
+        )
+    ):
+        _selftest_expect_exit(
+            lambda: run_glob_family_selftest("tidy", "llvm", LLVM_PROBES),
+            "a silent glob family probe",
+        )
+
+
+def _selftest_readability_runner() -> None:
+    """Exercise the readability runner and the enabled-check resolver."""
+    expected = {probe.check for probe in READABILITY_PROBES} | set(
+        READABILITY_UNCONFIGURED
+    )
+
+    def _readability_response(command: list[str], **_keywords: object) -> object:
+        """Return fake readability checks, enabled names, or a probe finding."""
+        if "--list-checks" in command:
+            return _fake_result(0, "\n".join(sorted(expected)) + "\n", "")
+        if "--explain-config" in command:
+            lines = [f"'{check}' is enabled" for check in sorted(expected)]
+            lines.append("this line is not an enabled check")
+            return _fake_result(0, "\n".join(lines), "")
+        stem = Path(command[3]).name.split(".", 1)[0]
+        check = stem.split("-", 1)[1].removesuffix("-probe")
+        return _fake_result(1, f"{check}\n", "")
+
+    with _selftest_patch(subprocess=_FakeSubprocess(_readability_response)):
+        run_readability_selftest("tidy")
+
+    with _selftest_patch(
+        READABILITY_PROBES=(
+            FamilyProbe("llvm", "llvm-not-readability", "int value;\n"),
+        )
+    ):
+        _selftest_expect_exit(
+            lambda: run_readability_selftest("tidy"),
+            "a readability probe from another family",
+        )
+    with _selftest_patch(
+        subprocess=_FakeSubprocess(
+            lambda command, **_keywords: (
+                _fake_result(0, "", "")
+                if "--list-checks" in command
+                else _readability_response(command)
+            )
+        )
+    ):
+        _selftest_expect_exit(
+            lambda: run_readability_selftest("tidy"),
+            "a missing installed readability check",
+        )
+
+    with tempfile.TemporaryDirectory(prefix="mpmc-clang-tidy-docs-") as tmp:
+        docs = Path(tmp) / "quality.md"
+        docs.write_text("no matching reasons\n", encoding="utf-8")
+        with _selftest_patch(
+            QUALITY_DOCS=docs,
+            subprocess=_FakeSubprocess(_readability_response),
+        ):
+            _selftest_expect_exit(
+                lambda: run_readability_selftest("tidy"),
+                "a missing readability exception reason",
+            )
+            _selftest_expect_exit(
+                lambda: run_readability_selftest("tidy"),
+                "a readability reason absent from the docs",
+            )
+
+    def _silent_enabled(command: list[str], **_keywords: object) -> object:
+        """Return the installed family but omit enabled checks."""
+        if "--explain-config" in command:
+            return _fake_result(0, "'readability-identifier-length' is enabled\n", "")
+        return _readability_response(command)
+
+    with _selftest_patch(subprocess=_FakeSubprocess(_silent_enabled)):
+        _selftest_expect_exit(
+            lambda: run_readability_selftest("tidy"),
+            "a family member missing from the enabled profile",
+        )
+
+    with _selftest_patch(
+        subprocess=_FakeSubprocess(
+            lambda command, **_keywords: (
+                _readability_response(command)
+                if "--list-checks" in command or "--explain-config" in command
+                else _fake_result(0, "", "")
+            )
+        )
+    ):
+        _selftest_expect_exit(
+            lambda: run_readability_selftest("tidy"),
+            "a silent readability probe",
+        )
+
+    with (
+        tempfile.TemporaryDirectory(prefix="mpmc-enabled-checks-") as tmp,
+        _selftest_patch(
+            subprocess=_FakeSubprocess(
+                lambda _command, **_keywords: _fake_result(2, "", "explain failed")
+            )
+        ),
+    ):
+        _selftest_expect_exit(
+            lambda: _enabled_check_names("tidy", Path(tmp)),
+            "a failed enabled-check lookup",
+        )
+
+
+def _selftest_cppcoreguidelines_runner() -> None:
+    """Exercise the cppcoreguidelines runner and its failure paths."""
+    expected = set(CPPCOREGUIDELINES_CHECKS)
+    deferred = set(CPPCOREGUIDELINES_DEFERRED)
+
+    def _cpp_response(command: list[str], **_keywords: object) -> object:
+        """Return fake cppcoreguidelines checks or a probe diagnostic."""
+        if "--list-checks" in command:
+            return _fake_result(0, "\n".join(sorted(expected | deferred)), "")
+        check = Path(command[3]).name.removesuffix("-probe.cpp")
+        return _fake_result(1, f"{check}\n", "")
+
+    with _selftest_patch(subprocess=_FakeSubprocess(_cpp_response)):
+        run_cppcoreguidelines_selftest("tidy")
+
+    with tempfile.TemporaryDirectory(prefix="mpmc-clang-tidy-cpp-") as tmp:
+        globbed = Path(tmp) / ".clang-tidy"
+        globbed.write_text('  - "cppcoreguidelines-*"\n', encoding="utf-8")
+        with _selftest_patch(ROOT_CONFIG=globbed):
+            _selftest_expect_exit(
+                lambda: run_cppcoreguidelines_selftest("tidy"),
+                "a cppcoreguidelines family glob",
+            )
+        missing = Path(tmp) / "missing.clang-tidy"
+        missing.write_text('  - "cppcoreguidelines-avoid-c-arrays"\n', encoding="utf-8")
+        with _selftest_patch(ROOT_CONFIG=missing):
+            _selftest_expect_exit(
+                lambda: run_cppcoreguidelines_selftest("tidy"),
+                "a mismatched enabled cppcoreguidelines set",
+            )
+    with _selftest_patch(
+        CPPCOREGUIDELINES_DEFERRED={"cppcoreguidelines-avoid-c-arrays": "reason"}
+    ):
+        _selftest_expect_exit(
+            lambda: run_cppcoreguidelines_selftest("tidy"),
+            "a deferred check that remained enabled",
+        )
+    with _selftest_patch(
+        CPPCOREGUIDELINES_DEFERRED={
+            "cppcoreguidelines-not-enabled": "missing deferred reason"
+        }
+    ):
+        _selftest_expect_exit(
+            lambda: run_cppcoreguidelines_selftest("tidy"),
+            "a deferred reason missing from the docs",
+        )
+    documented = {"cppcoreguidelines-not-enabled": "documented deferred reason"}
+
+    def _documented_cpp_response(command: list[str], **_keywords: object) -> object:
+        """Return the installed family including one documented deferred check."""
+        if "--list-checks" in command:
+            return _fake_result(0, "\n".join(sorted(expected | set(documented))), "")
+        check = Path(command[3]).name.removesuffix("-probe.cpp")
+        return _fake_result(1, f"{check}\n", "")
+
+    with tempfile.TemporaryDirectory(prefix="mpmc-clang-tidy-cpp-docs-") as tmp:
+        docs = Path(tmp) / "quality.md"
+        docs.write_text("documented deferred reason\n", encoding="utf-8")
+        with _selftest_patch(
+            CPPCOREGUIDELINES_DEFERRED=documented,
+            QUALITY_DOCS=docs,
+            subprocess=_FakeSubprocess(_documented_cpp_response),
+        ):
+            run_cppcoreguidelines_selftest("tidy")
+
+    with _selftest_patch(
+        subprocess=_FakeSubprocess(
+            lambda command, **_keywords: (
+                _fake_result(0, "", "")
+                if "--list-checks" in command
+                else _cpp_response(command)
+            )
+        )
+    ):
+        _selftest_expect_exit(
+            lambda: run_cppcoreguidelines_selftest("tidy"),
+            "a missing installed cppcoreguidelines check",
+        )
+    with _selftest_patch(
+        subprocess=_FakeSubprocess(
+            lambda command, **_keywords: (
+                _fake_result(0, "\n".join(sorted(expected | deferred)), "")
+                if "--list-checks" in command
+                else _fake_result(0, "", "")
+            )
+        )
+    ):
+        _selftest_expect_exit(
+            lambda: run_cppcoreguidelines_selftest("tidy"),
+            "a silent cppcoreguidelines probe",
+        )
+
+
+def _selftest_main() -> None:
+    """Exercise the full command line with injected analysis dependencies."""
+    unit = TranslationUnit("bindings/c/src/a.c", ())
+    dependencies: dict[str, object] = {
+        "verify_config": _selftest_noop,
+        "run_selftest": _selftest_noop,
+        "run_dependency_selftest": _selftest_noop,
+        "run_check_specific_selftest": _selftest_noop,
+        "run_family_selftest": _selftest_noop,
+        "run_glob_family_selftest": _selftest_noop,
+        "run_readability_selftest": _selftest_noop,
+        "run_cppcoreguidelines_selftest": _selftest_noop,
+        "run_include_cleaner_selftest": _selftest_noop,
+        "run_include_cleaner_allowlist_selftest": _selftest_noop,
+        "run_bazel": lambda _arguments: "/execution\n",
+        "coverage_audit": lambda *_arguments: "coverage: fixture",
+        "first_party_line_filter": lambda: "[]",
+        "run_tidy": lambda *_arguments: (unit, 0, ""),
+    }
+    with _selftest_patch(**dependencies):
+        stderr = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()):
+            with _selftest_patch(
+                sys=types.SimpleNamespace(platform="linux", stderr=stderr),
+                compile_actions=lambda _root: [],
+            ):
+                _selftest_require(
+                    main(["--include-cleaner-audit", "never"]) == 1,
+                    "main() accepted an empty compile-action list",
+                )
+            _selftest_require(
+                "no first-party C/C++ compile actions" in stderr.getvalue(),
+                "main() did not report an empty compile-action list",
+            )
+
+        for returncode, expected in ((0, 0), (1, 1)):
+            stderr = io.StringIO()
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                _selftest_patch(
+                    sys=types.SimpleNamespace(platform="linux", stderr=stderr),
+                    compile_actions=lambda _root: [unit],
+                    run_tidy=lambda *_arguments, status=returncode: (
+                        unit,
+                        status,
+                        "finding" if status else "",
+                    ),
+                ),
+            ):
+                _selftest_require(
+                    main(["--include-cleaner-audit", "never"]) == expected,
+                    f"main() returned the wrong status for run_tidy={returncode}",
+                )
+            if returncode:
+                _selftest_require(
+                    "finding" in stderr.getvalue(),
+                    "main() did not print a failing translation unit",
+                )
+
+        audit_calls: list[tuple[str, str]] = []
+
+        def _audit(
+            tidy: str,
+            _units: list[TranslationUnit],
+            _root: Path,
+            _jobs: int,
+            baseline: IncludeCleanerBaseline,
+        ) -> None:
+            """Record one executed include-cleaner audit."""
+            audit_calls.append((tidy, baseline.platform))
+
+        for platform_name, audit in (
+            ("linux", "always"),
+            ("darwin", "auto"),
+            ("win32", "auto"),
+        ):
+            stderr = io.StringIO()
+            before = len(audit_calls)
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                _selftest_patch(
+                    sys=types.SimpleNamespace(platform=platform_name, stderr=stderr),
+                    compile_actions=lambda _root: [unit],
+                    include_cleaner_audit=_audit,
+                    include_cleaner_baseline=lambda name, version: (
+                        IncludeCleanerBaseline(
+                            "linux" if name.startswith("linux") else name, version, {}
+                        )
+                    ),
+                    clang_tidy_version=lambda _tidy: "18.1.8",
+                ),
+            ):
+                status = main(
+                    [
+                        "--include-cleaner-audit",
+                        audit,
+                    ]
+                )
+            _selftest_require(status == 0, "main() rejected an audited fixture")
+            if platform_name == "win32":
+                _selftest_require(
+                    len(audit_calls) == before,
+                    "main() audited an unsupported host",
+                )
+            else:
+                _selftest_require(
+                    audit_calls[-1][1] == platform_name,
+                    "main() did not select the reviewed platform baseline",
+                )
+
+
+def run_offline_selftest() -> None:
+    """Exercise compiler discovery, audits, family checks, and the CLI offline."""
+    with contextlib.redirect_stdout(io.StringIO()):
+        _selftest_compile_discovery()
+        _selftest_compile_units()
+        _selftest_unit_inventory()
+        _selftest_preprocessor_paths()
+        _selftest_coverage_audit()
+        _selftest_line_filter()
+        _selftest_include_cleaner_helpers()
+        _selftest_allowlist_helpers()
+        _selftest_include_cleaner_audit()
+        _selftest_include_cleaner_runners()
+        _selftest_cleaner_runners()
+        _selftest_allowlist_runners()
+        _selftest_family_helpers()
+        _selftest_family_runners()
+        _selftest_glob_family_runners()
+        _selftest_readability_runner()
+        _selftest_cppcoreguidelines_runner()
+        _selftest_main()
+
+
+def _run_validation_checks(tidy: str, compiler: str) -> None:
+    """Validate both profiles and run every analyzer and audit self-test."""
+    for config in (ROOT_CONFIG, CHILD_CONFIG):
+        verify_config(tidy, config)
+        print(f"clang-tidy: configuration {relative(config)} is valid")  # noqa: T201 - CLI output
+
+    run_selftest(tidy)
+    print(f"clang-tidy: self-test: {ANALYZER_CHECK} is active and suppressed")  # noqa: T201 - CLI output
+    run_dependency_selftest(compiler)
+    print("clang-tidy: self-test: preprocessor scan ignores inactive branches")  # noqa: T201 - CLI output
+    run_check_specific_selftest(tidy)
+    print("clang-tidy: self-test: check-specific NOLINT leaves other checks active")  # noqa: T201 - CLI output
+    run_family_selftest(tidy)
+    run_glob_family_selftest(tidy, "llvm", LLVM_PROBES)
+    run_glob_family_selftest(tidy, "hicpp", HICPP_PROBES)
+    run_readability_selftest(tidy)
+    run_cppcoreguidelines_selftest(tidy)
+    run_include_cleaner_selftest(tidy)
+    print("clang-tidy: self-test: include-cleaner annotations are strippable")  # noqa: T201 - CLI output
+    run_include_cleaner_allowlist_selftest()
+    print("clang-tidy: self-test: include-cleaner baselines are exact and reject drift")  # noqa: T201 - CLI output
+
+
+def main(argv: list[str] | None = None) -> int:
     """Validate the profiles, analyze every translation unit, and report failures."""
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--selftest",
+        action="store_true",
+        help="exercise the offline compiler, audit, and analyzer fixtures",
+    )
     parser.add_argument(
         "--jobs",
         type=int,
@@ -3104,27 +4918,14 @@ def main() -> int:
             "diagnostic baseline"
         ),
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    for config in (ROOT_CONFIG, CHILD_CONFIG):
-        verify_config(args.tidy, config)
-        print(f"clang-tidy: configuration {relative(config)} is valid")  # noqa: T201 - CLI output
+    if args.selftest:
+        run_offline_selftest()
+        print("clang-tidy: offline self-test: ok")  # noqa: T201 - CLI output
+        return 0
 
-    run_selftest(args.tidy)
-    print(f"clang-tidy: self-test: {ANALYZER_CHECK} is active and suppressed")  # noqa: T201 - CLI output
-    run_dependency_selftest(args.compiler)
-    print("clang-tidy: self-test: preprocessor scan ignores inactive branches")  # noqa: T201 - CLI output
-    run_check_specific_selftest(args.tidy)
-    print("clang-tidy: self-test: check-specific NOLINT leaves other checks active")  # noqa: T201 - CLI output
-    run_family_selftest(args.tidy)
-    run_glob_family_selftest(args.tidy, "llvm", LLVM_PROBES)
-    run_glob_family_selftest(args.tidy, "hicpp", HICPP_PROBES)
-    run_readability_selftest(args.tidy)
-    run_cppcoreguidelines_selftest(args.tidy)
-    run_include_cleaner_selftest(args.tidy)
-    print("clang-tidy: self-test: include-cleaner annotations are strippable")  # noqa: T201 - CLI output
-    run_include_cleaner_allowlist_selftest()
-    print("clang-tidy: self-test: include-cleaner baselines are exact and reject drift")  # noqa: T201 - CLI output
+    _run_validation_checks(args.tidy, args.compiler)
 
     execution_root = Path(run_bazel(["info", "execution_root"]).strip())
     units = compile_actions(execution_root)
@@ -3179,5 +4980,7 @@ def main() -> int:
     return 0
 
 
-if __name__ == "__main__":
+# The measured gate executes this file as a script, so the import-only arc of
+# the entry guard cannot be exercised; the guard line itself is covered.
+if __name__ == "__main__":  # pragma: no branch
     raise SystemExit(main())
