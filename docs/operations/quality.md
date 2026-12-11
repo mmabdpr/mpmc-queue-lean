@@ -84,7 +84,9 @@ To write formatter changes locally, run `lake exe lean-fmt format` and
   `clang-tidy`, its SHA-256 matches the Quality workflow pin, and it is
   extracted once into `${MPMC_QUALITY_CACHE:-$HOME/.cache/mpmc-quality}`.
   The cache is verified on every run, mounted read-only, and the lane runs
-  with `--network=none`, so later runs are offline.
+  with `--network=none`, so later runs are offline. The x86_64 archive needs
+  the pinned jammy `libtinfo5` package; its data tarball is zstd-compressed, so
+  an amd64 host needs `zstd` to extract it once.
 - The lane analyzes the GCC lane's translation-unit inventory plus the public
   header profiles and CBMC harnesses that `tools/clang_tidy.py` analyzes
   explicitly. Every tracked C/C++ source must be classified, and an empty
