@@ -3198,9 +3198,15 @@ def _selftest_single_stream(root: Path) -> list[str]:
 def _selftest_environment_probes(root: Path) -> list[str]:
     """Return failures of the environment-probing helpers."""
     failures: list[str] = []
-    with mock.patch.object(sys.modules[__name__], "command_output", return_value="M"):
+    with (
+        mock.patch.object(sys, "platform", "darwin"),
+        mock.patch.object(sys.modules[__name__], "command_output", return_value="M"),
+    ):
         _expect(failures, condition=_cpu_model() == "M", message="cpu model darwin")
-    with mock.patch.object(sys.modules[__name__], "command_output", return_value=None):
+    with (
+        mock.patch.object(sys, "platform", "darwin"),
+        mock.patch.object(sys.modules[__name__], "command_output", return_value=None),
+    ):
         _expect(
             failures, condition=_cpu_model() == "N/A", message="cpu model darwin N/A"
         )
