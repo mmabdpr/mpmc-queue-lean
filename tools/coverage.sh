@@ -15,7 +15,9 @@ out=${COVERAGE_OUT:-$root/.coverage}
 quality_tools=${QUALITY_TOOLS_DIR:-$root/.quality-tools}
 python_bin=${PYTHON:-python3}
 summary_tool="$root/tools/coverage_summary.py"
+missed_gate="$root/tools/coverage_missed_gate.py"
 suppressions="$root/tools/coverage/suppressions.txt"
+c_gaps="$root/tools/coverage/c-gaps.txt"
 generated_policy="$root/tools/coverage/generated.txt"
 
 cc=
@@ -359,6 +361,15 @@ EOF
     --require-data --min-lines 0 \
     --json "$out/c/process-summary.json" \
     --text "$out/c/process-summary.txt"
+  # The whole-tree line threshold stays at zero because the C tree is not yet
+  # complete.  The declared gap set is the claim that is enforced: after the
+  # reviewed suppressions, no line or branch inside those exact ranges may be
+  # missed.  Use every report, including the isolated process run, so the
+  # maximum-hit accounting matches the union the summaries above report.
+  "$python_bin" "$missed_gate" --root "$root" \
+    --lcov "${lcovs[@]}" \
+    --suppressions "$suppressions" \
+    --gap-set "$c_gaps"
 }
 
 cpp_case() {
@@ -692,6 +703,7 @@ selftest() {
     --json "$dir/full.json" --text "$dir/full.txt"
   "$python_bin" "$summary_tool" --selftest
   "$python_bin" "$summary_tool" --suppressions-selftest
+  "$python_bin" "$missed_gate" --selftest
   log "selftest: ok"
 }
 

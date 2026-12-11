@@ -92,10 +92,25 @@ Apply records only after proving the item is unreachable or a tool limitation.
 Do not use them to hide a missing test, and never replace several records with a
 pattern. One exact line or branch per record, with a concrete reason.
 
-The current records cover `bindings/c/src/mpmc_shm.c:477-479`: the crash-hook
-branch and the `_exit` call plus its closing brace. `_exit` terminates the
-process before LLVM can flush a profile, so no report can record that edge or
-those lines as covered.
+### Declared C gap set
+
+`tools/coverage/c-gaps.txt` declares the exact in-scope ranges whose coverage
+is enforced. The C lane keeps `--min-lines 0` because the whole tree is not yet
+complete, then runs `tools/coverage_missed_gate.py` over every report in
+`.coverage/c/lcov`. The gate applies the reviewed suppressions and fails,
+naming the exact `file:line:kind`, when a line or branch in a declared range is
+still missed. Deleting or re-keying a suppression record therefore fails the
+lane instead of relying on a reviewer. Each record is `path:start-end:reason`;
+ranges are exact and must not overlap. Every current range is also one reviewed
+suppression record, so the two files are updated together.
+
+The current gap set declares the 43 `bindings/c/src/mpmc_shm.c` suppression
+records (23 lines and 20 branches) inside the 443-1740 region that the
+internals suite exercises; each declared line is exactly one reviewed record in
+`tools/coverage/suppressions.txt`. The records cover the unflushed crash-hook
+`_exit` path, dead arithmetic and extent guards on the validated geometry, and
+the wider-uid and `SIZE_MAX` arms that are unreachable on every supported
+64-bit target.
 
 ### Generated code
 
@@ -392,9 +407,10 @@ system-wide packages. C, C++, and Rust use the same LLVM tools, so a mismatched
 - LLVM 23.1.7 and 18.1.8 ignore the `LCOV_EXCL_*` markers, so exact suppressions
   and generated exclusions are enforced by `tools/coverage_summary.py`; its
   `--suppressions-selftest` covers valid, stale, unreasoned, and blanket cases.
-- The baseline is not enforced in CI yet. The runner supports `--min-lines` and
-  `--min-branches`, and `tools/coverage.sh selftest` proves that an uncovered
-  line or branch fails those thresholds.
+- The percentage baseline is not enforced in CI yet. The runner supports
+  `--min-lines` and `--min-branches`, and `tools/coverage.sh selftest` proves
+  that an uncovered line or branch fails those thresholds. The C lane also
+  enforces the declared gap set described above.
 - Lean and shell remain policy exceptions: no line or branch percentage is
   reported. Lean executable definitions are covered by `mpmc-lean-tests`
   runtime assertions. Shell scripts have an exact per-script disposition above
