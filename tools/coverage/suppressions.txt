@@ -19,3 +19,20 @@
 bindings/c/src/mpmc_shm.c:477:branch:The crash-hook edge calls _exit; the child process terminates before LLVM can flush its profile, so no report can observe this edge.
 bindings/c/src/mpmc_shm.c:478:line:The _exit call terminates the process before LLVM can flush a profile, so the crash hook can never be reported as covered.
 bindings/c/src/mpmc_shm.c:479:line:The closing brace of the _exit block is unobservable for the same unflushed-profile reason as the _exit call itself.
+bindings/c/include/mpmc/detail/impl.h:254:line:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:264:line:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:402:line:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:406:line:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:411:line:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:415:line:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:420:line:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:423:line:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:425:line:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:427:line:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:430:line:Blank line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:431:line:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:438:line:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:440:line:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:448:line:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:453:line:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/atomics.h:250:branch:The false edge of __atomic_is_lock_free(sizeof(probe), &probe) is unreachable when the 16-byte cell is lock-free on this target.
