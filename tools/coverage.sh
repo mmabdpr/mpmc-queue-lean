@@ -36,7 +36,7 @@ commands:
   csharp    C# binding library
   python    tools/*.py
   lean      print the Lean coverage policy
-  shell     print the shell coverage policy
+  shell     print and verify the per-script shell dispositions
   install   create the pinned Python coverage environment
   selftest  prove that an uncovered line or branch fails the threshold gate
   clean     remove the coverage artifacts
@@ -578,15 +578,55 @@ docs/operations/coverage.md.
 EOF
 }
 
-shell_policy() {
+shell_dispositions() {
   cat <<'EOF'
-coverage: shell tools are not measured.  The tracked tools/*.sh files are
-operational entry points without a unit-test harness; executing them to sample
-lines would run install, packaging, and release paths.  bashcov 4.0.3 requires
-Ruby >= 3.2 (this host has 2.6.10), and kcov is unavailable on macOS without a
-system install.  Follow-up: extract testable shell functions, add bats tests,
-and run bashcov or kcov on Linux CI.  See docs/operations/coverage.md.
+tools/bench_csharp.sh|benchmark|manual C# SafeHandle benchmark driver; no correctness gate
+tools/bench_large_objects.sh|benchmark|manual large-object benchmark driver; LARGE=1 is opt-in
+tools/bench_shm.sh|benchmark|manual shared-memory benchmark driver; preregistered runs are opt-in
+tools/check_shm_atomics.sh|gate runner|executed by python3 tools/check_ci_guards.py atomics in CI
+tools/clang_format.sh|gate runner|executed by the pinned clang-format step in the Quality workflow
+tools/coverage.sh|gate runner|self-checks with tools/coverage.sh selftest and runs every measured lane
+tools/install.sh|integration|exercised by the install steps in the Linux, macOS, and release workflows
+tools/pack_csharp.sh|integration|invoked by tools/package_smoke.sh and the C# package lane
+tools/package_rust.sh|integration|exercised by the Linux, macOS, and release workflows
+tools/package_smoke.sh|executable test|packaging integration test run by the Linux and macOS workflows
+tools/quality.sh|gate runner|executed by the Quality workflow
+tools/quality/install_tools.sh|gate runner|executed by the Quality workflow setup step
+tools/test_bench_summary.sh|executable test|fixture assertions run in the Python coverage lane and CI
+tools/test_csharp.sh|executable test|runs the Bazel NUnit suite in the Linux and macOS workflows
+tools/test_csharp_negative.sh|executable test|negative-fixture builds run by tools/test_csharp.sh and tools/test_csharp_static.sh
+tools/test_csharp_publish.sh|executable test|publish trim/SingleFile analyzer test run by tools/test_csharp_static.sh
+tools/test_csharp_static.sh|executable test|formatting, negative fixture, and publish checks run in CI
+tools/verify_cbmc.sh|gate runner|CBMC proof runner executed by the CI verification lane
 EOF
+}
+
+shell_policy() {
+  local tracked listed
+  printf '%s\n' \
+    'coverage: shell line and branch coverage is not measured.' \
+    'Each tracked tools/**/*.sh script has exactly one disposition below.' \
+    'The disposition names the executable test or gate that runs it, or the' \
+    'concrete reason it is an operational entry point. There is no blanket' \
+    'tools/*.sh exclusion, and this list is checked against git ls-files.'
+  printf '%-40s %-14s %s\n' script disposition 'executable check or reason'
+  while IFS='|' read -r path disposition reason; do
+    [[ -n $path ]] || continue
+    printf '%-40s %-14s %s\n' "$path" "$disposition" "$reason"
+  done < <(shell_dispositions)
+  if ! command -v git >/dev/null 2>&1 ||
+    ! git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    return 0
+  fi
+  tracked=$(git -C "$root" ls-files 'tools/*.sh' 'tools/**/*.sh' | LC_ALL=C sort)
+  listed=$(shell_dispositions | cut -d'|' -f1 | LC_ALL=C sort)
+  if [[ $tracked != "$listed" ]]; then
+    printf '%s\n' \
+      'coverage: shell dispositions drifted from the tracked scripts; update' \
+      'coverage: tools/coverage.sh and docs/operations/coverage.md exactly.' >&2
+    comm -3 <(printf '%s\n' "$tracked") <(printf '%s\n' "$listed") >&2 || true
+    die "shell disposition drift"
+  fi
 }
 
 install_tools() {
