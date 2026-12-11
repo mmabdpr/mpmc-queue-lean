@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 // SPDX-License-Identifier: CPAL-1.0
 
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using NUnit.Framework;
 
@@ -82,6 +83,26 @@ internal static class TestEnvironment
     internal static string NewChannelName(string prefix = "cs")
     {
         return $"{prefix}-{Environment.ProcessId}-{Guid.NewGuid():N}";
+    }
+
+    /// <summary>Runs an operation and returns the exception it throws, if any.</summary>
+    /// <param name="operation">The operation whose failure is being recorded.</param>
+    /// <returns>The thrown exception, or <see langword="null"/> when none was thrown.</returns>
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "A test records the full failure for assertion instead of branching on its type.")]
+    internal static Exception? CaptureException(Action operation)
+    {
+        try
+        {
+            operation();
+            return null;
+        }
+        catch (Exception exception)
+        {
+            return exception;
+        }
     }
 
     internal static ChannelScope NewChannelScope(out string name, string prefix = "cs")

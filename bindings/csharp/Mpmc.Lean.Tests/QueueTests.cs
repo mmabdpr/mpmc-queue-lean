@@ -7,6 +7,11 @@ using NUnit.Framework;
 namespace Mpmc.Lean.Tests;
 
 /// <summary>Verifies the managed queue FIFO, capacity, concurrency, and disposal contract.</summary>
+/// <remarks>
+/// <see cref="ConcurrentExactlyOnce"/> is a concurrency stress test: it
+/// arranges the queue and workers, runs the workers in one Act phase, and only
+/// asserts after every worker has completed.
+/// </remarks>
 [SuppressMessage("Design", "CA1515:Consider making public types internal",
     Justification = "NUnit discovers public test fixtures; the test assembly is not a shipped API.")]
 public sealed class QueueTests
@@ -18,24 +23,40 @@ public sealed class QueueTests
     [TestCase(16777217)]
     public void InvalidCapacityRejected(int capacity)
     {
-        _ = Assert.Throws<ArgumentOutOfRangeException>(() => new MpmcQueue(capacity));
+        // Act
+        Exception? failure = TestEnvironment.CaptureException(() => _ = new MpmcQueue(capacity));
+
+        // Assert
+        Assert.That(failure, Is.TypeOf<ArgumentOutOfRangeException>());
     }
 
     /// <summary>Verifies FIFO ordering and edge values.</summary>
     [Test]
     public void FifoAndEdgeValues()
     {
+        // Arrange
         using MpmcQueue queue = new(8);
-        Assert.True(queue.TryPush(0));
-        Assert.True(queue.TryPush(ulong.MaxValue));
-        Assert.True(queue.TryPush(42));
-        Assert.True(queue.TryPop(out ulong first));
+
+        // Act
+        bool pushedZero = queue.TryPush(0);
+        bool pushedMax = queue.TryPush(ulong.MaxValue);
+        bool pushedFortyTwo = queue.TryPush(42);
+        bool poppedFirst = queue.TryPop(out ulong first);
+        bool poppedSecond = queue.TryPop(out ulong second);
+        bool poppedThird = queue.TryPop(out ulong third);
+        bool poppedEmpty = queue.TryPop(out ulong empty);
+
+        // Assert
+        Assert.True(pushedZero);
+        Assert.True(pushedMax);
+        Assert.True(pushedFortyTwo);
+        Assert.True(poppedFirst);
         Assert.AreEqual(0UL, first);
-        Assert.True(queue.TryPop(out ulong second));
+        Assert.True(poppedSecond);
         Assert.AreEqual(ulong.MaxValue, second);
-        Assert.True(queue.TryPop(out ulong third));
+        Assert.True(poppedThird);
         Assert.AreEqual(42UL, third);
-        Assert.False(queue.TryPop(out ulong empty));
+        Assert.False(poppedEmpty);
         Assert.AreEqual(0UL, empty);
     }
 
@@ -43,14 +64,26 @@ public sealed class QueueTests
     [Test]
     public void FullQueueRejectsAndCapacityIsFixed()
     {
+        // Arrange
         using MpmcQueue queue = new(2);
-        Assert.AreEqual(2, queue.Capacity);
-        Assert.True(queue.TryPush(1));
-        Assert.True(queue.TryPush(2));
-        Assert.False(queue.TryPush(3));
-        Assert.True(queue.TryPop(out _));
-        Assert.True(queue.TryPush(3));
-        Assert.True(queue.TryPop(out ulong value));
+        int capacity = queue.Capacity;
+
+        // Act
+        bool pushedFirst = queue.TryPush(1);
+        bool pushedSecond = queue.TryPush(2);
+        bool pushedThird = queue.TryPush(3);
+        bool poppedFirst = queue.TryPop(out _);
+        bool pushedThirdAfterPop = queue.TryPush(3);
+        bool poppedSecond = queue.TryPop(out ulong value);
+
+        // Assert
+        Assert.AreEqual(2, capacity);
+        Assert.True(pushedFirst);
+        Assert.True(pushedSecond);
+        Assert.False(pushedThird);
+        Assert.True(poppedFirst);
+        Assert.True(pushedThirdAfterPop);
+        Assert.True(poppedSecond);
         Assert.AreEqual(2UL, value);
     }
 
@@ -58,6 +91,7 @@ public sealed class QueueTests
     [Test]
     public async Task ConcurrentExactlyOnce()
     {
+        // Arrange
         const int producers = 4;
         const int consumers = 4;
         const int perProducer = 25_000;
@@ -68,6 +102,7 @@ public sealed class QueueTests
         using Barrier start = new(producers + consumers);
         Task[] tasks = new Task[producers + consumers];
 
+        // Act
         for (int p = 0; p < producers; p++)
         {
             int producer = p;
@@ -111,6 +146,8 @@ public sealed class QueueTests
         }
 
         await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(false);
+
+        // Assert
         foreach (int count in seen) { Assert.That(count, Is.EqualTo(1)); }
         Assert.False(queue.TryPop(out _));
     }
@@ -119,14 +156,21 @@ public sealed class QueueTests
     [Test]
     public void DisposeIsIdempotentAndRejectsOperations()
     {
+        // Arrange
         MpmcQueue queue = new(2);
+
+        // Act
         queue.Dispose();
         queue.Dispose();
-        ObjectDisposedException? pushFailure =
-            Assert.Throws<ObjectDisposedException>(() => queue.TryPush(1));
-        Assert.AreEqual("MpmcQueue", pushFailure?.ObjectName);
-        ObjectDisposedException? popFailure =
-            Assert.Throws<ObjectDisposedException>(() => queue.TryPop(out _));
-        Assert.AreEqual("MpmcQueue", popFailure?.ObjectName);
+        Exception? pushFailure = TestEnvironment.CaptureException(() => queue.TryPush(1));
+        Exception? popFailure = TestEnvironment.CaptureException(() => queue.TryPop(out _));
+
+        // Assert
+        ObjectDisposedException? pushDisposed = pushFailure as ObjectDisposedException;
+        ObjectDisposedException? popDisposed = popFailure as ObjectDisposedException;
+        Assert.That(pushDisposed, Is.Not.Null);
+        Assert.AreEqual("MpmcQueue", pushDisposed?.ObjectName);
+        Assert.That(popDisposed, Is.Not.Null);
+        Assert.AreEqual("MpmcQueue", popDisposed?.ObjectName);
     }
 }

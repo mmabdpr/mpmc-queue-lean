@@ -17,16 +17,18 @@ public sealed class ZeroCopyAddressTests
     [Test]
     public void CallbackSpansPointIntoTheNativeMapping()
     {
+        // Arrange
         string name = TestEnvironment.NewChannelName();
         try
         {
             using ShmChannel channel = ShmChannel.Connect(name, new ShmOptions(8, 32, ShmPeers.SameUid));
             nint mappingBase = (nint)NativeTestHooks.MappingBase(channel.Raw);
             ulong mappingBytes = NativeTestHooks.MappingBytes(channel.Raw);
-            Assert.AreNotEqual(0, mappingBase);
-            Assert.True(mappingBytes > 65536);
-
             nint writerAddress = 0;
+            nint readerAddress = 0;
+            byte receivedFirst = 0;
+
+            // Act
             ShmSendResult sent = channel.TrySendWith(
                 0,
                 (_, slot) =>
@@ -35,18 +37,21 @@ public sealed class ZeroCopyAddressTests
                     slot[0] = 1;
                     return ShmWriteDecision.Publish(1);
                 });
-            Assert.True(sent.IsPublished);
-            AssertInDataRegion(writerAddress, mappingBase, mappingBytes);
-
-            nint readerAddress = 0;
             ShmReceiveResult received = channel.TryReceive(
                 0,
                 (_, payload) =>
                 {
                     readerAddress = AddressOf(payload);
-                    Assert.AreEqual(1, payload[0]);
+                    receivedFirst = payload[0];
                 });
+
+            // Assert
+            Assert.AreNotEqual(0, mappingBase);
+            Assert.True(mappingBytes > 65536);
+            Assert.True(sent.IsPublished);
+            AssertInDataRegion(writerAddress, mappingBase, mappingBytes);
             Assert.True(received.IsDelivered);
+            Assert.AreEqual(1, receivedFirst);
             AssertInDataRegion(readerAddress, mappingBase, mappingBytes);
         }
         finally
