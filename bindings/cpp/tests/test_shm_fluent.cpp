@@ -37,6 +37,7 @@
 #include <exception>
 #include <format>
 #include <limits>
+#include <new>
 #include <optional>
 #include <ratio>
 #include <span>
@@ -55,6 +56,79 @@
 
 namespace shm = mpmc::shm;
 namespace fluent = mpmc::shm::fluent;
+
+/*
+ * Deterministic allocation-failure seam.  The fluent open path reports an
+ * allocation failure as status::no_space (try_connect) or as the propagated
+ * bad_alloc (connect); neither branch is reachable without forcing the
+ * allocator.  The replacement is only armed for the duration of one call.
+ */
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): test seam armed by one test
+static bool fail_allocations = false;
+
+void *operator new(std::size_t size) {
+  if (fail_allocations) {
+    throw std::bad_alloc{};
+  }
+  // NOLINTNEXTLINE(cppcoreguidelines-no-malloc, hicpp-no-malloc): global allocation replacement must use the C allocator
+  void *memory = std::malloc(size);
+  if (memory == nullptr) {
+    throw std::bad_alloc{};
+  }
+  return memory;
+}
+
+void *operator new[](std::size_t size) { return ::operator new(size); }
+
+void *operator new(std::size_t size, std::align_val_t alignment) {
+  if (fail_allocations) {
+    throw std::bad_alloc{};
+  }
+  const auto align = static_cast<std::size_t>(alignment);
+  const std::size_t rounded = ((size + align - 1U) / align) * align;
+  // NOLINTNEXTLINE(cppcoreguidelines-no-malloc, hicpp-no-malloc): global aligned allocation replacement
+  void *memory = std::aligned_alloc(align, rounded);
+  if (memory == nullptr) {
+    throw std::bad_alloc{};
+  }
+  return memory;
+}
+
+void *operator new[](std::size_t size, std::align_val_t alignment) {
+  return ::operator new(size, alignment);
+}
+
+void operator delete(void *memory) noexcept {
+  // NOLINTNEXTLINE(cppcoreguidelines-no-malloc, hicpp-no-malloc): matching global deallocation replacement
+  std::free(memory);
+}
+
+void operator delete[](void *memory) noexcept { ::operator delete(memory); }
+
+void operator delete(void *memory, std::size_t) noexcept {
+  ::operator delete(memory);
+}
+
+void operator delete[](void *memory, std::size_t) noexcept {
+  ::operator delete(memory);
+}
+
+void operator delete(void *memory, std::align_val_t) noexcept {
+  // NOLINTNEXTLINE(cppcoreguidelines-no-malloc, hicpp-no-malloc): matching aligned deallocation replacement
+  std::free(memory);
+}
+
+void operator delete[](void *memory, std::align_val_t) noexcept {
+  ::operator delete(memory);
+}
+
+void operator delete(void *memory, std::size_t, std::align_val_t) noexcept {
+  ::operator delete(memory);
+}
+
+void operator delete[](void *memory, std::size_t, std::align_val_t) noexcept {
+  ::operator delete(memory);
+}
 
 /* ------------------------------------------------------------------------- */
 /* Compile-time contract                                                     */
@@ -1894,7 +1968,7 @@ void test_disposition_requeue_failure_after_fork() {
     if (pid == 0) {
       /* The inherited handle must not requeue.  The failed native requeue is
        * recorded as a cleanup failure, not retried as a release. */
-      _exit(fork_failure_child_ok(result) ? 0 : 1);
+      std::exit(fork_failure_child_ok(result) ? 0 : 1);
     }
 
     verify_fork_failure_parent(result);
@@ -1915,7 +1989,7 @@ auto spawn_requeue_crash_child(const std::string &name) -> pid_t {
   if (fluent::channel::try_connect(name,
                                    make_config(kDefaultSlots, kSmallSlotBytes),
                                    child) != shm::status::ok) {
-    _exit(kChildConnectFailed);
+    std::exit(kChildConnectFailed);
   }
   const fluent::drain_result requeued =
       child.consume().take(1).try_for_each_disposition(
@@ -1924,7 +1998,7 @@ auto spawn_requeue_crash_child(const std::string &name) -> pid_t {
           });
   const bool succeeded = requeued.status == fluent::drain_status::requeued &&
                          requeued.requeues == 1;
-  _exit(succeeded ? 0 : kChildFailed);
+  std::exit(succeeded ? 0 : kChildFailed);
 }
 
 void check_requeue_after_crash(shm::channel &producer) {
@@ -2795,12 +2869,16 @@ auto fork_child_is_closed(pinned_pair &pins, fluent::channel &channel,
   const fluent::drain_result child_result =
       channel.consume().try_for_each_borrowed(
           [](fluent::borrow_ref &) { return fluent::flow::next; });
+  const bool forked_channel_valid = channel.valid();
+  const bool recipe_valid_before_connect = channel.consume().valid();
   const shm::status try_status = fluent::channel::try_connect(
       name, make_config(kDefaultSlots, kTinySlotBytes), channel);
   /* A single-threaded child may close the inherited handle and reconnect;
    * try_connect replaces a forked `out` on success. */
+  const bool recipe_valid_after_connect = channel.consume().valid();
   const bool epoch_changed = epoch != nullptr && *epoch == parent_epoch + 1;
-  return released == shm::status::forked &&
+  return !forked_channel_valid && !recipe_valid_before_connect &&
+         recipe_valid_after_connect && released == shm::status::forked &&
          child_result.status == fluent::drain_status::forked &&
          try_status == shm::status::ok && channel.valid() && epoch_changed;
 }
@@ -2880,8 +2958,8 @@ void test_forked_fails_closed() {
 
   const pid_t pid = fork();
   if (pid == 0) {
-    _exit(fork_child_is_closed(pins, channel, name, epoch, parent_epoch) ? 0
-                                                                         : 1);
+    std::exit(
+        fork_child_is_closed(pins, channel, name, epoch, parent_epoch) ? 0 : 1);
   }
 
   release_parent_pins(pid, pins, channel);
@@ -3316,11 +3394,1716 @@ void test_callback_lvalue_contract() {
   cleanup(name);
 }
 
+/* ------------------------------------------------------------------------- */
+/* Detail primitives and plan internals                                      */
+/* ------------------------------------------------------------------------- */
+
+auto native_config(std::uint64_t slots,
+                   std::uint64_t slot_size) -> mpmc_shm_config {
+  mpmc_shm_config config{};
+  config.size = static_cast<std::uint32_t>(sizeof(config));
+  config.peers = MPMC_SHM_PEERS_SAME_UID;
+  config.slots = slots;
+  config.slot_size = slot_size;
+  return config;
+}
+
+auto native_open(const std::string &name, std::uint64_t slots,
+                 std::uint64_t slot_size) -> mpmc_shm * {
+  const mpmc_shm_config config = native_config(slots, slot_size);
+  mpmc_shm_status error = MPMC_SHM_INVALID;
+  mpmc_shm *handle = mpmc_shm_connect(name.c_str(), &config, &error);
+  CHECK(handle != nullptr);
+  return handle;
+}
+
+auto native_state(mpmc_shm *handle) -> std::shared_ptr<fluent::detail::state> {
+  const mpmc_shm_nonce generation = mpmc_shm_generation(handle);
+  const volatile std::uint64_t *epoch = mpmc_shm_fork_epoch();
+  CHECK(epoch != nullptr);
+  const std::uint64_t epoch_value = epoch != nullptr ? *epoch : 0;
+  return std::make_shared<fluent::detail::state>(
+      handle,
+      fluent::detail::channel_extent{mpmc_shm_capacity(handle),
+                                     mpmc_shm_slot_size(handle)},
+      shm::nonce{generation.lo, generation.hi}, epoch, epoch_value);
+}
+
+/* Owns one native handle through a detail::state, so the wrapper internals can
+ * be exercised without the public channel façade. */
+struct detail_channel {
+  detail_channel(const std::string &name, std::uint64_t slots,
+                 std::uint64_t slot_size)
+      : handle(native_open(name, slots, slot_size)),
+        state(native_state(handle)) {}
+  detail_channel(const detail_channel &) = delete;
+  auto operator=(const detail_channel &) -> detail_channel & = delete;
+  ~detail_channel() = default;
+
+  mpmc_shm *handle = nullptr;
+  std::shared_ptr<fluent::detail::state> state;
+};
+
+void native_send(mpmc_shm *handle, std::string_view text) {
+  CHECK(mpmc_shm_send(handle, text.data(), text.size()) == MPMC_SHM_OK);
+}
+
+auto native_recv(mpmc_shm *handle) -> mpmc_shm_message {
+  mpmc_shm_message raw{};
+  CHECK(mpmc_shm_try_recv(handle, &raw) == MPMC_SHM_OK);
+  return raw;
+}
+
+/* Lets a test call the channel move assignment with an aliased argument
+ * without tripping -Wself-move. */
+void self_move_assign(fluent::channel &target,
+                      fluent::channel &source) noexcept {
+  target = std::move(source);
+}
+
+void self_move_assign(fluent::pinned_borrow &target,
+                      fluent::pinned_borrow &source) noexcept {
+  target = std::move(source);
+}
+
+struct fail_allocations_scope {
+  fail_allocations_scope() noexcept { fail_allocations = true; }
+  fail_allocations_scope(const fail_allocations_scope &) = delete;
+  auto operator=(const fail_allocations_scope &) -> fail_allocations_scope & =
+                                                        delete;
+  ~fail_allocations_scope() { fail_allocations = false; }
+};
+
+void test_detail_primitives() {
+  const fluent::stop_token no_token;
+  const bool no_token_possible = no_token.stop_possible();
+  const bool no_token_requested = no_token.stop_requested();
+
+  fluent::stop_source source;
+  const fluent::stop_token token = source.get_token();
+  const bool token_possible = token.stop_possible();
+  const bool token_initial = token.stop_requested();
+  const bool source_initial = source.stop_requested();
+  source.request_stop();
+  const bool token_requested = token.stop_requested();
+  const bool source_requested = source.stop_requested();
+
+  fluent::stop_source emptied;
+  fluent::stop_source owner(std::move(emptied));
+  emptied.request_stop();
+  const bool emptied_requested = emptied.stop_requested();
+  const bool owner_initial = owner.stop_requested();
+  owner.request_stop();
+  const bool owner_requested = owner.stop_requested();
+
+  const std::array<fluent::drain_status, 12> codes{
+      fluent::drain_status::completed,       fluent::drain_status::stopped,
+      fluent::drain_status::attempt_budget,  fluent::drain_status::empty,
+      fluent::drain_status::removed,         fluent::drain_status::corrupt,
+      fluent::drain_status::forked,          fluent::drain_status::exhausted,
+      fluent::drain_status::cleanup_failure, fluent::drain_status::invalid,
+      fluent::drain_status::timed_out,       fluent::drain_status::requeued};
+  std::array<bool, 12> ok_outcomes{};
+  for (std::size_t i = 0; i < codes.size(); ++i) {
+    fluent::drain_result probe;
+    probe.status = codes[i];
+    ok_outcomes[i] = probe.ok();
+  }
+
+  const std::array<std::byte, 3> abc{std::byte{0x61}, std::byte{0x62},
+                                     std::byte{0x63}};
+  const std::array<std::byte, 2> ab{std::byte{0x61}, std::byte{0x62}};
+  const std::array<std::byte, 2> ac{std::byte{0x61}, std::byte{0x63}};
+  const std::array<std::byte, 1> zed{std::byte{0x7a}};
+
+  using crc_table_fn =
+      std::array<std::uint32_t, fluent::detail::kCrcTableEntries> (
+              *)() noexcept;
+  crc_table_fn volatile table_function = &fluent::detail::make_crc_table;
+  const std::array<std::uint32_t, fluent::detail::kCrcTableEntries> table =
+      table_function();
+  const bool table_matches = table == fluent::detail::crc_table;
+  const std::uint32_t crc = fluent::detail::crc32_bytes(abc.data(), abc.size());
+  const std::uint32_t crc_expected =
+      crc32_ref(std::span<const std::byte>(abc.data(), abc.size()));
+
+  const std::size_t empty_find =
+      fluent::detail::find_byte(nullptr, 0, std::byte{0x61});
+  const std::size_t hit_find =
+      fluent::detail::find_byte(abc.data(), abc.size(), std::byte{0x62});
+  const std::size_t miss_find =
+      fluent::detail::find_byte(abc.data(), abc.size(), std::byte{0x7a});
+  const bool starts_hit =
+      fluent::detail::starts_with_bytes(abc.data(), 3, ab.data(), 2);
+  const bool starts_too_long =
+      fluent::detail::starts_with_bytes(ab.data(), 2, abc.data(), 3);
+  const bool starts_empty =
+      fluent::detail::starts_with_bytes(abc.data(), 3, ab.data(), 0);
+  const bool contains_empty =
+      fluent::detail::contains_bytes(abc.data(), 3, ab.data(), 0);
+  const bool contains_too_long =
+      fluent::detail::contains_bytes(ab.data(), 2, abc.data(), 3);
+  const bool contains_hit =
+      fluent::detail::contains_bytes(abc.data(), 3, ab.data(), 2);
+  const bool contains_miss =
+      fluent::detail::contains_bytes(abc.data(), 3, zed.data(), 1);
+
+  const int order_equal =
+      fluent::detail::compare_bytes(abc.data(), 3, abc.data(), 3);
+  const int order_both_empty =
+      fluent::detail::compare_bytes(nullptr, 0, nullptr, 0);
+  const int order_empty_left =
+      fluent::detail::compare_bytes(nullptr, 0, ab.data(), 2);
+  const int order_empty_right =
+      fluent::detail::compare_bytes(ab.data(), 2, nullptr, 0);
+  const int order_shorter =
+      fluent::detail::compare_bytes(ab.data(), 2, abc.data(), 3);
+  const int order_longer =
+      fluent::detail::compare_bytes(abc.data(), 3, ab.data(), 2);
+  const int order_less =
+      fluent::detail::compare_bytes(ab.data(), 2, ac.data(), 2);
+  const int order_greater =
+      fluent::detail::compare_bytes(ac.data(), 2, ab.data(), 2);
+
+  const auto negative_order = fluent::detail::order_from_int(-3);
+  const auto zero_order = fluent::detail::order_from_int(0);
+  const auto positive_order = fluent::detail::order_from_int(4);
+
+  const std::array<shm::status, 8> receive_codes{
+      shm::status::removed,   shm::status::corrupt, shm::status::forked,
+      shm::status::exhausted, shm::status::ok,      shm::status::empty,
+      shm::status::invalid,   shm::status::no_space};
+  const std::array<fluent::drain_status, 8> receive_expected{
+      fluent::drain_status::removed, fluent::drain_status::corrupt,
+      fluent::drain_status::forked,  fluent::drain_status::exhausted,
+      fluent::drain_status::invalid, fluent::drain_status::invalid,
+      fluent::drain_status::invalid, fluent::drain_status::invalid};
+  std::array<bool, 8> receive_mapped{};
+  for (std::size_t i = 0; i < receive_codes.size(); ++i) {
+    receive_mapped[i] = fluent::detail::map_receive_status(receive_codes[i]) ==
+                        receive_expected[i];
+  }
+
+  const std::uint64_t epoch_value = 5;
+  {
+    fluent::detail::state detached(nullptr,
+                                   fluent::detail::channel_extent{0, 0},
+                                   shm::nonce{}, nullptr, 0);
+    const bool detached_forked = detached.forked();
+    CHECK(detached_forked);
+  }
+  fluent::detail::state current(nullptr, fluent::detail::channel_extent{0, 0},
+                                shm::nonce{}, &epoch_value, epoch_value);
+  fluent::detail::state stale(nullptr, fluent::detail::channel_extent{0, 0},
+                              shm::nonce{}, &epoch_value, epoch_value - 1);
+  const bool current_forked = current.forked();
+  const bool stale_forked = stale.forked();
+
+  using clock_duration = std::chrono::steady_clock::duration;
+  using unsigned_rep = std::make_unsigned_t<clock_duration::rep>;
+  using rep = clock_duration::rep;
+  constexpr unsigned_rep kTickLimit = 1000;
+  unsigned_rep ticks = 0;
+  const bool zero_ticks = fluent::detail::duration_to_clock_ticks(
+      std::chrono::nanoseconds{0}, kTickLimit, ticks);
+  const bool negative_ticks = fluent::detail::duration_to_clock_ticks(
+      std::chrono::nanoseconds{-4}, kTickLimit, ticks);
+  const bool infinite_ticks = fluent::detail::duration_to_clock_ticks(
+      std::chrono::duration<double, std::nano>(
+          std::numeric_limits<double>::infinity()),
+      kTickLimit, ticks);
+  const unsigned_rep infinite_value = ticks;
+  const bool huge_ticks = fluent::detail::duration_to_clock_ticks(
+      std::chrono::duration<double, std::nano>(1.0e12), kTickLimit, ticks);
+  const unsigned_rep huge_value = ticks;
+  const bool round_up = fluent::detail::duration_to_clock_ticks(
+      std::chrono::duration<double, std::nano>(9.5), 10, ticks);
+  const unsigned_rep round_up_value = ticks;
+  const bool exact = fluent::detail::duration_to_clock_ticks(
+      std::chrono::duration<double, std::nano>(5.0), 10, ticks);
+  const unsigned_rep exact_value = ticks;
+
+  rep deadline_result = 0;
+  const bool at_max = fluent::detail::relative_deadline(
+      100, 100, std::chrono::nanoseconds{1}, deadline_result);
+  const rep at_max_value = deadline_result;
+  const bool normal_wait = fluent::detail::relative_deadline(
+      10, 1000, std::chrono::nanoseconds{5}, deadline_result);
+  const rep normal_value = deadline_result;
+
+  const auto past_pause = fluent::detail::plan::cap_pause(
+      rep{100}, rep{100}, std::chrono::nanoseconds{5});
+  const auto zero_pause = fluent::detail::plan::cap_pause(
+      rep{0}, rep{1000}, std::chrono::nanoseconds{0});
+  const auto capped_pause = fluent::detail::plan::cap_pause(
+      rep{0}, rep{1000}, std::chrono::nanoseconds{2000});
+  const auto fitting_pause = fluent::detail::plan::cap_pause(
+      rep{0}, rep{1000}, std::chrono::nanoseconds{500});
+  const auto saturated_pause = fluent::detail::plan::cap_pause(
+      std::numeric_limits<rep>::min(), rep{0},
+      std::chrono::duration<std::int64_t, std::ratio<1>>{
+          std::numeric_limits<std::int64_t>::max()});
+
+  fluent::detail::plan detached_plan(nullptr);
+  const auto unclamped =
+      detached_plan.cap_to_deadline(std::chrono::microseconds{2});
+
+  CHECK(!no_token_possible);
+  CHECK(!no_token_requested);
+  CHECK(token_possible);
+  CHECK(!token_initial);
+  CHECK(!source_initial);
+  CHECK(token_requested);
+  CHECK(source_requested);
+  CHECK(!emptied_requested);
+  CHECK(!owner_initial);
+  CHECK(owner_requested);
+
+  CHECK(ok_outcomes[0]);
+  CHECK(ok_outcomes[1]);
+  CHECK(ok_outcomes[2]);
+  CHECK(ok_outcomes[3]);
+  CHECK(ok_outcomes[4]);
+  CHECK(!ok_outcomes[5]);
+  CHECK(!ok_outcomes[6]);
+  CHECK(!ok_outcomes[7]);
+  CHECK(!ok_outcomes[8]);
+  CHECK(!ok_outcomes[9]);
+  CHECK(ok_outcomes[10]);
+  CHECK(ok_outcomes[11]);
+
+  CHECK(table_matches);
+  CHECK(crc == crc_expected);
+
+  CHECK(empty_find == fluent::borrow_ref::npos);
+  CHECK(hit_find == 1);
+  CHECK(miss_find == fluent::borrow_ref::npos);
+  CHECK(starts_hit);
+  CHECK(!starts_too_long);
+  CHECK(starts_empty);
+  CHECK(contains_empty);
+  CHECK(!contains_too_long);
+  CHECK(contains_hit);
+  CHECK(!contains_miss);
+
+  CHECK(order_equal == 0);
+  CHECK(order_both_empty == 0);
+  CHECK(order_empty_left == -1);
+  CHECK(order_empty_right == 1);
+  CHECK(order_shorter == -1);
+  CHECK(order_longer == 1);
+  CHECK(order_less == -1);
+  CHECK(order_greater == 1);
+
+  CHECK(negative_order == std::strong_ordering::less);
+  CHECK(zero_order == std::strong_ordering::equal);
+  CHECK(positive_order == std::strong_ordering::greater);
+
+  for (const bool mapped : receive_mapped) {
+    CHECK(mapped);
+  }
+
+  CHECK(!current_forked);
+  CHECK(stale_forked);
+
+  CHECK(!zero_ticks);
+  CHECK(!negative_ticks);
+  CHECK(infinite_ticks);
+  CHECK(infinite_value == kTickLimit);
+  CHECK(huge_ticks);
+  CHECK(huge_value == kTickLimit);
+  CHECK(round_up);
+  CHECK(round_up_value == 10);
+  CHECK(exact);
+  CHECK(exact_value == 5);
+
+  CHECK(at_max);
+  CHECK(at_max_value == 100);
+  CHECK(normal_wait);
+  CHECK(normal_value == 15);
+
+  CHECK(past_pause == clock_duration::zero());
+  CHECK(zero_pause == clock_duration::zero());
+  CHECK(capped_pause == clock_duration{1000});
+  CHECK(fitting_pause == clock_duration{500});
+  CHECK(saturated_pause == clock_duration(std::numeric_limits<rep>::max()));
+  CHECK(unclamped == std::chrono::duration_cast<clock_duration>(
+                         std::chrono::microseconds{2}));
+}
+
+void test_plan_config_and_filters() {
+  const std::string name = make_name("plan-config");
+  {
+    detail_channel channel(name, kDefaultSlots, kDefaultSlotBytes);
+    const std::uint64_t slot_size = channel.state->slot_size;
+
+    fluent::detail::plan base(channel.state);
+    const bool base_valid = base.valid_config();
+
+    fluent::detail::plan no_state(nullptr);
+    const bool no_state_valid = no_state.valid_config();
+
+    fluent::detail::plan first_conflict(channel.state);
+    first_conflict.first_byte_conflict = true;
+    const bool first_conflict_valid = first_conflict.valid_config();
+
+    fluent::detail::plan prefix_conflict(channel.state);
+    prefix_conflict.prefix_conflict = true;
+    const bool prefix_conflict_valid = prefix_conflict.valid_config();
+
+    fluent::detail::plan zero_max(channel.state);
+    zero_max.first_byte = std::byte{0x61};
+    zero_max.max_length = 0;
+    const bool zero_max_valid = zero_max.valid_config();
+
+    fluent::detail::plan reversed(channel.state);
+    reversed.min_length = 5;
+    reversed.max_length = 4;
+    const bool reversed_valid = reversed.valid_config();
+
+    fluent::detail::plan long_min(channel.state);
+    long_min.min_length = slot_size + 1;
+    const bool long_min_valid = long_min.valid_config();
+
+    fluent::detail::plan long_prefix(channel.state);
+    long_prefix.prefix.assign(slot_size + 1, std::byte{0x61});
+    const bool long_prefix_valid = long_prefix.valid_config();
+
+    fluent::detail::plan mismatched_first(channel.state);
+    mismatched_first.first_byte = std::byte{0x61};
+    mismatched_first.prefix = {std::byte{0x62}};
+    const bool mismatched_first_valid = mismatched_first.valid_config();
+
+    fluent::detail::plan prefix_over_max(channel.state);
+    prefix_over_max.prefix = {std::byte{0x61}, std::byte{0x62},
+                              std::byte{0x63}};
+    prefix_over_max.max_length = 2;
+    const bool prefix_over_max_valid = prefix_over_max.valid_config();
+
+    fluent::detail::plan long_needle(channel.state);
+    long_needle.needles.push_back(
+        std::vector<std::byte>(slot_size + 1, std::byte{0x61}));
+    const bool long_needle_valid = long_needle.valid_config();
+
+    fluent::detail::plan needle_over_max(channel.state);
+    needle_over_max.max_length = 2;
+    needle_over_max.needles.push_back(
+        std::vector<std::byte>(3, std::byte{0x61}));
+    const bool needle_over_max_valid = needle_over_max.valid_config();
+
+    fluent::detail::plan complete(channel.state);
+    complete.first_byte = std::byte{0x61};
+    complete.min_length = 1;
+    complete.max_length = 3;
+    complete.prefix = {std::byte{0x61}, std::byte{0x62}};
+    complete.needles.push_back({std::byte{0x62}, std::byte{0x63}});
+    const bool complete_valid = complete.valid_config();
+
+    const std::vector<std::byte> abc = bytes_of("abc");
+    const std::vector<std::byte> empty;
+    const std::vector<std::byte> ax = bytes_of("ax");
+    const std::vector<std::byte> z = bytes_of("z");
+
+    fluent::detail::plan first_filter(channel.state);
+    first_filter.first_byte = std::byte{0x61};
+    const bool first_miss =
+        !first_filter.passes_filters(bytes_of("bcd").data(), 3);
+    const bool first_hit =
+        first_filter.passes_filters(bytes_of("abc").data(), 3);
+    const bool first_empty = !first_filter.passes_filters(empty.data(), 0);
+
+    fluent::detail::plan min_filter(channel.state);
+    min_filter.min_length = 2;
+    const bool min_miss = !min_filter.passes_filters(ax.data(), 1);
+    const bool min_hit = min_filter.passes_filters(abc.data(), 3);
+
+    fluent::detail::plan max_filter(channel.state);
+    max_filter.max_length = 2;
+    const bool max_miss = !max_filter.passes_filters(abc.data(), 3);
+
+    fluent::detail::plan prefix_filter(channel.state);
+    prefix_filter.prefix = {std::byte{0x61}, std::byte{0x62}};
+    const bool prefix_miss = !prefix_filter.passes_filters(ax.data(), 2);
+    const bool prefix_hit = prefix_filter.passes_filters(abc.data(), 3);
+
+    fluent::detail::plan needle_filter(channel.state);
+    needle_filter.needles.push_back({std::byte{0x62}, std::byte{0x63}});
+    const bool needle_miss = !needle_filter.passes_filters(ax.data(), 2);
+    const bool needle_hit = needle_filter.passes_filters(abc.data(), 3);
+
+    fluent::detail::plan empty_filter(channel.state);
+    const bool empty_pass = empty_filter.passes_filters(abc.data(), 3);
+
+    CHECK(base_valid);
+    CHECK(!no_state_valid);
+    CHECK(!first_conflict_valid);
+    CHECK(!prefix_conflict_valid);
+    CHECK(!zero_max_valid);
+    CHECK(!reversed_valid);
+    CHECK(!long_min_valid);
+    CHECK(!long_prefix_valid);
+    CHECK(!mismatched_first_valid);
+    CHECK(!prefix_over_max_valid);
+    CHECK(!long_needle_valid);
+    CHECK(!needle_over_max_valid);
+    CHECK(complete_valid);
+
+    CHECK(first_miss);
+    CHECK(first_hit);
+    CHECK(first_empty);
+    CHECK(min_miss);
+    CHECK(min_hit);
+    CHECK(max_miss);
+    CHECK(prefix_miss);
+    CHECK(prefix_hit);
+    CHECK(needle_miss);
+    CHECK(needle_hit);
+    CHECK(empty_pass);
+    CHECK(!z.empty());
+  }
+}
+
+void test_plan_control_edges() {
+  const std::string name = make_name("plan-control");
+  {
+    detail_channel channel(name, kDefaultSlots, kDefaultSlotBytes);
+    fluent::detail::plan plan(channel.state);
+    const auto now = std::chrono::steady_clock::now();
+
+    const auto idle = plan.preflight();
+    plan.take = 0;
+    const auto zero_take = plan.preflight();
+    plan.take.reset();
+    channel.state->epoch += 1;
+    const auto forked = plan.preflight();
+    channel.state->epoch -= 1;
+    fluent::detail::plan no_state(nullptr);
+    const auto invalid = no_state.preflight();
+
+    fluent::drain_result progress;
+    plan.take = 2;
+    progress.matches = 2;
+    const auto take_limit = plan.loop_limit(progress, false, 10);
+    plan.take.reset();
+
+    fluent::stop_source source;
+    plan.stop = source.get_token();
+    source.request_stop();
+    const auto stop_limit = plan.loop_limit(progress, false, 10);
+    plan.stop = fluent::stop_token{};
+
+    plan.deadline = now - std::chrono::seconds{1};
+    const auto deadline_limit = plan.loop_limit(progress, false, 10);
+    plan.deadline.reset();
+
+    fluent::drain_result spent;
+    spent.attempts = 3;
+    const auto budget_limit = plan.loop_limit(spent, false, 3);
+    const auto unlimited_limit = plan.loop_limit(spent, true, 3);
+
+    fluent::drain_result idle_result;
+    std::chrono::microseconds backoff{100};
+    unsigned spins = 0;
+    const auto non_blocking =
+        plan.wait_for_message(false, false, 5, idle_result, backoff, spins);
+
+    plan.stop = source.get_token();
+    const auto stopped =
+        plan.wait_for_message(true, false, 5, idle_result, backoff, spins);
+    plan.stop = fluent::stop_token{};
+
+    plan.deadline = now - std::chrono::seconds{1};
+    const auto timed_out =
+        plan.wait_for_message(true, false, 5, idle_result, backoff, spins);
+    plan.deadline.reset();
+
+    fluent::drain_result over_budget;
+    over_budget.attempts = 5;
+    const auto out_of_budget =
+        plan.wait_for_message(true, false, 5, over_budget, backoff, spins);
+
+    fluent::drain_result under_budget;
+    spins = 0;
+    backoff = std::chrono::microseconds{50};
+    const auto not_yet =
+        plan.wait_for_message(true, false, 5, under_budget, backoff, spins);
+
+    spins = 0;
+    const auto first_spin =
+        plan.wait_for_message(true, true, 5, idle_result, backoff, spins);
+    const unsigned spins_after_first = spins;
+
+    spins = 63;
+    const auto last_spin =
+        plan.wait_for_message(true, true, 5, idle_result, backoff, spins);
+    const unsigned spins_after_last = spins;
+
+    spins = 64;
+    backoff = std::chrono::microseconds{100};
+    const auto slept =
+        plan.wait_for_message(true, true, 5, idle_result, backoff, spins);
+    const auto backoff_after_sleep = backoff;
+
+    spins = 64;
+    backoff = std::chrono::microseconds{200};
+    const auto capped =
+        plan.wait_for_message(true, true, 5, idle_result, backoff, spins);
+    const auto backoff_after_cap = backoff;
+
+    spins = 64;
+    backoff = std::chrono::microseconds{150};
+    const auto clamped =
+        plan.wait_for_message(true, true, 5, idle_result, backoff, spins);
+    const auto backoff_after_clamp = backoff;
+
+    spins = 64;
+    backoff = std::chrono::microseconds{0};
+    plan.deadline = now + std::chrono::hours{1};
+    const auto zero_pause =
+        plan.wait_for_message(true, true, 5, idle_result, backoff, spins);
+    plan.deadline.reset();
+
+    CHECK(!idle.has_value());
+    CHECK(zero_take.has_value());
+    CHECK(zero_take->status == fluent::drain_status::completed);
+    CHECK(zero_take->take_satisfied);
+    CHECK(forked.has_value());
+    CHECK(forked->status == fluent::drain_status::forked);
+    CHECK(forked->receive_status == shm::status::forked);
+    CHECK(invalid.has_value());
+    CHECK(invalid->status == fluent::drain_status::invalid);
+
+    CHECK(take_limit.has_value());
+    CHECK(*take_limit == fluent::drain_status::completed);
+    CHECK(stop_limit.has_value());
+    CHECK(*stop_limit == fluent::drain_status::stopped);
+    CHECK(deadline_limit.has_value());
+    CHECK(*deadline_limit == fluent::drain_status::timed_out);
+    CHECK(budget_limit.has_value());
+    CHECK(*budget_limit == fluent::drain_status::attempt_budget);
+    CHECK(!unlimited_limit.has_value());
+
+    CHECK(non_blocking.has_value());
+    CHECK(*non_blocking == fluent::drain_status::empty);
+    CHECK(stopped.has_value());
+    CHECK(*stopped == fluent::drain_status::stopped);
+    CHECK(timed_out.has_value());
+    CHECK(*timed_out == fluent::drain_status::timed_out);
+    CHECK(out_of_budget.has_value());
+    CHECK(*out_of_budget == fluent::drain_status::attempt_budget);
+    CHECK(!not_yet.has_value());
+    CHECK(spins >= 1);
+
+    CHECK(!first_spin.has_value());
+    CHECK(spins_after_first == 1);
+    CHECK(!last_spin.has_value());
+    CHECK(spins_after_last == 64);
+    CHECK(!slept.has_value());
+    CHECK(backoff_after_sleep == std::chrono::microseconds{200});
+    CHECK(!capped.has_value());
+    CHECK(backoff_after_cap == std::chrono::microseconds{200});
+    CHECK(!clamped.has_value());
+    CHECK(backoff_after_clamp == std::chrono::microseconds{200});
+    CHECK(zero_pause.has_value());
+    CHECK(*zero_pause == fluent::drain_status::timed_out);
+  }
+}
+
+void test_plan_release_requeue_edges() {
+  const std::string name = make_name("plan-dispose");
+  {
+    detail_channel channel(name, kDefaultSlots, kDefaultSlotBytes);
+    detail_channel other(make_name("plan-dispose-other"), kDefaultSlots,
+                         kDefaultSlotBytes);
+    mpmc_shm *const saved_handle = channel.state->handle;
+    fluent::detail::plan plan(channel.state);
+
+    mpmc_shm_message raw{};
+    fluent::drain_result null_result;
+    const bool null_release = plan.release_message(raw, null_result);
+    const bool null_requeue = plan.requeue_message(raw, null_result);
+    const shm::status null_requeue_status = null_result.requeue_status;
+
+    mpmc_shm_message orphan{};
+    orphan.owner = channel.handle;
+    fluent::drain_result no_state_release_result;
+    fluent::detail::plan no_state(nullptr);
+    const bool no_state_release =
+        no_state.release_message(orphan, no_state_release_result);
+    const shm::status no_state_release_status =
+        no_state_release_result.release_status;
+    orphan.owner = channel.handle;
+    fluent::drain_result no_state_requeue_result;
+    const bool no_state_requeue =
+        no_state.requeue_message(orphan, no_state_requeue_result);
+    const shm::status no_state_requeue_status =
+        no_state_requeue_result.requeue_status;
+
+    const auto detached_state = std::make_shared<fluent::detail::state>(
+        nullptr, fluent::detail::channel_extent{4, 64}, shm::nonce{}, nullptr,
+        0);
+    fluent::detail::plan detached(detached_state);
+    mpmc_shm_message detached_raw{};
+    detached_raw.owner = channel.handle;
+    fluent::drain_result detached_release_result;
+    const bool detached_release =
+        detached.release_message(detached_raw, detached_release_result);
+    const std::uint64_t detached_recycles =
+        detached_state->recycle_failures.load();
+    detached_raw.owner = channel.handle;
+    fluent::drain_result detached_requeue_result;
+    const bool detached_requeue =
+        detached.requeue_message(detached_raw, detached_requeue_result);
+
+    native_send(channel.handle, "release-ok");
+    mpmc_shm_message release_raw = native_recv(channel.handle);
+    fluent::drain_result release_result;
+    const bool released = plan.release_message(release_raw, release_result);
+
+    native_send(channel.handle, "release-fail");
+    mpmc_shm_message fail_raw = native_recv(channel.handle);
+    channel.state->handle = other.handle;
+    fluent::drain_result fail_result;
+    const bool release_failed = plan.release_message(fail_raw, fail_result);
+    channel.state->handle = saved_handle;
+
+    native_send(channel.handle, "requeue-ok");
+    mpmc_shm_message requeue_raw = native_recv(channel.handle);
+    fluent::drain_result requeue_result;
+    const bool requeued = plan.requeue_message(requeue_raw, requeue_result);
+    mpmc_shm_message drained{};
+    const mpmc_shm_status drain_status =
+        mpmc_shm_try_recv(channel.handle, &drained);
+    const mpmc_shm_status drain_release =
+        mpmc_shm_release(channel.handle, &drained);
+
+    native_send(channel.handle, "requeue-fail");
+    mpmc_shm_message requeue_fail_raw = native_recv(channel.handle);
+    channel.state->handle = other.handle;
+    fluent::drain_result requeue_fail_result;
+    const bool requeue_failed =
+        plan.requeue_message(requeue_fail_raw, requeue_fail_result);
+    channel.state->handle = saved_handle;
+
+    CHECK(null_release);
+    CHECK(!null_requeue);
+    CHECK(null_requeue_status == shm::status::invalid);
+
+    CHECK(!no_state_release);
+    CHECK(no_state_release_status == shm::status::invalid);
+    CHECK(no_state_release_result.cleanup_failures == 1);
+    CHECK(!no_state_requeue);
+    CHECK(no_state_requeue_status == shm::status::invalid);
+    CHECK(no_state_requeue_result.cleanup_failures == 1);
+
+    CHECK(!detached_release);
+    CHECK(detached_release_result.cleanup_failures == 1);
+    CHECK(detached_recycles == 1);
+    CHECK(!detached_requeue);
+    CHECK(detached_requeue_result.cleanup_failures == 1);
+
+    CHECK(released);
+    CHECK(release_result.releases == 1);
+
+    CHECK(!release_failed);
+    CHECK(fail_result.cleanup_failures == 1);
+    CHECK(fail_result.release_status == shm::status::invalid);
+
+    CHECK(requeued);
+    CHECK(requeue_result.requeues == 1);
+    CHECK(requeue_result.requeue_status == shm::status::ok);
+    CHECK(drain_status == MPMC_SHM_OK);
+    CHECK(drain_release == MPMC_SHM_OK);
+
+    CHECK(!requeue_failed);
+    CHECK(requeue_fail_result.cleanup_failures == 1);
+    CHECK(requeue_fail_result.requeue_status == shm::status::invalid);
+  }
+}
+
+void test_plan_corruption_edges() {
+  const std::string name = make_name("plan-corrupt");
+  {
+    detail_channel channel(name, kLargeSlots, kDefaultSlotBytes);
+    detail_channel other(make_name("plan-corrupt-other"), kDefaultSlots,
+                         kDefaultSlotBytes);
+    fluent::detail::plan plan(channel.state);
+    const std::uint64_t capacity = channel.state->capacity;
+    const std::uint64_t slot_size = channel.state->slot_size;
+
+    native_send(channel.handle, "valid");
+    mpmc_shm_message valid = native_recv(channel.handle);
+    fluent::drain_result valid_result;
+    const bool valid_corrupt = plan.reject_corrupt(
+        valid, valid_result, channel.handle, capacity, slot_size);
+
+    native_send(channel.handle, "bad-slot");
+    mpmc_shm_message bad_slot = native_recv(channel.handle);
+    bad_slot.slot = capacity;
+    fluent::drain_result bad_slot_result;
+    const bool bad_slot_corrupt = plan.reject_corrupt(
+        bad_slot, bad_slot_result, channel.handle, capacity, slot_size);
+
+    native_send(channel.handle, "bad-data");
+    mpmc_shm_message bad_data = native_recv(channel.handle);
+    bad_data.data = nullptr;
+    fluent::drain_result bad_data_result;
+    const bool bad_data_corrupt = plan.reject_corrupt(
+        bad_data, bad_data_result, channel.handle, capacity, slot_size);
+
+    native_send(channel.handle, "bad-len");
+    mpmc_shm_message bad_len = native_recv(channel.handle);
+    bad_len.len = slot_size + 1;
+    fluent::drain_result bad_len_result;
+    const bool bad_len_corrupt = plan.reject_corrupt(
+        bad_len, bad_len_result, channel.handle, capacity, slot_size);
+
+    native_send(channel.handle, "bad-owner");
+    mpmc_shm_message bad_owner = native_recv(channel.handle);
+    bad_owner.owner = other.handle;
+    fluent::drain_result bad_owner_result;
+    const bool bad_owner_corrupt = plan.reject_corrupt(
+        bad_owner, bad_owner_result, channel.handle, capacity, slot_size);
+
+    native_send(channel.handle, "abandon");
+    mpmc_shm_message forked_raw = native_recv(channel.handle);
+    const std::uint64_t recycles_before_fork =
+        channel.state->recycle_failures.load();
+    channel.state->epoch += 1;
+    fluent::drain_result forked_result;
+    const auto forked_status = plan.abandon_forked(forked_raw, forked_result);
+    channel.state->epoch -= 1;
+    const std::uint64_t forked_recycles =
+        channel.state->recycle_failures.load();
+
+    CHECK(!valid_corrupt);
+    CHECK(valid_result.receive_status == shm::status::ok);
+    CHECK(bad_slot_corrupt);
+    CHECK(bad_slot_result.receive_status == shm::status::corrupt);
+    CHECK(bad_slot_result.cleanup_failures == 1);
+    CHECK(bad_data_corrupt);
+    CHECK(bad_data_result.receive_status == shm::status::corrupt);
+    CHECK(bad_data_result.releases == 1);
+    CHECK(bad_len_corrupt);
+    CHECK(bad_len_result.receive_status == shm::status::corrupt);
+    CHECK(bad_len_result.releases == 1);
+    CHECK(bad_owner_corrupt);
+    CHECK(bad_owner_result.cleanup_failures == 1);
+    CHECK(forked_status == fluent::drain_status::forked);
+    CHECK(forked_result.cleanup_failures == 1);
+    CHECK(forked_result.release_status == shm::status::forked);
+    CHECK(forked_result.receive_status == shm::status::forked);
+    CHECK(forked_recycles == recycles_before_fork + 1);
+  }
+}
+
+void test_plan_message_edges() {
+  const std::string name = make_name("plan-message");
+  {
+    detail_channel channel(name, 16, kDefaultSlotBytes);
+    detail_channel other(make_name("plan-message-other"), kDefaultSlots,
+                         kDefaultSlotBytes);
+    mpmc_shm *const saved_handle = channel.state->handle;
+    const std::uint64_t capacity = channel.state->capacity;
+    const std::uint64_t slot_size = channel.state->slot_size;
+    fluent::detail::plan plan(channel.state);
+    const auto next = [](fluent::borrow_ref &) { return fluent::flow::next; };
+
+    {
+      mpmc_shm_message raw{};
+      fluent::drain_result result;
+      std::chrono::microseconds backoff{50};
+      unsigned spins = 0;
+      const auto step = plan.handle_message(
+          next, raw, result, shm::status::exhausted, channel.handle, capacity,
+          slot_size, backoff, spins);
+      CHECK(step.has_value());
+      CHECK(*step == fluent::drain_status::exhausted);
+      CHECK(result.receive_status == shm::status::exhausted);
+      CHECK(result.receives == 0);
+    }
+
+    {
+      native_send(channel.handle, "forked");
+      mpmc_shm_message raw = native_recv(channel.handle);
+      fluent::drain_result result;
+      std::chrono::microseconds backoff{50};
+      unsigned spins = 0;
+      bool invoked = false;
+      channel.state->epoch += 1;
+      const auto step = plan.handle_message(
+          [&](fluent::borrow_ref &) {
+            invoked = true;
+            return fluent::flow::next;
+          },
+          raw, result, shm::status::ok, channel.handle, capacity, slot_size,
+          backoff, spins);
+      channel.state->epoch -= 1;
+      CHECK(step.has_value());
+      CHECK(*step == fluent::drain_status::forked);
+      CHECK(!invoked);
+      CHECK(result.cleanup_failures == 1);
+      CHECK(result.receive_status == shm::status::forked);
+    }
+
+    {
+      native_send(channel.handle, "bad-data");
+      mpmc_shm_message raw = native_recv(channel.handle);
+      raw.data = nullptr;
+      fluent::drain_result result;
+      std::chrono::microseconds backoff{50};
+      unsigned spins = 0;
+      const auto step = plan.handle_message(next, raw, result, shm::status::ok,
+                                            channel.handle, capacity, slot_size,
+                                            backoff, spins);
+      CHECK(step.has_value());
+      CHECK(*step == fluent::drain_status::corrupt);
+      CHECK(result.receive_status == shm::status::corrupt);
+      CHECK(result.releases == 1);
+      CHECK(result.cleanup_failures == 0);
+    }
+
+    {
+      native_send(channel.handle, "bad-slot");
+      mpmc_shm_message raw = native_recv(channel.handle);
+      raw.slot = capacity;
+      fluent::drain_result result;
+      std::chrono::microseconds backoff{50};
+      unsigned spins = 0;
+      const auto step = plan.handle_message(next, raw, result, shm::status::ok,
+                                            channel.handle, capacity, slot_size,
+                                            backoff, spins);
+      CHECK(step.has_value());
+      CHECK(*step == fluent::drain_status::corrupt);
+      CHECK(result.cleanup_failures == 1);
+    }
+
+    {
+      native_send(channel.handle, "bad-owner");
+      mpmc_shm_message raw = native_recv(channel.handle);
+      raw.owner = other.handle;
+      fluent::drain_result result;
+      std::chrono::microseconds backoff{50};
+      unsigned spins = 0;
+      const auto step = plan.handle_message(next, raw, result, shm::status::ok,
+                                            channel.handle, capacity, slot_size,
+                                            backoff, spins);
+      CHECK(step.has_value());
+      CHECK(*step == fluent::drain_status::corrupt);
+      CHECK(result.cleanup_failures == 1);
+    }
+
+    {
+      plan.min_length = 100;
+      native_send(channel.handle, "filter");
+      mpmc_shm_message raw = native_recv(channel.handle);
+      fluent::drain_result result;
+      std::chrono::microseconds backoff{200};
+      unsigned spins = 7;
+      const auto step = plan.handle_message(next, raw, result, shm::status::ok,
+                                            channel.handle, capacity, slot_size,
+                                            backoff, spins);
+      plan.min_length.reset();
+      CHECK(!step.has_value());
+      CHECK(result.releases == 1);
+      CHECK(spins == 0);
+      CHECK(backoff == fluent::detail::plan::initial_backoff);
+    }
+
+    {
+      plan.min_length = 100;
+      channel.state->handle = other.handle;
+      native_send(channel.handle, "filter-fail");
+      mpmc_shm_message raw = native_recv(channel.handle);
+      fluent::drain_result result;
+      std::chrono::microseconds backoff{50};
+      unsigned spins = 0;
+      const auto step = plan.handle_message(next, raw, result, shm::status::ok,
+                                            channel.handle, capacity, slot_size,
+                                            backoff, spins);
+      channel.state->handle = saved_handle;
+      plan.min_length.reset();
+      CHECK(step.has_value());
+      CHECK(*step == fluent::drain_status::cleanup_failure);
+      CHECK(result.cleanup_failures == 1);
+    }
+
+    {
+      native_send(channel.handle, "transfer");
+      mpmc_shm_message raw = native_recv(channel.handle);
+      fluent::drain_result result;
+      std::chrono::microseconds backoff{50};
+      unsigned spins = 0;
+      std::optional<fluent::pinned_borrow> held;
+      const auto step = plan.handle_message(
+          [&](fluent::borrow_ref &borrow) {
+            held = std::move(borrow).pin();
+            channel.state->epoch += 1;
+            return fluent::flow::next;
+          },
+          raw, result, shm::status::ok, channel.handle, capacity, slot_size,
+          backoff, spins);
+      channel.state->epoch -= 1;
+      CHECK(step.has_value());
+      CHECK(*step == fluent::drain_status::forked);
+      CHECK(result.transfers == 1);
+      CHECK(result.cleanup_failures == 0);
+      if (held.has_value()) {
+        CHECK_STATUS(held->release(), shm::status::ok);
+      }
+    }
+
+    {
+      native_send(channel.handle, "forked-inline");
+      mpmc_shm_message raw = native_recv(channel.handle);
+      fluent::drain_result result;
+      std::chrono::microseconds backoff{50};
+      unsigned spins = 0;
+      const auto step = plan.handle_message(
+          [&](fluent::borrow_ref &) {
+            channel.state->epoch += 1;
+            return fluent::flow::next;
+          },
+          raw, result, shm::status::ok, channel.handle, capacity, slot_size,
+          backoff, spins);
+      channel.state->epoch -= 1;
+      CHECK(step.has_value());
+      CHECK(*step == fluent::drain_status::forked);
+      CHECK(result.cleanup_failures == 1);
+      CHECK(result.release_status == shm::status::forked);
+    }
+
+    {
+      native_send(channel.handle, "release-fail");
+      mpmc_shm_message raw = native_recv(channel.handle);
+      fluent::drain_result result;
+      std::chrono::microseconds backoff{50};
+      unsigned spins = 0;
+      const auto step = plan.handle_message(
+          [&](fluent::borrow_ref &) {
+            channel.state->handle = other.handle;
+            return fluent::flow::next;
+          },
+          raw, result, shm::status::ok, channel.handle, capacity, slot_size,
+          backoff, spins);
+      channel.state->handle = saved_handle;
+      CHECK(step.has_value());
+      CHECK(*step == fluent::drain_status::cleanup_failure);
+      CHECK(result.cleanup_failures == 1);
+    }
+
+    {
+      native_send(channel.handle, "stop");
+      mpmc_shm_message raw = native_recv(channel.handle);
+      fluent::drain_result result;
+      std::chrono::microseconds backoff{50};
+      unsigned spins = 0;
+      const auto step = plan.handle_message(
+          [](fluent::borrow_ref &) { return fluent::flow::stop; }, raw, result,
+          shm::status::ok, channel.handle, capacity, slot_size, backoff, spins);
+      CHECK(step.has_value());
+      CHECK(*step == fluent::drain_status::stopped);
+      CHECK(result.releases == 1);
+    }
+  }
+}
+
+void test_plan_disposition_edges() {
+  const std::string name = make_name("plan-disposition");
+  {
+    detail_channel channel(name, 16, kDefaultSlotBytes);
+    detail_channel other(make_name("plan-disposition-other"), kDefaultSlots,
+                         kDefaultSlotBytes);
+    mpmc_shm *const saved_handle = channel.state->handle;
+    const std::uint64_t capacity = channel.state->capacity;
+    const std::uint64_t slot_size = channel.state->slot_size;
+    fluent::detail::plan plan(channel.state);
+    const auto ack = [](fluent::disposition_borrow &) {
+      return fluent::disposition::ack;
+    };
+
+    {
+      mpmc_shm_message raw{};
+      fluent::drain_result result;
+      std::chrono::microseconds backoff{50};
+      unsigned spins = 0;
+      const auto step = plan.handle_disposition(
+          ack, raw, result, shm::status::removed, channel.handle, capacity,
+          slot_size, backoff, spins);
+      CHECK(step.has_value());
+      CHECK(*step == fluent::drain_status::removed);
+    }
+
+    {
+      native_send(channel.handle, "forked");
+      mpmc_shm_message raw = native_recv(channel.handle);
+      fluent::drain_result result;
+      std::chrono::microseconds backoff{50};
+      unsigned spins = 0;
+      channel.state->epoch += 1;
+      const auto step = plan.handle_disposition(
+          ack, raw, result, shm::status::ok, channel.handle, capacity,
+          slot_size, backoff, spins);
+      channel.state->epoch -= 1;
+      CHECK(step.has_value());
+      CHECK(*step == fluent::drain_status::forked);
+      CHECK(result.cleanup_failures == 1);
+    }
+
+    {
+      native_send(channel.handle, "bad-data");
+      mpmc_shm_message raw = native_recv(channel.handle);
+      raw.data = nullptr;
+      fluent::drain_result result;
+      std::chrono::microseconds backoff{50};
+      unsigned spins = 0;
+      const auto step = plan.handle_disposition(
+          ack, raw, result, shm::status::ok, channel.handle, capacity,
+          slot_size, backoff, spins);
+      CHECK(step.has_value());
+      CHECK(*step == fluent::drain_status::corrupt);
+      CHECK(result.releases == 1);
+    }
+
+    {
+      plan.min_length = 100;
+      channel.state->handle = other.handle;
+      native_send(channel.handle, "filter-fail");
+      mpmc_shm_message raw = native_recv(channel.handle);
+      fluent::drain_result result;
+      std::chrono::microseconds backoff{50};
+      unsigned spins = 0;
+      const auto step = plan.handle_disposition(
+          ack, raw, result, shm::status::ok, channel.handle, capacity,
+          slot_size, backoff, spins);
+      channel.state->handle = saved_handle;
+      plan.min_length.reset();
+      CHECK(step.has_value());
+      CHECK(*step == fluent::drain_status::cleanup_failure);
+      CHECK(result.cleanup_failures == 1);
+    }
+
+    {
+      plan.min_length = 100;
+      native_send(channel.handle, "filter-ok");
+      mpmc_shm_message raw = native_recv(channel.handle);
+      fluent::drain_result result;
+      std::chrono::microseconds backoff{200};
+      unsigned spins = 9;
+      const auto step = plan.handle_disposition(
+          ack, raw, result, shm::status::ok, channel.handle, capacity,
+          slot_size, backoff, spins);
+      plan.min_length.reset();
+      CHECK(!step.has_value());
+      CHECK(result.releases == 1);
+      CHECK(spins == 0);
+      CHECK(backoff == fluent::detail::plan::initial_backoff);
+    }
+
+    {
+      native_send(channel.handle, "invalid");
+      mpmc_shm_message raw = native_recv(channel.handle);
+      fluent::drain_result result;
+      std::chrono::microseconds backoff{50};
+      unsigned spins = 0;
+      bool caught = false;
+      try {
+        (void)plan.handle_disposition(
+            [](fluent::disposition_borrow &) -> fluent::disposition {
+              // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange): deliberate contract violation
+              return static_cast<fluent::disposition>(kInvalidDisposition);
+            },
+            raw, result, shm::status::ok, channel.handle, capacity, slot_size,
+            backoff, spins);
+      } catch (const std::invalid_argument &) {
+        caught = true;
+      }
+      CHECK(caught);
+      CHECK(result.releases == 1);
+    }
+
+    {
+      native_send(channel.handle, "requeue-ok");
+      mpmc_shm_message raw = native_recv(channel.handle);
+      fluent::drain_result result;
+      std::chrono::microseconds backoff{50};
+      unsigned spins = 0;
+      const auto step = plan.handle_disposition(
+          [](fluent::disposition_borrow &) {
+            return fluent::disposition::requeue;
+          },
+          raw, result, shm::status::ok, channel.handle, capacity, slot_size,
+          backoff, spins);
+      mpmc_shm_message drained{};
+      const mpmc_shm_status drained_status =
+          mpmc_shm_try_recv(channel.handle, &drained);
+      const mpmc_shm_status drained_release =
+          mpmc_shm_release(channel.handle, &drained);
+      CHECK(step.has_value());
+      CHECK(*step == fluent::drain_status::requeued);
+      CHECK(result.requeues == 1);
+      CHECK(drained_status == MPMC_SHM_OK);
+      CHECK(drained_release == MPMC_SHM_OK);
+    }
+
+    {
+      native_send(channel.handle, "requeue-fail");
+      mpmc_shm_message raw = native_recv(channel.handle);
+      fluent::drain_result result;
+      std::chrono::microseconds backoff{50};
+      unsigned spins = 0;
+      const auto step = plan.handle_disposition(
+          [&](fluent::disposition_borrow &) {
+            channel.state->handle = other.handle;
+            return fluent::disposition::requeue;
+          },
+          raw, result, shm::status::ok, channel.handle, capacity, slot_size,
+          backoff, spins);
+      channel.state->handle = saved_handle;
+      CHECK(step.has_value());
+      CHECK(*step == fluent::drain_status::cleanup_failure);
+      CHECK(result.requeue_status == shm::status::invalid);
+      CHECK(result.cleanup_failures == 1);
+    }
+
+    {
+      native_send(channel.handle, "forked-inline");
+      mpmc_shm_message raw = native_recv(channel.handle);
+      fluent::drain_result result;
+      std::chrono::microseconds backoff{50};
+      unsigned spins = 0;
+      const auto step = plan.handle_disposition(
+          [&](fluent::disposition_borrow &) {
+            channel.state->epoch += 1;
+            return fluent::disposition::ack;
+          },
+          raw, result, shm::status::ok, channel.handle, capacity, slot_size,
+          backoff, spins);
+      channel.state->epoch -= 1;
+      CHECK(step.has_value());
+      CHECK(*step == fluent::drain_status::forked);
+      CHECK(result.cleanup_failures == 1);
+      CHECK(result.release_status == shm::status::forked);
+    }
+
+    {
+      native_send(channel.handle, "release-fail");
+      mpmc_shm_message raw = native_recv(channel.handle);
+      fluent::drain_result result;
+      std::chrono::microseconds backoff{50};
+      unsigned spins = 0;
+      const auto step = plan.handle_disposition(
+          [&](fluent::disposition_borrow &) {
+            channel.state->handle = other.handle;
+            return fluent::disposition::ack;
+          },
+          raw, result, shm::status::ok, channel.handle, capacity, slot_size,
+          backoff, spins);
+      channel.state->handle = saved_handle;
+      CHECK(step.has_value());
+      CHECK(*step == fluent::drain_status::cleanup_failure);
+      CHECK(result.cleanup_failures == 1);
+    }
+
+    {
+      native_send(channel.handle, "stop");
+      mpmc_shm_message raw = native_recv(channel.handle);
+      fluent::drain_result result;
+      std::chrono::microseconds backoff{50};
+      unsigned spins = 0;
+      const auto step = plan.handle_disposition(
+          [](fluent::disposition_borrow &) {
+            return fluent::disposition::ack_and_stop;
+          },
+          raw, result, shm::status::ok, channel.handle, capacity, slot_size,
+          backoff, spins);
+      CHECK(step.has_value());
+      CHECK(*step == fluent::drain_status::stopped);
+    }
+  }
+}
+
+void test_plan_run_budget_edges() {
+  const std::string name = make_name("plan-run");
+  {
+    detail_channel channel(name, kDefaultSlots, kDefaultSlotBytes);
+    const auto next = [](fluent::borrow_ref &) { return fluent::flow::next; };
+    const auto ack = [](fluent::disposition_borrow &) {
+      return fluent::disposition::ack;
+    };
+
+    fluent::detail::plan empty_plan(channel.state);
+    const auto empty_borrowed = empty_plan.run(next, false);
+    const auto empty_disposition = empty_plan.run_disposition(ack, false);
+
+    native_send(channel.handle, "one");
+    fluent::detail::plan take_plan(channel.state);
+    take_plan.take = 1;
+    const auto taken_borrowed = take_plan.run(next, true);
+
+    native_send(channel.handle, "two");
+    fluent::detail::plan budget_plan(channel.state);
+    budget_plan.attempt_budget = 1;
+    std::uint64_t handled = 0;
+    const auto budgeted = budget_plan.run_disposition(
+        [&](fluent::disposition_borrow &) {
+          ++handled;
+          return fluent::disposition::ack;
+        },
+        false);
+
+    CHECK(empty_borrowed.status == fluent::drain_status::empty);
+    CHECK(empty_disposition.status == fluent::drain_status::empty);
+    CHECK(taken_borrowed.status == fluent::drain_status::completed);
+    CHECK(taken_borrowed.receives == 1);
+    CHECK(budgeted.status == fluent::drain_status::attempt_budget);
+    CHECK(handled == 1);
+  }
+}
+
+void test_pinned_borrow_edges() {
+  const std::string name = make_name("pinned-edges");
+  {
+    detail_channel channel(name, kDefaultSlots, kDefaultSlotBytes);
+    detail_channel other(make_name("pinned-edges-other"), kDefaultSlots,
+                         kDefaultSlotBytes);
+    const std::uint64_t capacity = channel.state->capacity;
+    const std::uint64_t slot_size = channel.state->slot_size;
+    fluent::detail::plan plan(channel.state);
+
+    native_send(channel.handle, "abc");
+    mpmc_shm_message raw = native_recv(channel.handle);
+    fluent::drain_result first_result;
+    std::chrono::microseconds backoff{50};
+    unsigned spins = 0;
+    std::optional<fluent::pinned_borrow> pinned;
+    const auto first_step = plan.handle_message(
+        [&](fluent::borrow_ref &borrow) {
+          pinned = std::move(borrow).pin();
+          return fluent::flow::next;
+        },
+        raw, first_result, shm::status::ok, channel.handle, capacity, slot_size,
+        backoff, spins);
+
+    native_send(channel.handle, "abd");
+    mpmc_shm_message second_raw = native_recv(channel.handle);
+    fluent::drain_result second_result;
+    std::strong_ordering compared = std::strong_ordering::equal;
+    bool compared_ok = false;
+    const auto second_step = plan.handle_message(
+        [&](fluent::borrow_ref &borrow) {
+          if (pinned.has_value()) {
+            compared = pinned->compare(borrow);
+            compared_ok = true;
+          }
+          return fluent::flow::next;
+        },
+        second_raw, second_result, shm::status::ok, channel.handle, capacity,
+        slot_size, backoff, spins);
+
+    std::byte first_byte{};
+    std::size_t found = fluent::borrow_ref::npos;
+    bool starts = false;
+    std::uint32_t crc = 0;
+    std::uint64_t hash = 0;
+    std::uint8_t loaded_byte = 0;
+    auto pinned_order = std::strong_ordering::greater;
+    bool at_threw = false;
+    bool load_threw = false;
+    bool over_load_threw = false;
+    bool moved_at_threw = false;
+    if (pinned.has_value()) {
+      first_byte = pinned->at(0);
+      found = pinned->find(std::byte{0x62});
+      starts = pinned->starts_with(std::span<const std::byte>(
+          reinterpret_cast<const std::byte *>("ab"), 2));
+      crc = pinned->crc32();
+      hash = pinned->hash();
+      loaded_byte = pinned->load<std::uint8_t>(0);
+      pinned_order = pinned->compare(*pinned);
+      try {
+        (void)pinned->at(pinned->size());
+      } catch (const std::out_of_range &) {
+        at_threw = true;
+      }
+      try {
+        (void)pinned->load<std::uint32_t>(pinned->size());
+      } catch (const std::out_of_range &) {
+        load_threw = true;
+      }
+      try {
+        (void)pinned->load<std::uint8_t>(pinned->size() + 1);
+      } catch (const std::out_of_range &) {
+        over_load_threw = true;
+      }
+      fluent::pinned_borrow moved = std::move(*pinned);
+      try {
+        (void)pinned->at(0);
+      } catch (const std::logic_error &) {
+        moved_at_threw = true;
+      }
+      *pinned = std::move(moved);
+      self_move_assign(*pinned, *pinned);
+    }
+
+    const shm::status released =
+        pinned.has_value() ? pinned->release() : shm::status::invalid;
+    const shm::status released_again =
+        pinned.has_value() ? pinned->release() : shm::status::invalid;
+
+    CHECK(!first_step.has_value());
+    CHECK(!second_step.has_value());
+    CHECK(compared_ok);
+    CHECK(compared == std::strong_ordering::less);
+    CHECK(first_byte == std::byte{0x61});
+    CHECK(found == 1);
+    CHECK(starts);
+    CHECK(crc == crc32_ref(std::span<const std::byte>(
+                     reinterpret_cast<const std::byte *>("abc"), 3)));
+    CHECK(hash == fnv1a(std::span<const std::byte>(
+                      reinterpret_cast<const std::byte *>("abc"), 3)));
+    CHECK(loaded_byte == std::uint8_t{0x61});
+    CHECK(pinned_order == std::strong_ordering::equal);
+    CHECK(at_threw);
+    CHECK(load_threw);
+    CHECK(over_load_threw);
+    CHECK(moved_at_threw);
+    CHECK_STATUS(released, shm::status::ok);
+    CHECK_STATUS(released_again, shm::status::invalid);
+
+    /* A second pin on the same borrow and a pin after a simulated fork both
+     * fail closed, and a raw load past the payload throws. */
+    {
+      native_send(channel.handle, "pin-twice");
+      mpmc_shm_message twice_raw = native_recv(channel.handle);
+      fluent::drain_result result;
+      std::optional<fluent::pinned_borrow> doubled;
+      bool second_pin_refused = false;
+      bool borrow_over_load = false;
+      const auto step = plan.handle_message(
+          [&](fluent::borrow_ref &borrow) {
+            try {
+              (void)borrow.load<std::uint8_t>(borrow.size() + 1);
+            } catch (const std::out_of_range &) {
+              borrow_over_load = true;
+            }
+            doubled = std::move(borrow).pin();
+            second_pin_refused = !std::move(borrow).pin().has_value();
+            return fluent::flow::next;
+          },
+          twice_raw, result, shm::status::ok, channel.handle, capacity,
+          slot_size, backoff, spins);
+      if (doubled.has_value()) {
+        CHECK_STATUS(doubled->release(), shm::status::ok);
+      }
+      CHECK(!step.has_value());
+      CHECK(borrow_over_load);
+      CHECK(second_pin_refused);
+    }
+
+    {
+      native_send(channel.handle, "pin-forked");
+      mpmc_shm_message pin_forked_raw = native_recv(channel.handle);
+      fluent::drain_result result;
+      bool forked_pin_refused = false;
+      const auto step = plan.handle_message(
+          [&](fluent::borrow_ref &borrow) {
+            channel.state->epoch += 1;
+            forked_pin_refused = !std::move(borrow).pin().has_value();
+            return fluent::flow::next;
+          },
+          pin_forked_raw, result, shm::status::ok, channel.handle, capacity,
+          slot_size, backoff, spins);
+      channel.state->epoch -= 1;
+      CHECK(step.has_value());
+      CHECK(*step == fluent::drain_status::forked);
+      CHECK(forked_pin_refused);
+    }
+
+    /* A failed native release is counted and the token is never retried. */
+    native_send(channel.handle, "release-fail");
+    mpmc_shm_message fail_raw = native_recv(channel.handle);
+    fluent::drain_result fail_result;
+    std::optional<fluent::pinned_borrow> failing;
+    const auto fail_step = plan.handle_message(
+        [&](fluent::borrow_ref &borrow) {
+          failing = std::move(borrow).pin();
+          return fluent::flow::next;
+        },
+        fail_raw, fail_result, shm::status::ok, channel.handle, capacity,
+        slot_size, backoff, spins);
+    const std::uint64_t recycles_before =
+        channel.state->recycle_failures.load();
+    mpmc_shm *const saved_handle = channel.state->handle;
+    channel.state->handle = other.handle;
+    const shm::status failed =
+        failing.has_value() ? failing->release() : shm::status::invalid;
+    channel.state->handle = saved_handle;
+    const std::uint64_t recycles_after = channel.state->recycle_failures.load();
+    CHECK(!fail_step.has_value());
+    CHECK_STATUS(failed, shm::status::invalid);
+    CHECK(recycles_after == recycles_before + 1);
+
+    /* A forked handle abandons instead of recycling across the fork. */
+    native_send(channel.handle, "forked-release");
+    mpmc_shm_message forked_raw = native_recv(channel.handle);
+    fluent::drain_result forked_result;
+    std::optional<fluent::pinned_borrow> forked_pin;
+    const auto forked_step = plan.handle_message(
+        [&](fluent::borrow_ref &borrow) {
+          forked_pin = std::move(borrow).pin();
+          return fluent::flow::next;
+        },
+        forked_raw, forked_result, shm::status::ok, channel.handle, capacity,
+        slot_size, backoff, spins);
+    const std::uint64_t forked_recycles =
+        channel.state->recycle_failures.load();
+    channel.state->epoch += 1;
+    const bool forked_valid =
+        forked_pin.has_value() ? forked_pin->valid() : true;
+    const shm::status forked_release =
+        forked_pin.has_value() ? forked_pin->release() : shm::status::invalid;
+    channel.state->epoch -= 1;
+    CHECK(!forked_step.has_value());
+    CHECK(!forked_valid);
+    CHECK_STATUS(forked_release, shm::status::forked);
+    CHECK(channel.state->recycle_failures.load() == forked_recycles + 1);
+  }
+}
+
+void test_disposition_borrow_edges() {
+  const std::string name = make_name("disposition-edges");
+  {
+    shm::channel producer = shm::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kDefaultSlots, kSmallSlotBytes));
+    send_text(producer, "dispatch");
+
+    bool at_threw = false;
+    bool load_threw = false;
+    bool over_load_threw = false;
+    bool starts_empty = false;
+    bool starts_hit = false;
+    std::uint32_t crc = 0;
+    std::uint64_t hash = 0;
+    std::size_t found = fluent::borrow_ref::npos;
+    std::uint64_t visited = 0;
+    const auto result = channel.consume().take(1).try_for_each_disposition(
+        [&](fluent::disposition_borrow &borrow) {
+          try {
+            (void)borrow.at(borrow.size());
+          } catch (const std::out_of_range &) {
+            at_threw = true;
+          }
+          try {
+            (void)borrow.load<std::uint32_t>(borrow.size());
+          } catch (const std::out_of_range &) {
+            load_threw = true;
+          }
+          try {
+            (void)borrow.load<std::uint8_t>(borrow.size() + 1);
+          } catch (const std::out_of_range &) {
+            over_load_threw = true;
+          }
+          starts_empty = borrow.starts_with(std::span<const std::byte>{});
+          starts_hit = borrow.starts_with(std::span<const std::byte>(
+              reinterpret_cast<const std::byte *>("disp"), 4));
+          crc = borrow.crc32();
+          hash = borrow.hash();
+          found = borrow.find(std::byte{0x69});
+          borrow.for_each_byte([&](std::byte value) {
+            visited += std::to_integer<std::uint64_t>(value);
+          });
+          return fluent::disposition::ack;
+        });
+
+    CHECK(result.status == fluent::drain_status::completed);
+    CHECK(at_threw);
+    CHECK(load_threw);
+    CHECK(over_load_threw);
+    CHECK(starts_empty);
+    CHECK(starts_hit);
+    CHECK(crc == crc32_ref(std::span<const std::byte>(
+                     reinterpret_cast<const std::byte *>("dispatch"), 8)));
+    CHECK(hash == fnv1a(std::span<const std::byte>(
+                      reinterpret_cast<const std::byte *>("dispatch"), 8)));
+    CHECK(found == 1);
+    CHECK(visited != 0);
+  }
+}
+
+void test_recipe_builder_edges() {
+  const std::string name = make_name("recipe-edges");
+  {
+    const fluent::channel channel = fluent::channel::connect(
+        name, make_config(kDefaultSlots, kDefaultSlotBytes));
+    const fluent::recipe base = channel.consume();
+
+    bool negative_min = false;
+    bool negative_range_min = false;
+    bool negative_range_max = false;
+    bool reversed_range = false;
+    bool negative_take = false;
+    bool negative_budget = false;
+    try {
+      (void)base.keep_if_length_at_least(-1);
+    } catch (const std::invalid_argument &) {
+      negative_min = true;
+    }
+    try {
+      (void)base.keep_if_length_range(-1, 4);
+    } catch (const std::invalid_argument &) {
+      negative_range_min = true;
+    }
+    try {
+      (void)base.keep_if_length_range(0, -1);
+    } catch (const std::invalid_argument &) {
+      negative_range_max = true;
+    }
+    try {
+      (void)base.keep_if_length_range(5, 4);
+    } catch (const std::invalid_argument &) {
+      reversed_range = true;
+    }
+    try {
+      (void)base.take(-1);
+    } catch (const std::invalid_argument &) {
+      negative_take = true;
+    }
+    try {
+      (void)base.attempt_budget(-1);
+    } catch (const std::invalid_argument &) {
+      negative_budget = true;
+    }
+
+    const std::vector<std::byte> ab = bytes_of("ab");
+    const std::vector<std::byte> abc = bytes_of("abc");
+    const std::vector<std::byte> ac = bytes_of("ac");
+
+    const fluent::recipe merged = base.keep_if_length_at_least(2)
+                                      .keep_if_length_range(1, 10)
+                                      .keep_if_length_range(3, 8);
+    const fluent::recipe first_conflict =
+        base.keep_if_first_byte(std::byte{1}).keep_if_first_byte(std::byte{2});
+    const fluent::recipe same_first =
+        base.keep_if_first_byte(std::byte{1}).keep_if_first_byte(std::byte{1});
+    const fluent::recipe extended = base.keep_if_prefix(ab).keep_if_prefix(abc);
+    const fluent::recipe trimmed = base.keep_if_prefix(abc).keep_if_prefix(ab);
+    const fluent::recipe prefix_conflict =
+        base.keep_if_prefix(ab).keep_if_prefix(ac);
+    const fluent::recipe empty_parts =
+        base.keep_if_prefix(std::span<const std::byte>{})
+            .keep_if_contains(std::span<const std::byte>{})
+            .keep_if_contains(ab);
+
+    const auto conflict_result = first_conflict.try_for_each_borrowed(
+        [](fluent::borrow_ref &) { return fluent::flow::next; });
+    const auto prefix_conflict_result = prefix_conflict.try_for_each_borrowed(
+        [](fluent::borrow_ref &) { return fluent::flow::next; });
+    const auto extended_result = extended.try_for_each_borrowed(
+        [](fluent::borrow_ref &) { return fluent::flow::next; });
+    const auto merged_result = merged.try_for_each_borrowed(
+        [](fluent::borrow_ref &) { return fluent::flow::next; });
+    const auto same_first_result = same_first.try_for_each_borrowed(
+        [](fluent::borrow_ref &) { return fluent::flow::next; });
+    const auto trimmed_result = trimmed.try_for_each_borrowed(
+        [](fluent::borrow_ref &) { return fluent::flow::next; });
+
+    CHECK(negative_min);
+    CHECK(negative_range_min);
+    CHECK(negative_range_max);
+    CHECK(reversed_range);
+    CHECK(negative_take);
+    CHECK(negative_budget);
+    CHECK(merged.valid());
+    CHECK(empty_parts.valid());
+    CHECK(conflict_result.status == fluent::drain_status::invalid);
+    CHECK(prefix_conflict_result.status == fluent::drain_status::invalid);
+    CHECK(extended_result.status == fluent::drain_status::empty);
+    CHECK(merged_result.status == fluent::drain_status::empty);
+    CHECK(same_first_result.status == fluent::drain_status::empty);
+    CHECK(trimmed_result.status == fluent::drain_status::empty);
+  }
+}
+
+void test_channel_edges() {
+  const std::string name = make_name("channel-edges");
+  {
+    const shm::config config = make_config(kDefaultSlots, kDefaultSlotBytes);
+    fluent::channel channel = fluent::channel::connect(name, config);
+    self_move_assign(channel, channel);
+    const bool self_valid = channel.valid();
+
+    fluent::channel source;
+    CHECK_STATUS(fluent::channel::try_connect(name, config, source),
+                 shm::status::ok);
+    fluent::channel target;
+    target = std::move(source);
+    // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved, clang-analyzer-cplusplus.Move): documented moved-from state
+    const bool source_valid = source.valid();
+    const bool target_valid = target.valid();
+
+    CHECK(self_valid);
+    CHECK(!source_valid);
+    CHECK(target_valid);
+  }
+
+  {
+    const fluent::channel empty;
+    const bool empty_recipe_valid = empty.consume().valid();
+    const std::uint64_t empty_recycles = empty.recycle_failures();
+    const std::uint64_t empty_outstanding = empty.outstanding();
+    CHECK(!empty_recipe_valid);
+    CHECK(empty_recycles == 0);
+    CHECK(empty_outstanding == 0);
+  }
+
+  CHECK_STATUS(fluent::channel::remove(""), shm::status::invalid_name);
+  CHECK_STATUS(fluent::channel::remove_if_generation("", shm::nonce{}),
+               shm::status::invalid_name);
+
+  const std::string allocation_name = make_name("channel-alloc");
+  cleanup(allocation_name);
+  const shm::config config = make_config(kDefaultSlots, kDefaultSlotBytes);
+  fluent::channel untouched;
+  shm::status allocation_status = shm::status::ok;
+  bool threw_bad_alloc = false;
+  {
+    fail_allocations_scope scope;
+    allocation_status =
+        fluent::channel::try_connect(allocation_name, config, untouched);
+    try {
+      (void)fluent::channel::connect(allocation_name, config);
+    } catch (const std::bad_alloc &) {
+      threw_bad_alloc = true;
+    }
+  }
+  const bool untouched_valid = untouched.valid();
+
+  CHECK_STATUS(allocation_status, shm::status::no_space);
+  CHECK(threw_bad_alloc);
+  CHECK(!untouched_valid);
+  cleanup(allocation_name);
+}
+
 } // namespace
 
 /* ------------------------------------------------------------------------- */
 
 auto main() -> int {
+  run_test("detail_primitives", test_detail_primitives);
+  run_test("plan_config_and_filters", test_plan_config_and_filters);
+  run_test("plan_control_edges", test_plan_control_edges);
+  run_test("plan_release_requeue_edges", test_plan_release_requeue_edges);
+  run_test("plan_corruption_edges", test_plan_corruption_edges);
+  run_test("plan_message_edges", test_plan_message_edges);
+  run_test("plan_disposition_edges", test_plan_disposition_edges);
+  run_test("plan_run_budget_edges", test_plan_run_budget_edges);
+  run_test("pinned_borrow_edges", test_pinned_borrow_edges);
+  run_test("disposition_borrow_edges", test_disposition_borrow_edges);
+  run_test("recipe_builder_edges", test_recipe_builder_edges);
+  run_test("channel_edges", test_channel_edges);
   run_test("invalid_channel_and_connection",
            test_invalid_channel_and_connection);
   run_test("filters_take_and_builtins", test_filters_take_and_builtins);
