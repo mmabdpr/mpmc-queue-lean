@@ -45,6 +45,8 @@ tools/quality/install_tools.sh  # once
 tools/quality.sh
 tools/clang_format.sh
 python3 tools/clang_tidy.py
+tools/coverage.sh gate          # C and C++ at 100% lines and branches
+tools/coverage.sh selftest      # proves the gate rejects uncovered fixtures
 ```
 
 ### Python tools and golden hashes
@@ -126,6 +128,27 @@ bazel-bin/bench/large_compare/large_compare run \
   hash-locked Python requirements with `--require-hashes`.
 - The same script audits every tracked `Cargo.lock` with pinned `cargo-audit`
   0.23.0 and runs the pinned REUSE 6.3.0 licence lint.
+
+### Coverage
+
+- The `CI` job `Coverage (C and C++)` runs `tools/coverage.sh selftest` and
+  then `tools/coverage.sh gate` on the pinned LLVM 23.1.7 release. The gate
+  fails below 100.0% for C and C++ in-scope lines or branches and fails while
+  `tools/coverage/suppressions.txt` exists.
+- `tools/quality.sh` runs the same selftest and gate as a required local
+  check. It resolves the pinned release, refuses a different `llvm-cov` major
+  version, and prints a named, visible skip when the pinned toolchain is not
+  installed; the final summary names that lane.
+- `tools/coverage.sh selftest` drives the real C and C++ lanes against an
+  uncovered-line fixture, an uncovered-branch fixture, and a fully covered
+  control, so removing a threshold or the missed-item gate fails the selftest.
+- The C lane is raw 100.00% with no suppression records; the only excluded C
+  path is the generated `kernel.inc`. C++ is 100.00% lines and branches.
+- `CI` job `Rust branch coverage` enforces 100% lines and branches through
+  `tools/coverage/rust_branch.sh`.
+- C#, Python, Lean, and shell rows in
+  [Coverage baseline](docs/operations/coverage.md) are measured baselines or
+  reviewed policy, not 100% gates; the page states each disposition.
 
 ### C# and NuGet audit
 

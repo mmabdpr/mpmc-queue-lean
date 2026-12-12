@@ -18,6 +18,7 @@ summary_tool="$root/tools/coverage_summary.py"
 missed_gate="$root/tools/coverage_missed_gate.py"
 c_gaps="$root/tools/coverage/c-gaps.txt"
 generated_policy="$root/tools/coverage/generated.txt"
+toolchains="$root/tools/quality/toolchains.env"
 
 cc=
 cxx=
@@ -31,6 +32,7 @@ usage: tools/coverage.sh <command>
 
 commands:
   all       measure C, C++, Rust, C#, and Python; report Lean/shell policy
+  gate      fail unless C and C++ in-scope line and branch coverage is 100%
   c         C production sources and headers
   cpp       C++ production headers
   rust      Rust binding library
@@ -39,7 +41,8 @@ commands:
   lean      print the Lean coverage policy
   shell     print and verify the per-script shell dispositions
   install   create the pinned Python coverage environment
-  selftest  prove that an uncovered line or branch fails the threshold gate
+  selftest  drive the real C and C++ lanes against uncovered fixtures
+  toolchain print the resolved pinned LLVM tools, or exit 77 when unavailable
   clean     remove the coverage artifacts
 
 environment:
@@ -69,6 +72,33 @@ run() {
 
 require_command() {
   command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"
+}
+
+pinned_llvm_version() {
+  local version
+  version=$(sed -n 's/^COVERAGE_LLVM_VERSION=//p' "$toolchains" 2>/dev/null |
+    tail -1)
+  [[ -n $version ]] ||
+    die "cannot read COVERAGE_LLVM_VERSION from $toolchains"
+  printf '%s' "$version"
+}
+
+# The build lanes treat a missing or mismatched LLVM release as a hard error.
+# The quality runner's preflight sets COVERAGE_TOOLCHAIN_CHECK=1 so it can
+# report a visible, named skip (77) instead of claiming the gate ran.
+toolchain_failure() {
+  printf 'coverage: %s\n' "$*" >&2
+  if [[ ${COVERAGE_TOOLCHAIN_CHECK:-0} == 1 ]]; then
+    exit 77
+  fi
+  exit 1
+}
+
+absolute_source() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$root" "$1" ;;
+  esac
 }
 
 # R-0020: a coverage suppression is prohibited.  Any suppression file, even an
@@ -120,23 +150,31 @@ resolve_llvm() {
     candidate_prof=/opt/homebrew/opt/llvm/bin/llvm-profdata
   fi
   [[ -n $candidate_cc && -x $candidate_cc ]] ||
-    die "no clang found; set LLVM_BIN or COVERAGE_CC"
+    toolchain_failure "no clang found; set LLVM_BIN or COVERAGE_CC"
   [[ -n $candidate_cxx && -x $candidate_cxx ]] ||
-    die "no clang++ found; set LLVM_BIN or COVERAGE_CXX"
+    toolchain_failure "no clang++ found; set LLVM_BIN or COVERAGE_CXX"
   [[ -n $candidate_cov && -x $candidate_cov ]] ||
-    die "no llvm-cov found; set LLVM_BIN or install matching LLVM tools"
+    toolchain_failure "no llvm-cov found; set LLVM_BIN or install the pinned LLVM release"
   [[ -n $candidate_prof && -x $candidate_prof ]] ||
-    die "no llvm-profdata found; set LLVM_BIN or install matching LLVM tools"
+    toolchain_failure "no llvm-profdata found; set LLVM_BIN or install the pinned LLVM release"
   local cc_major
   local cov_major
+  local pinned_version
+  local pinned_major
   cc_major=$("$candidate_cc" -dumpversion | cut -d. -f1)
   cov_major=$(
     "$candidate_cov" --version |
       sed -n 's/.*version \([0-9][0-9]*\).*/\1/p' |
       head -1
   )
+  pinned_version=$(pinned_llvm_version)
+  pinned_major=${pinned_version%%.*}
+  [[ -n $pinned_major ]] ||
+    toolchain_failure "COVERAGE_LLVM_VERSION '$pinned_version' has no major version"
+  [[ -n $cov_major && $cov_major == "$pinned_major" ]] ||
+    toolchain_failure "llvm-cov major '$cov_major' does not match COVERAGE_LLVM_VERSION '$pinned_version' (major '$pinned_major'); the coverage gate must run on the pinned LLVM release so the line and branch denominator is comparable"
   [[ -n $cc_major && $cc_major == "$cov_major" ]] ||
-    die "clang major '$cc_major' does not match llvm-cov major '$cov_major'; set LLVM_BIN to a matching toolchain"
+    toolchain_failure "clang major '$cc_major' does not match llvm-cov major '$cov_major'; set LLVM_BIN to a matching toolchain"
   cc=$candidate_cc
   cxx=$candidate_cxx
   llvm_cov=$candidate_cov
@@ -167,7 +205,7 @@ compile_c_object() {
   local output=$1
   local source=$2
   shift 2
-  run "$cc" "${c_flags[@]}" "$@" -c "$root/$source" -o "$output"
+  run "$cc" "${c_flags[@]}" "$@" -c "$(absolute_source "$source")" -o "$output"
 }
 
 compile_cpp_object() {
@@ -176,7 +214,7 @@ compile_cpp_object() {
   local standard=$3
   shift 3
   run "$cxx" -std="$standard" "${cpp_flags[@]}" "$@" \
-    -c "$root/$source" -o "$output"
+    -c "$(absolute_source "$source")" -o "$output"
 }
 
 export_profile() {
@@ -302,14 +340,25 @@ c_case() {
 
 run_c() {
   resolve_llvm
-  require_no_c_suppressions "$root"
+  local c_root=${COVERAGE_SELFTEST_C_ROOT:-$root}
+  local c_include=${COVERAGE_SELFTEST_C_INCLUDE:-'^bindings/c/(include|src)/'}
+  local c_gap_set=${COVERAGE_SELFTEST_C_GAP_SET:-$c_gaps}
+  local c_generated=${COVERAGE_SELFTEST_C_GENERATED:-$generated_policy}
+  local selftest_sources=${COVERAGE_SELFTEST_C_SOURCES:-}
+  require_no_c_suppressions "$c_root"
   clean_dir c
   mkdir -p "$out/c/bin" "$out/c/profraw" "$out/c/lcov"
-  local name mode sources arguments extra
-  while IFS='|' read -r name mode sources arguments extra; do
-    [[ -n $name ]] || continue
-    c_case "$name" "$mode" "$sources" "$arguments" "${extra:-}"
-  done <<'EOF'
+  if [[ -n $selftest_sources ]]; then
+    local source
+    for source in $selftest_sources; do
+      c_case selftest header "$source" "" ""
+    done
+  else
+    local name mode sources arguments extra
+    while IFS='|' read -r name mode sources arguments extra; do
+      [[ -n $name ]] || continue
+      c_case "$name" "$mode" "$sources" "$arguments" "${extra:-}"
+    done <<'EOF'
 basic|linked|bindings/c/tests/test_basic.c|
 stress|linked|bindings/c/tests/test_stress.c|2 2 200000 1024|
 stress_1p1c|linked|bindings/c/tests/test_stress.c|1 1 200000 8|
@@ -335,10 +384,11 @@ shm_lifecycle_stress|shm_testing|bindings/c/tests/test_shm_lifecycle_stress.c|
 kernel_trace|linked|bindings/c/tests/test_kernel_trace.c|@kernel_traces|
 linked_c_no_mcx16|linked|bindings/c/tests/linked_smoke.c|
 EOF
-  if [[ $(uname -m) == arm64 ]]; then
-    c_case lse_gate lse bindings/c/tests/test_lse_gate.c "" ""
-  else
-    log "c: lse_gate skipped (target is arm64-only)"
+    if [[ $(uname -m) == arm64 ]]; then
+      c_case lse_gate lse bindings/c/tests/test_lse_gate.c "" ""
+    else
+      log "c: lse_gate skipped (target is arm64-only)"
+    fi
   fi
   local lcovs=("$out/c/lcov"/*.info)
   local unit_lcovs=()
@@ -349,12 +399,22 @@ EOF
     fi
     unit_lcovs+=("$lcov")
   done
-  "$python_bin" "$summary_tool" --label c --root "$root" \
+  local summary_status=0
+  "$python_bin" "$summary_tool" --label c --root "$c_root" \
     --lcov "${lcovs[@]}" \
-    --include '^bindings/c/(include|src)/' \
-    --generated-policy "$generated_policy" \
-    --require-data --min-lines 0 \
-    --json "$out/c/summary.json" --text "$out/c/summary.txt"
+    --include "$c_include" \
+    --generated-policy "$c_generated" \
+    --require-data --require-branches --min-lines 0 \
+    --json "$out/c/summary.json" --text "$out/c/summary.txt" ||
+    summary_status=$?
+  if [[ -n $selftest_sources ]]; then
+    ((summary_status == 0)) || return "$summary_status"
+    "$python_bin" "$missed_gate" --root "$c_root" \
+      --lcov "${lcovs[@]}" \
+      --gap-set "$c_gap_set" || return $?
+    return 0
+  fi
+  ((summary_status == 0)) || return "$summary_status"
   "$python_bin" "$summary_tool" --label c-unit --root "$root" \
     --lcov "${unit_lcovs[@]}" \
     --include '^bindings/c/(include|src)/' \
@@ -412,14 +472,32 @@ cpp_case() {
 run_cpp() {
   resolve_llvm
   clean_dir cpp
-  cpp_case cpp queue bindings/cpp/tests/test_cpp.cpp
-  cpp_case shm_cpp shm bindings/cpp/tests/test_shm_cpp.cpp
-  cpp_case shm_fluent_cpp fluent bindings/cpp/tests/test_shm_fluent.cpp
+  local cpp_root=${COVERAGE_SELFTEST_CPP_ROOT:-$root}
+  local cpp_include=${COVERAGE_SELFTEST_CPP_INCLUDE:-'^bindings/cpp/include/'}
+  local selftest_source=${COVERAGE_SELFTEST_CPP_SOURCE:-}
+  if [[ -n $selftest_source ]]; then
+    cpp_case selftest queue "$selftest_source"
+  else
+    cpp_case cpp queue bindings/cpp/tests/test_cpp.cpp
+    cpp_case shm_cpp shm bindings/cpp/tests/test_shm_cpp.cpp
+    cpp_case shm_fluent_cpp fluent bindings/cpp/tests/test_shm_fluent.cpp
+  fi
   local lcovs=("$out/cpp/lcov"/*.info)
-  "$python_bin" "$summary_tool" --label cpp --root "$root" \
-    --lcov "${lcovs[@]}" --include '^bindings/cpp/include/' \
-    --require-data --min-lines 0 \
+  "$python_bin" "$summary_tool" --label cpp --root "$cpp_root" \
+    --lcov "${lcovs[@]}" --include "$cpp_include" \
+    --require-data --require-branches --min-lines 100 --min-branches 100 \
     --json "$out/cpp/summary.json" --text "$out/cpp/summary.txt"
+}
+
+# The merge gate: C fails through the fail-closed suppression check and the
+# declared-gap missed gate in run_c, and C++ through the 100% line and branch
+# thresholds in run_cpp.  Both lanes exit non-zero and name the missed
+# file:line before this function returns.
+run_gate() {
+  require_no_c_suppressions "$root"
+  run_c
+  run_cpp
+  log "gate: C and C++ line and branch coverage is complete"
 }
 
 run_rust() {
@@ -613,7 +691,7 @@ tools/bench_large_objects.sh|benchmark|manual large-object benchmark driver; LAR
 tools/bench_shm.sh|benchmark|manual shared-memory benchmark driver; preregistered runs are opt-in
 tools/check_shm_atomics.sh|gate runner|executed by python3 tools/check_ci_guards.py atomics in CI
 tools/clang_format.sh|gate runner|executed by the pinned clang-format step in the Quality workflow
-tools/coverage.sh|gate runner|self-checks with tools/coverage.sh selftest and runs every measured lane
+tools/coverage.sh|gate runner|runs the 100% C/C++ merge gate and self-checks with tools/coverage.sh selftest
 tools/coverage/rust_branch.sh|gate runner|executed by the Rust branch coverage lane in CI
 tools/install.sh|integration|exercised by the install steps in the Linux, macOS, and release workflows
 tools/pack_csharp.sh|integration|invoked by tools/package_smoke.sh and the C# package lane
@@ -672,42 +750,73 @@ install_tools() {
   run "$venv/bin/coverage" --version
 }
 
+selftest_c() {
+  local name=$1
+  local c_root=$2
+  local dir=$3
+  (
+    COVERAGE_SELFTEST_C_ROOT="$c_root" \
+      COVERAGE_SELFTEST_C_SOURCES="$c_root/bindings/c/src/$name.c" \
+      COVERAGE_SELFTEST_C_INCLUDE='^bindings/c/src/' \
+      COVERAGE_SELFTEST_C_GAP_SET="$dir/c-$name-gaps.txt" \
+      COVERAGE_SELFTEST_C_GENERATED="$dir/empty-generated.txt" \
+      run_c
+  )
+}
+
+selftest_cpp() {
+  local name=$1
+  local cpp_root=$2
+  (
+    COVERAGE_SELFTEST_CPP_ROOT="$cpp_root" \
+      COVERAGE_SELFTEST_CPP_SOURCE="$cpp_root/bindings/cpp/$name.cpp" \
+      COVERAGE_SELFTEST_CPP_INCLUDE='^bindings/cpp/' \
+      run_cpp
+  )
+}
+
+# The selftest drives the real run_c/run_cpp lane code against uncovered
+# fixtures.  Dropping a threshold or the missed-item gate from either lane
+# therefore fails this selftest, instead of leaving a green fixture-only test.
 selftest() {
   resolve_llvm
   clean_dir selftest
   local dir="$out/selftest"
-  local fixture
-  mkdir -p "$dir/profraw"
-  for fixture in partial full branch; do
-    run "$cc" -std=c11 -O0 -gline-tables-only \
-      -fprofile-instr-generate -fcoverage-mapping \
-      -x c "$root/tools/coverage/selftest/$fixture.c.txt" \
-      -o "$dir/$fixture"
-    run_logged "selftest $fixture" "$dir/$fixture.log" \
-      env LLVM_PROFILE_FILE="$dir/profraw/$fixture-%p.profraw" "$dir/$fixture"
-    export_profile selftest "$fixture" "$dir/$fixture"
+  local c_root="$dir/c"
+  local cpp_root="$dir/cpp"
+  mkdir -p "$c_root/bindings/c/src" "$cpp_root/bindings/cpp"
+  : >"$dir/empty-generated.txt"
+  local name
+  for name in partial full branch; do
+    cp "$root/tools/coverage/selftest/$name.c.txt" \
+      "$c_root/bindings/c/src/$name.c"
+    cp "$root/tools/coverage/selftest/$name.c.txt" \
+      "$cpp_root/bindings/cpp/$name.cpp"
+    printf 'bindings/c/src/%s.c:1-9999:selftest fixture\n' "$name" \
+      >"$dir/c-$name-gaps.txt"
   done
-  if "$python_bin" "$summary_tool" --label selftest --root "$root" \
-    --lcov "$dir/lcov/partial.info" \
-    --include '^tools/coverage/selftest/' \
-    --min-lines 100 \
-    >"$dir/partial.txt" 2>"$dir/partial.err"; then
-    die "selftest: an uncovered line passed the 100% line threshold"
-  fi
-  log "selftest: uncovered line failed as expected"
-  "$python_bin" "$summary_tool" --label selftest --root "$root" \
-    --lcov "$dir/lcov/branch.info" \
-    --include '^tools/coverage/selftest/' \
-    --min-lines 100 \
-    >"$dir/branch-lines.txt" 2>"$dir/branch-lines.err"
-  if "$python_bin" "$summary_tool" --label selftest --root "$root" \
-    --lcov "$dir/lcov/branch.info" \
-    --include '^tools/coverage/selftest/' \
-    --min-lines 100 --min-branches 100 \
-    >"$dir/branch.txt" 2>"$dir/branch.err"; then
-    die "selftest: an uncovered branch passed the 100% branch threshold"
-  fi
-  log "selftest: uncovered branch failed as expected"
+  # The negative fixtures must fail through the real lane code, so dropping a
+  # threshold or a missed-item gate from run_c/run_cpp fails this selftest.
+  for name in partial branch; do
+    local lane_status=0
+    selftest_c "$name" "$c_root" "$dir" || lane_status=$?
+    if ((lane_status == 0)); then
+      die "selftest: the uncovered $name C fixture passed the C lane"
+    fi
+    log "selftest: the uncovered $name C fixture failed the C lane with exit $lane_status as expected"
+    lane_status=0
+    selftest_cpp "$name" "$cpp_root" || lane_status=$?
+    if ((lane_status == 0)); then
+      die "selftest: the uncovered $name C++ fixture passed the C++ lane"
+    fi
+    log "selftest: the uncovered $name C++ fixture failed the C++ lane with exit $lane_status as expected"
+  done
+  # The fully covered control fixture must pass both lanes unchanged.
+  selftest_c full "$c_root" "$dir" ||
+    die "selftest: the fully covered C fixture failed the C lane"
+  selftest_cpp full "$cpp_root" ||
+    die "selftest: the fully covered C++ fixture failed the C++ lane"
+  log "selftest: the fully covered fixtures passed both lanes"
   # R-0020: the C lane must fail closed while a suppression file exists.  A
   # temporary root proves the check itself cannot be removed silently.
   local suppression_root="$dir/suppression-root"
@@ -724,15 +833,18 @@ selftest() {
     die "selftest: the C fail-closed check did not name the suppression file: $suppression_output"
   fi
   log "selftest: C coverage suppression file failed closed as expected"
-  "$python_bin" "$summary_tool" --label selftest --root "$root" \
-    --lcov "$dir/lcov/full.info" \
-    --include '^tools/coverage/selftest/' \
-    --min-lines 100 --min-branches 100 \
-    --json "$dir/full.json" --text "$dir/full.txt"
   "$python_bin" "$summary_tool" --selftest
   "$python_bin" "$summary_tool" --policy-selftest
   "$python_bin" "$missed_gate" --selftest
   log "selftest: ok"
+}
+
+toolchain_info() {
+  COVERAGE_TOOLCHAIN_CHECK=1 resolve_llvm
+  printf 'coverage: pinned LLVM %s\n' "$(pinned_llvm_version)"
+  printf 'coverage: clang %s\n' "$("$cc" --version | head -1)"
+  printf 'coverage: llvm-cov %s\n' "$("$llvm_cov" --version | head -1)"
+  printf 'coverage: llvm-profdata %s\n' "$("$llvm_profdata" --version | head -1)"
 }
 
 command=${1:-all}
@@ -750,9 +862,14 @@ case "$command" in
   c)
     run_c
     ;;
+  gate)
+    run_gate
+    ;;
   cpp)
-    resolve_llvm
     run_cpp
+    ;;
+  toolchain)
+    toolchain_info
     ;;
   rust)
     run_rust

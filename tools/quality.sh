@@ -542,6 +542,46 @@ if ! disposition_output=$(bash tools/coverage.sh shell 2>&1); then
   exit 1
 fi
 
+printf '== coverage gate\n'
+# The 100% C and C++ merge gate is a required local check.  The pinned LLVM
+# release defines the measured branch denominator, so a host without it reports
+# a visible, named skip (exit 77) instead of silently measuring with another
+# toolchain; the hosted Coverage (C and C++) job is the authoritative check.
+coverage_llvm_version=$(sed -n 's/^COVERAGE_LLVM_VERSION=//p' \
+  tools/quality/toolchains.env | tail -1)
+if [[ -z $coverage_llvm_version ]]; then
+  printf '%s\n' \
+    'quality: tools/quality/toolchains.env has no COVERAGE_LLVM_VERSION' >&2
+  exit 1
+fi
+coverage_skipped=0
+coverage_toolchain_status=0
+coverage_toolchain_output=$(
+  COVERAGE_TOOLCHAIN_CHECK=1 bash tools/coverage.sh toolchain 2>&1
+) || coverage_toolchain_status=$?
+if ((coverage_toolchain_status == 77)); then
+  printf '%s\n' "$coverage_toolchain_output" >&2
+  coverage_skipped=1
+  printf 'quality: coverage gate skipped: the pinned LLVM %s toolchain is not available; install it or set LLVM_BIN to its bin directory. The hosted Coverage (C and C++) CI job still enforces the gate.\n' \
+    "$coverage_llvm_version" >&2
+elif ((coverage_toolchain_status != 0)); then
+  printf '%s\n' "$coverage_toolchain_output" >&2
+  printf '%s\n' 'quality: coverage toolchain check failed' >&2
+  exit 1
+else
+  printf '%s\n' "$coverage_toolchain_output"
+  for coverage_command in selftest gate; do
+    coverage_status=0
+    coverage_output=$(bash tools/coverage.sh "$coverage_command" 2>&1) ||
+      coverage_status=$?
+    printf '%s\n' "$coverage_output"
+    if ((coverage_status != 0)); then
+      printf 'quality: coverage %s failed\n' "$coverage_command" >&2
+      exit 1
+    fi
+  done
+fi
+
 printf '== documentation structure and links\n'
 python3 tools/check_docs.py --selftest
 python3 tools/check_docs.py
@@ -555,6 +595,9 @@ if ((linux_clang_tidy_skipped)); then
 fi
 if ((linux_run_skipped)); then
   skipped_lanes+=('Linux amd64 test lane')
+fi
+if ((coverage_skipped)); then
+  skipped_lanes+=("Coverage gate (LLVM ${coverage_llvm_version})")
 fi
 if ((${#skipped_lanes[@]} == 0)); then
   printf 'quality: all checks passed\n'

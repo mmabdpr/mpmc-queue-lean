@@ -26,6 +26,18 @@ tools/coverage.sh csharp
 tools/coverage.sh python
 ```
 
+Run the merge gate for the languages with a 100% target:
+
+```sh
+tools/coverage.sh gate
+```
+
+The gate measures C and C++ and exits non-zero when an in-scope line or
+branch is missed, or when `tools/coverage/suppressions.txt` exists. The `CI`
+job `Coverage (C and C++)` runs the selftest below and then the gate on the
+pinned LLVM 23.1.7 release; `tools/quality.sh` runs both locally. The `Rust
+branch coverage` job runs the separate `tools/coverage/rust_branch.sh` lane.
+
 Run every measured language and print the Lean policy and the shell
 per-script dispositions:
 
@@ -39,13 +51,17 @@ Print and verify the shell dispositions alone:
 tools/coverage.sh shell
 ```
 
-Prove that the threshold gate rejects uncovered lines and branches:
+Prove that the gate rejects uncovered lines and branches:
 
 ```sh
 tools/coverage.sh selftest
 ```
 
-The command also runs the policy selftest
+The selftest drives the real `run_c` and `run_cpp` lanes against an
+uncovered-line fixture, an uncovered-branch fixture, and a fully covered
+control. Removing a threshold or the missed-item gate therefore fails the
+selftest instead of leaving a fixture-only test green. It also proves that a
+coverage suppression file fails closed, then runs the policy selftest
 `python3 tools/coverage_summary.py --policy-selftest` and the missed-item gate
 selftest `python3 tools/coverage_missed_gate.py --selftest`.
 
@@ -55,8 +71,11 @@ Reports are written under `.coverage/<language>/` as `summary.txt` and
 
 `LLVM_BIN` selects a directory containing matching `clang`, `clang++`,
 `llvm-cov`, and `llvm-profdata`. `COVERAGE_CC`, `COVERAGE_CXX`, and `PYTHON`
-override the compiler and interpreter. The runner verifies that the clang and
-`llvm-cov` major versions match before measuring anything.
+override the compiler and interpreter. The runner requires the `llvm-cov`
+major version to equal `COVERAGE_LLVM_VERSION` (23) from
+`tools/quality/toolchains.env`, and verifies that the clang and `llvm-cov`
+major versions match, before measuring anything. A different local release is
+refused because it measures a different branch denominator.
 
 ## No-suppression policy and generated code
 
@@ -145,7 +164,7 @@ C# process rows are isolated test selections.
 | ------------ | -------------------------------------- | -------------------------- | -------------------- | ------------------- |
 | C unit (raw) | `bindings/c/include`, `bindings/c/src` | `tools/coverage.sh c`      | 100.00% (2802/2802)  | 100.00% (1334/1334) |
 | C process    | `shm_process` only                     | `tools/coverage.sh c`      | 49.18% (1264/2570)   | 28.32% (350/1236)   |
-| C++ unit     | `bindings/cpp/include`                 | `tools/coverage.sh cpp`    | 82.71% (1263/1527)   | 72.04% (389/540)    |
+| C++ unit     | `bindings/cpp/include`                 | `tools/coverage.sh cpp`    | 100.00% (1515/1515)  | 100.00% (518/518)   |
 | Rust unit    | `bindings/rust/src`                    | `tools/coverage.sh rust`   | 100.00% (1594/1594)  | not emitted         |
 | Rust process | `cross_process` tests only             | `tools/coverage.sh rust`   | 11.86% (189/1594)    | not emitted         |
 | C# unit      | `bindings/csharp/Mpmc.Lean`            | `tools/coverage.sh csharp` | 77.82% (1133/1456)   | 64.47% (381/591)    |
@@ -174,6 +193,13 @@ Two C# disposal and timeout races can move the total by two lines or one
 branch between runs. The committed percentages come from the recorded single
 runs; reruns stay within two lines and one branch of the same total.
 
+The C++ row and per-file table use LLVM 23.1.7. That release reports one
+branch region per source location across template instantiations; LLVM 18
+reports one region per instantiation, which changes the denominator rather
+than exposing a different missed branch. The coverage gate therefore pins
+`COVERAGE_LLVM_VERSION=23.1.7`, refuses any other `llvm-cov` major version,
+and does not reuse the 18.1.8 analysis archive.
+
 ### C per-file
 
 | File                                       | Lines                   | Branches                |
@@ -194,10 +220,10 @@ covered.
 
 ### C++ per-file
 
-| File                                       | Lines              | Branches         |
-| ------------------------------------------ | ------------------ | ---------------- |
-| `bindings/cpp/include/mpmc/shm.hpp`        | 94.29% (231/245)   | 79.31% (46/58)   |
-| `bindings/cpp/include/mpmc/shm_fluent.hpp` | 80.50% (1032/1282) | 71.16% (343/482) |
+| File                                       | Lines               | Branches          |
+| ------------------------------------------ | ------------------- | ----------------- |
+| `bindings/cpp/include/mpmc/shm.hpp`        | 100.00% (245/245)   | 100.00% (58/58)   |
+| `bindings/cpp/include/mpmc/shm_fluent.hpp` | 100.00% (1270/1270) | 100.00% (460/460) |
 
 ### Rust per-file
 
@@ -370,7 +396,7 @@ disposition. There is no blanket `tools/*.sh` exclusion and no shell threshold.
 | `tools/bench_shm.sh`                | Benchmark       | Manual shared-memory driver; preregistered runs are opt-in.                               |
 | `tools/check_shm_atomics.sh`        | Gate runner     | `python3 tools/check_ci_guards.py atomics` in the Linux and macOS workflows.              |
 | `tools/clang_format.sh`             | Gate runner     | Pinned `clang-format` check in the Quality workflow.                                      |
-| `tools/coverage.sh`                 | Gate runner     | `tools/coverage.sh selftest` self-checks it; every measured lane runs it.                 |
+| `tools/coverage.sh`                 | Gate runner     | `tools/coverage.sh gate` in CI and `tools/quality.sh`; `selftest` proves misses fail.     |
 | `tools/coverage/rust_branch.sh`     | Gate runner     | Rust branch coverage lane in CI; enforces 100% line and branch coverage.                  |
 | `tools/install.sh`                  | Integration     | Install step in the Linux, macOS, and release workflows.                                  |
 | `tools/pack_csharp.sh`              | Integration     | Invoked by `tools/package_smoke.sh` and the C# package lane.                              |
@@ -393,7 +419,8 @@ disposition. There is no blanket `tools/*.sh` exclusion and no shell threshold.
 
 | Tool                                                 | Version       | Role                                                    |
 | ---------------------------------------------------- | ------------- | ------------------------------------------------------- |
-| LLVM `clang`, `clang++`, `llvm-cov`, `llvm-profdata` | 23.1.7        | C, C++, and Rust source instrumentation                 |
+| LLVM `clang`, `clang++`, `llvm-cov`, `llvm-profdata` | 23.1.7        | C, C++, and Rust coverage measurement                   |
+| LLVM `clang`, `clang-tidy`                           | 18.1.8        | Pinned analysis archive; not used for coverage          |
 | `rustc`, `cargo`                                     | 1.100.1       | Rust build and test execution                           |
 | .NET SDK                                             | 11.0.100      | C# build and test execution                             |
 | `coverlet.collector`                                 | 6.0.4         | C# line and branch collector                            |
@@ -407,7 +434,10 @@ disposition. There is no blanket `tools/*.sh` exclusion and no shell threshold.
 Python pins live in `tools/coverage/requirements.txt` and are installed into
 `.quality-tools/coverage-venv`. The runner does not modify system Python or
 system-wide packages. C, C++, and Rust use the same LLVM tools, so a mismatched
-`clang` and `llvm-cov` pair is a hard error instead of a silent fallback.
+`clang` and `llvm-cov` pair is a hard error instead of a silent fallback. The
+runner also requires the `llvm-cov` major version to equal
+`COVERAGE_LLVM_VERSION` (23) from `tools/quality/toolchains.env`, because a
+different release measures a different branch denominator.
 
 ## Limits
 
@@ -423,11 +453,15 @@ system-wide packages. C, C++, and Rust use the same LLVM tools, so a mismatched
   does not use them: `tools/coverage.sh c` fails closed when
   `tools/coverage/suppressions.txt` exists, and every missed line or branch
   must be deleted or covered by a real test.
-- The language-wide percentage thresholds are not enabled. The `selftest`
-  subcommand still proves that `--min-lines` and `--min-branches` reject an
-  uncovered item. The C lane enforces the complete in-scope file set through
-  the missed gate described above, so any new C miss fails the lane even with
-  the generic threshold at zero.
+- The C and C++ lanes are merge gates: `tools/coverage.sh gate` runs the C
+  fail-closed suppression check and missed gate over the declared gap set, and
+  the C++ summary with `--min-lines 100 --min-branches 100` and
+  `--require-branches`. Both exit non-zero and name the missed item, and both
+  fail when no branch data is measured. `tools/coverage.sh selftest` drives
+  those same lanes against uncovered fixtures, so removing a threshold fails
+  the selftest. C#, Python, Lean, and shell keep the dispositions above:
+  measured baselines, reviewed policy, or per-script classification rather
+  than a synthetic 100% number.
 - Lean and shell remain policy exceptions: no line or branch percentage is
   reported. Lean executable definitions are covered by `mpmc-lean-tests`
   runtime assertions. Shell scripts have an exact per-script disposition above
