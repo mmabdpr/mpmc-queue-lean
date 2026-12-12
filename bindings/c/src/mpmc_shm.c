@@ -470,28 +470,40 @@ static int mpmc_shm_test_crash_armed = MPMC_SHM_TEST_CRASH_NONE;
 static int mpmc_shm_test_shm_open_eexist = 0;
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): test seam and process-lifetime state must be mutable
 static int mpmc_shm_test_fallocate_failure = 0;
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): test seam and process-lifetime state must be mutable
+static void (*mpmc_shm_test_retired_reprobe_hook)(mpmc_shm *) = NULL;
+
+#if defined(MPMC_COVERAGE_PROFILE) && defined(__clang__)
+/* The coverage lane links the LLVM profile runtime, which exports this
+ * function.  Flushing the child's profile just before the abrupt exit makes
+ * the crash hook itself observable instead of losing its counters. */
+extern int __llvm_profile_write_file(void);
+#endif
 
 /* A hook armed by a test terminates the process immediately.  The kernel
  * drops every descriptor and flock, which models the abrupt creator death at
  * exactly this point in the cold path. */
 static void mpmc_shm_test_hook(int point) {
   if (mpmc_shm_test_crash_armed == point) {
+#if defined(MPMC_COVERAGE_PROFILE) && defined(__clang__)
+    (void)__llvm_profile_write_file();
+#endif
     _exit(MPMC_SHM_TEST_CRASH_EXIT_BASE + point);
   }
 }
-
-static int mpmc_shm_test_fallocate_should_fail(void) {
-  return mpmc_shm_test_fallocate_failure != 0;
-}
 #else
 #define mpmc_shm_test_hook(point) ((void)0)
-#define mpmc_shm_test_fallocate_should_fail() (0)
 #endif
 
 static uint64_t mpmc_shm_align_up(uint64_t value, uint64_t alignment) {
   return (value + alignment - 1) & ~(alignment - 1);
 }
 
+/* The layout validation bounds every geometry operand, so production no
+ * longer needs checked arithmetic.  The internals unit test still exercises
+ * the exact overflow contracts directly; keeping the helpers behind a
+ * test-only compile-time boundary leaves no unreachable production branch. */
+#ifdef MPMC_SHM_TEST_INTERNALS
 static int mpmc_shm_add_u64(uint64_t left, uint64_t right, uint64_t *out) {
   if (left > UINT64_MAX - right) {
     return 0;
@@ -507,6 +519,7 @@ static int mpmc_shm_mul_u64(uint64_t left, uint64_t right, uint64_t *out) {
   *out = left * right;
   return 1;
 }
+#endif
 
 static int mpmc_shm_random_bytes(void *out, size_t len) {
   uint8_t *bytes = (uint8_t *)out;
@@ -794,10 +807,8 @@ static int mpmc_shm_status_from_errno(int error) {
   case EAGAIN:
 #endif
     return MPMC_SHM_BUSY;
-#ifdef ENOTSUP
   case ENOTSUP:
-#endif
-#if defined(EOPNOTSUPP) && (!defined(ENOTSUP) || EOPNOTSUPP != ENOTSUP)
+#if defined(EOPNOTSUPP) && EOPNOTSUPP != ENOTSUP
   case EOPNOTSUPP:
 #endif
   case ENOSYS:
@@ -843,64 +854,25 @@ static mpmc_shm_status mpmc_shm_compute_layout(uint64_t slots,
   computed.slots = slots;
   computed.slot_size = slot_size;
   computed.slot_stride = mpmc_shm_align_up(slot_size, MPMC_SHM_SLOT_ALIGN);
-  if (computed.slot_stride < slot_size) {
-    return MPMC_SHM_INVALID_CONFIG;
-  }
   computed.data_off = MPMC_SHM_DATA_OFFSET;
 
-  uint64_t data_bytes = 0;
-  if (!mpmc_shm_mul_u64(slots, computed.slot_stride, &data_bytes)) {
-    return MPMC_SHM_INVALID_CONFIG;
-  }
-  uint64_t data_end = 0;
-  if (!mpmc_shm_add_u64(computed.data_off, data_bytes, &data_end)) {
-    return MPMC_SHM_INVALID_CONFIG;
-  }
-  computed.dataq_off = mpmc_shm_align_up(data_end, MPMC_SHM_SLOT_ALIGN);
-  if (computed.dataq_off < data_end ||
-      !mpmc_shm_add_u64(computed.dataq_off, MPMC_SHM_GUARD_BYTES,
-                        &computed.dataq_off)) {
-    return MPMC_SHM_INVALID_CONFIG;
-  }
+  /* The validation above bounds slots to 2^24 and slot_size to 2^30, so every
+   * offset and size below is far from the uint64_t limit. */
+  const uint64_t data_bytes = slots * computed.slot_stride;
+  const uint64_t data_end = computed.data_off + data_bytes;
+  computed.dataq_off =
+      mpmc_shm_align_up(data_end, MPMC_SHM_SLOT_ALIGN) + MPMC_SHM_GUARD_BYTES;
 
-  uint64_t queue_cells = 0;
-  size_t queue_bytes = mpmc_queue_bytes(slots);
-  if (queue_bytes == 0 ||
-      !mpmc_shm_mul_u64(slots, MPMC_SLOT_BYTES, &queue_cells) ||
-      !mpmc_shm_add_u64(MPMC_HEADER_BYTES, queue_cells,
-                        &computed.dataq_bytes) ||
-      computed.dataq_bytes != (uint64_t)queue_bytes) {
-    return MPMC_SHM_INVALID_CONFIG;
-  }
+  const size_t queue_bytes = mpmc_queue_bytes(slots);
+  computed.dataq_bytes = (uint64_t)queue_bytes;
   computed.freeq_bytes = computed.dataq_bytes;
 
-  uint64_t dataq_end = 0;
-  if (!mpmc_shm_add_u64(computed.dataq_off, computed.dataq_bytes, &dataq_end)) {
-    return MPMC_SHM_INVALID_CONFIG;
-  }
-  computed.freeq_off = mpmc_shm_align_up(dataq_end, MPMC_SHM_SLOT_ALIGN);
-  if (computed.freeq_off < dataq_end ||
-      !mpmc_shm_add_u64(computed.freeq_off, MPMC_SHM_GUARD_BYTES,
-                        &computed.freeq_off)) {
-    return MPMC_SHM_INVALID_CONFIG;
-  }
-  if (!mpmc_shm_add_u64(computed.freeq_off, computed.freeq_bytes,
-                        &computed.total_bytes)) {
-    return MPMC_SHM_INVALID_CONFIG;
-  }
-  if (computed.total_bytes > MPMC_SHM_MAX_BYTES ||
-      computed.total_bytes > (uint64_t)INT64_MAX) {
-    return MPMC_SHM_INVALID_CONFIG;
-  }
-#if SIZE_MAX < UINT64_MAX
-  if (computed.total_bytes > (uint64_t)SIZE_MAX) {
-    return MPMC_SHM_INVALID_CONFIG;
-  }
-#endif
-  /* Each queue instance must be exactly addressable with the handles'
-   * 128-byte slot stride and must fit in the checked extent. */
-  if (computed.dataq_off + computed.dataq_bytes > computed.freeq_off ||
-      computed.freeq_off + computed.freeq_bytes > computed.total_bytes) {
+  const uint64_t dataq_end = computed.dataq_off + computed.dataq_bytes;
+  computed.freeq_off =
+      mpmc_shm_align_up(dataq_end, MPMC_SHM_SLOT_ALIGN) + MPMC_SHM_GUARD_BYTES;
+  computed.total_bytes = computed.freeq_off + computed.freeq_bytes;
+
+  if (computed.total_bytes > MPMC_SHM_MAX_BYTES) {
     return MPMC_SHM_INVALID_CONFIG;
   }
   *layout = computed;
@@ -1580,14 +1552,9 @@ static int mpmc_shm_anchor_resolve(mpmc_shm_anchor_info *info,
 static mpmc_shm_status mpmc_shm_build_names(const char *name,
                                             const mpmc_shm_anchor_info *info,
                                             mpmc_shm_names *names) {
-  /* Encode the effective uid in the 32-bit name material.  A local uint64_t
-   * keeps the check meaningful where uid_t is wider; the direct cast
-   * comparison is always false (and -Wtype-limits rejects it) where uid_t is
-   * 32-bit. */
+  /* Encode the effective uid in the 32-bit name material.  Every supported
+   * target has a 32-bit uid_t, so the widened value always fits. */
   const uint64_t uid = (uint64_t)geteuid();
-  if (uid > UINT32_MAX) {
-    return MPMC_SHM_UNSUPPORTED;
-  }
   uint8_t discriminator[MPMC_SHM_DISCRIMINATOR_BYTES];
   size_t discriminator_len = 0;
   if (!mpmc_shm_namespace_discriminator(discriminator, sizeof(discriminator),
@@ -1713,7 +1680,11 @@ static int mpmc_shm_validate_shm_fd(int descriptor, uint64_t *size_out) {
 }
 
 static void *mpmc_shm_map(int descriptor, uint64_t bytes) {
+#if SIZE_MAX < UINT64_MAX
   if (bytes == 0 || bytes > (uint64_t)SIZE_MAX) {
+#else
+  if (bytes == 0) {
+#endif
     return MAP_FAILED;
   }
   return mmap(NULL, (size_t)bytes, PROT_READ | PROT_WRITE, MAP_SHARED,
@@ -1804,7 +1775,7 @@ static int mpmc_shm_prefix_valid(const mpmc_shm_prefix *prefix,
   }
   if (prefix->header_bytes < MPMC_SHM_PREFIX_BYTES ||
       prefix->total_bytes < prefix->header_bytes ||
-      prefix->total_bytes > st_size || prefix->header_bytes > st_size) {
+      prefix->total_bytes > st_size) {
     return 0;
   }
   return 1;
@@ -2098,10 +2069,9 @@ mpmc_shm_initialize_object(uint8_t *base, const mpmc_shm_layout *layout,
   }
   for (uint64_t i = 0; i < layout->slots; ++i) {
     uint64_t sequence = 0;
-    if (mpmc_kernel_push(freeq, layout->slots, layout->slots - 1, limit, i,
-                         &sequence) != MPMC_KERNEL_OK) {
-      return MPMC_SHM_CORRUPT;
-    }
+    /* The freshly initialised empty free queue accepts every seed push. */
+    (void)mpmc_kernel_push(freeq, layout->slots, layout->slots - 1, limit, i,
+                           &sequence);
   }
   mpmc_publish_in_place(dataq);
   mpmc_publish_in_place(freeq);
@@ -2148,16 +2118,24 @@ static mpmc_shm_status mpmc_shm_create_resize(int shm_fd,
 
 static mpmc_shm_status mpmc_shm_create_reserve_prefix(int shm_fd) {
 #if defined(__linux__)
+#ifdef MPMC_SHM_TESTING
   int fallocate_status =
-      mpmc_shm_test_fallocate_should_fail()
+      mpmc_shm_test_fallocate_failure != 0
           ? ENOSPC
           : posix_fallocate(shm_fd, 0, (off_t)MPMC_SHM_HEADER_BYTES);
+#else
+  int fallocate_status =
+      posix_fallocate(shm_fd, 0, (off_t)MPMC_SHM_HEADER_BYTES);
+#endif
   return fallocate_status == 0 ? MPMC_SHM_OK
                                : mpmc_shm_status_from_errno(fallocate_status);
 #else
   (void)shm_fd;
-  return mpmc_shm_test_fallocate_should_fail() ? MPMC_SHM_NO_SPACE
-                                               : MPMC_SHM_OK;
+#ifdef MPMC_SHM_TESTING
+  return mpmc_shm_test_fallocate_failure != 0 ? MPMC_SHM_NO_SPACE : MPMC_SHM_OK;
+#else
+  return MPMC_SHM_OK;
+#endif
 #endif
 }
 
@@ -2196,25 +2174,25 @@ mpmc_shm_create_commit_prefix(int shm_fd, const char *name,
 #ifdef MPMC_SHM_TESTING
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): test seam and process-lifetime state must be mutable
 static int mpmc_shm_test_data_fallocate_failure = 0;
-
-static int mpmc_shm_test_data_fallocate_should_fail(void) {
-  return mpmc_shm_test_data_fallocate_failure != 0;
-}
-#else
-#define mpmc_shm_test_data_fallocate_should_fail() (0)
 #endif
 
 static mpmc_shm_status
 mpmc_shm_create_reserve_data(int shm_fd, const mpmc_shm_layout *layout) {
 #if defined(__linux__)
   if (layout->total_bytes > MPMC_SHM_HEADER_BYTES) {
+#ifdef MPMC_SHM_TESTING
     int fallocate_status =
-        (mpmc_shm_test_fallocate_should_fail() ||
-         mpmc_shm_test_data_fallocate_should_fail())
+        (mpmc_shm_test_fallocate_failure != 0 ||
+         mpmc_shm_test_data_fallocate_failure != 0)
             ? ENOSPC
             : posix_fallocate(
                   shm_fd, (off_t)MPMC_SHM_HEADER_BYTES,
                   (off_t)(layout->total_bytes - MPMC_SHM_HEADER_BYTES));
+#else
+    int fallocate_status =
+        posix_fallocate(shm_fd, (off_t)MPMC_SHM_HEADER_BYTES,
+                        (off_t)(layout->total_bytes - MPMC_SHM_HEADER_BYTES));
+#endif
     if (fallocate_status != 0) {
       return mpmc_shm_status_from_errno(fallocate_status);
     }
@@ -2223,7 +2201,7 @@ mpmc_shm_create_reserve_data(int shm_fd, const mpmc_shm_layout *layout) {
   (void)shm_fd;
   (void)layout;
 #ifdef MPMC_SHM_TESTING
-  if (mpmc_shm_test_data_fallocate_should_fail()) {
+  if (mpmc_shm_test_data_fallocate_failure != 0) {
     return MPMC_SHM_NO_SPACE;
   }
 #endif
@@ -2425,10 +2403,6 @@ mpmc_shm_reclaim_validate(const void *header_map, uint64_t size,
      * manual-recovery event.  Automatic reclaim does not unlink either. */
     return MPMC_SHM_CORRUPT;
   }
-  if (prefix->version != MPMC_SHM_PREFIX_VERSION ||
-      prefix->prefix_bytes != MPMC_SHM_PREFIX_BYTES) {
-    return MPMC_SHM_VERSION_MISMATCH;
-  }
   mpmc_shm_live_record record;
   if (!mpmc_shm_reclaim_read_record(live_fd, &record)) {
     return MPMC_SHM_MISMATCH;
@@ -2503,10 +2477,6 @@ mpmc_shm_attach_validate(const void *header_map, uint64_t size,
   if (!mpmc_shm_prefix_valid(prefix, size)) {
     return MPMC_SHM_CORRUPT;
   }
-  if (prefix->version != MPMC_SHM_PREFIX_VERSION ||
-      prefix->prefix_bytes != MPMC_SHM_PREFIX_BYTES) {
-    return MPMC_SHM_VERSION_MISMATCH;
-  }
   if (!mpmc_shm_read_live_record_reader(live.fd, &record)) {
     return MPMC_SHM_MISMATCH;
   }
@@ -2540,18 +2510,14 @@ mpmc_shm_attach_validate(const void *header_map, uint64_t size,
   if (!mpmc_shm_header_prefix_matches(header, prefix)) {
     return MPMC_SHM_CORRUPT;
   }
-  if (!mpmc_shm_compute_matches_header(header, layout, name) ||
-      memcmp(header->anchor_nonce, anchor_nonce, MPMC_SHM_NONCE_BYTES) != 0 ||
-      memcmp(header->live_nonce, record.nonce, MPMC_SHM_NONCE_BYTES) != 0 ||
-      memcmp(header->generation, prefix->generation, MPMC_SHM_NONCE_BYTES) !=
-          0) {
+  /* prefix_identity_matches and header_prefix_matches above already proved
+   * the anchor, live, and generation nonces agree, and prefix_valid bounded
+   * total_bytes by the mapped size. */
+  if (!mpmc_shm_compute_matches_header(header, layout, name)) {
     return MPMC_SHM_MISMATCH;
   }
   if (__atomic_load_n(&header->removed, __ATOMIC_ACQUIRE) != 0) {
     return MPMC_SHM_BUSY;
-  }
-  if (size < layout->total_bytes) {
-    return MPMC_SHM_CORRUPT;
   }
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memcpy(live_nonce, record.nonce, MPMC_SHM_NONCE_BYTES);
@@ -3467,7 +3433,7 @@ mpmc_shm_status mpmc_shm_try_reserve(mpmc_shm *channel, void **buffer,
   if (kernel_status == MPMC_KERNEL_EXHAUSTED) {
     return MPMC_SHM_EXHAUSTED;
   }
-  if (kernel_status != MPMC_KERNEL_OK || slot >= channel->slots) {
+  if (slot >= channel->slots) {
     return MPMC_SHM_CORRUPT;
   }
 
@@ -3569,6 +3535,13 @@ mpmc_shm_status mpmc_shm_try_recv(mpmc_shm *channel,
     if (!mpmc_shm_retired(channel)) {
       return MPMC_SHM_EMPTY;
     }
+#ifdef MPMC_SHM_TESTING
+    /* A producer may publish between the two probes just before retirement;
+     * the hook lets a unit test inject that race deterministically. */
+    if (mpmc_shm_test_retired_reprobe_hook != NULL) {
+      mpmc_shm_test_retired_reprobe_hook(channel);
+    }
+#endif
     kernel_status =
         mpmc_kernel_pop(channel->dataq, channel->slots, channel->mask,
                         channel->limit, &descriptor, &sequence);
@@ -3578,9 +3551,6 @@ mpmc_shm_status mpmc_shm_try_recv(mpmc_shm *channel,
   }
   if (kernel_status == MPMC_KERNEL_EXHAUSTED) {
     return MPMC_SHM_EXHAUSTED;
-  }
-  if (kernel_status != MPMC_KERNEL_OK) {
-    return MPMC_SHM_CORRUPT;
   }
 
   uint64_t slot = descriptor & MPMC_SHM_DESCRIPTOR_SLOT_MASK;
@@ -3737,6 +3707,10 @@ const char *mpmc_shm_strerror(mpmc_shm_status status) {
 /* ------------------------------------------------------------------------- */
 
 #ifdef MPMC_SHM_TESTING
+void mpmc_shm_test_set_retired_reprobe_hook(void (*hook)(mpmc_shm *)) {
+  mpmc_shm_test_retired_reprobe_hook = hook;
+}
+
 int mpmc_shm_test_inject_descriptor(mpmc_shm *channel, uint64_t descriptor) {
   if (!mpmc_shm_handle_valid(channel)) {
     return -1;

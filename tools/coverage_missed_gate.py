@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Mohammad Mahdi Abdollahpour.
 # SPDX-License-Identifier: CPAL-1.0
-"""Fail when a declared in-scope range has an unsuppressed missed item.
+"""Fail when a declared in-scope range has a missed item.
 
 The C coverage lane measures the whole first-party tree, but only an explicit
 checked-in subset is claimed complete.  This gate reads that gap set, reuses
 the exact lcov accounting in ``coverage_summary.py`` (branch key
 ``(line, block, branch)``, maximum hits over every report, and ``BRDA:...,-``
-is a miss), applies the checked-in reviewed suppressions, and fails when a
-declared line or branch is still missed.  Deleting a suppression record leaves
-the item unsuppressed, so the gate names its exact ``file:line:kind`` instead
-of relying on a reviewer.  It never widens the check to the whole tree.
+is a miss), and fails when a declared line or branch is missed.  It names the
+exact ``file:line:kind`` instead of relying on a reviewer.  There is no
+suppression mechanism: the missed item must be covered.  The gate never
+widens the check to the whole tree.
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ class GapRange:
 
 @dataclass(frozen=True, order=True)
 class Miss:
-    """One unsuppressed missed line or branch inside a declared range."""
+    """One missed line or branch inside a declared range."""
 
     path: str
     line: int
@@ -173,11 +173,11 @@ def _report(misses: Sequence[Miss], errors: Sequence[str]) -> int:
         )
         sys.stderr.write(
             f"coverage: c-gaps: {miss.path}:{miss.line}:{miss.kind}{detail} "
-            "is an unsuppressed missed item in a declared in-scope range\n",
+            "is a missed item in a declared in-scope range\n",
         )
         sys.stderr.write(
-            "coverage: c-gaps: fix: cover it, or add one exact reviewed "
-            "path:line:kind:reason record to tools/coverage/suppressions.txt\n",
+            "coverage: c-gaps: fix: cover it; coverage suppressions are "
+            "not permitted\n",
         )
     return 1 if misses or errors else 0
 
@@ -187,7 +187,6 @@ def _parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--root", default=".")
     parser.add_argument("--lcov", action="extend", nargs="+", default=[])
-    parser.add_argument("--suppressions")
     parser.add_argument("--gap-set")
     return parser.parse_args(argv)
 
@@ -290,67 +289,11 @@ def _assert_find_misses(root: Path) -> None:
     )
 
 
-def _assert_suppression_failure(root: Path) -> None:
-    _write_fixture(root)
-    gap = root / "gaps.txt"
-    gap.write_text("bindings/c/src/widget.c:2-2:fixture\n", encoding="utf-8")
-    first = root / "miss.info"
-    first.write_text(
-        f"SF:{root}/bindings/c/src/widget.c\nDA:2,0\nBRDA:2,0,0,-\nend_of_record\n",
-        encoding="utf-8",
-    )
-    suppressions = root / "suppressions.txt"
-    suppressions.write_text(
-        "bindings/c/src/widget.c:2:line:unreachable\n"
-        "bindings/c/src/widget.c:2:branch:unobservable\n",
-        encoding="utf-8",
-    )
-    gaps, errors = parse_gaps(gap, root)
-    _require(condition=not errors, message=f"fixture gap set rejected: {errors}")
-    records: dict[str, coverage_summary.FileCoverage] = {}
-    coverage_summary.merge_reports(
-        records,
-        coverage_summary.parse_lcov(first, root),
-    )
-    parsed, errors = coverage_summary._parse_suppressions(  # noqa: SLF001 - exact parser
-        suppressions,
-        root,
-    )
-    _require(condition=not errors, message=f"fixture suppressions rejected: {errors}")
-    _require(
-        condition=not coverage_summary._apply_suppressions(  # noqa: SLF001 - exact policy
-            records,
-            parsed,
-        ),
-        message="fixture suppression application failed",
-    )
-    misses, _ = find_misses(records, gaps)
-    _require(
-        condition=misses == [],
-        message=f"suppressed fixture still reported misses: {misses}",
-    )
-    records = {}
-    coverage_summary.merge_reports(
-        records,
-        coverage_summary.parse_lcov(first, root),
-    )
-    misses, _ = find_misses(records, gaps)
-    _require(
-        condition=misses
-        == [
-            Miss("bindings/c/src/widget.c", 2, "branch", 0, 0),
-            Miss("bindings/c/src/widget.c", 2, "line"),
-        ],
-        message=f"deleted suppression was not detected: {misses}",
-    )
-
-
 def _selftest() -> int:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         _assert_gap_parser(root)
         _assert_find_misses(root)
-        _assert_suppression_failure(root)
     sys.stdout.write("coverage_missed_gate selftest: ok\n")
     return 0
 
@@ -360,9 +303,9 @@ def main(argv: Sequence[str]) -> int:
     arguments = _parse_arguments(argv)
     if arguments.selftest:
         return _selftest()
-    if not arguments.lcov or not arguments.suppressions or not arguments.gap_set:
+    if not arguments.lcov or not arguments.gap_set:
         sys.stderr.write(
-            "coverage: c-gaps: --lcov, --suppressions, and --gap-set are required\n",
+            "coverage: c-gaps: --lcov and --gap-set are required\n",
         )
         return 1
     root = Path(arguments.root).resolve()
@@ -372,18 +315,6 @@ def main(argv: Sequence[str]) -> int:
             records,
             coverage_summary.parse_lcov(Path(path), root),
         )
-    suppressions, errors = coverage_summary._parse_suppressions(  # noqa: SLF001 - exact parser
-        Path(arguments.suppressions),
-        root,
-    )
-    if errors:
-        return _report([], errors)
-    policy_errors = coverage_summary._apply_suppressions(  # noqa: SLF001 - exact policy
-        records,
-        suppressions,
-    )
-    if policy_errors:
-        return _report([], policy_errors)
     gaps, gap_errors = parse_gaps(Path(arguments.gap_set), root)
     if gap_errors:
         return _report([], gap_errors)

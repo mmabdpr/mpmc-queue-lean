@@ -470,6 +470,43 @@ static void check_corrupt_requeue(const char *name,
   CHECK(free_slots == 3);
 }
 
+static void publish_after_retired_probe(mpmc_shm *channel) {
+  /* Publish one descriptor between the two empty probes, as a racing
+   * producer would just before retirement. */
+  CHECK(mpmc_shm_test_inject_descriptor(channel, 0) == 0);
+}
+
+static void test_retired_reprobe_sees_published_descriptor(void) {
+  char name[NAME_BYTES];
+  mpmc_test_name(name, sizeof(name), "shm-requeue", "reprobe");
+  mpmc_shm_config cfg =
+      mpmc_test_config((mpmc_test_geometry){SLOTS, SLOT_BYTES});
+  mpmc_shm_status err = MPMC_SHM_OK;
+  mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
+  CHECK(channel != NULL);
+  if (channel == NULL) {
+    return;
+  }
+
+  mpmc_shm_test_set_retired_reprobe_hook(publish_after_retired_probe);
+  const mpmc_shm_status removed = mpmc_shm_remove(name, NULL);
+  mpmc_shm_message message;
+  // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
+  memset(&message, 0, sizeof(message));
+  const mpmc_shm_status received = mpmc_shm_try_recv(channel, &message);
+  mpmc_shm_test_set_retired_reprobe_hook(NULL);
+  const int slot_ok = message.slot == 0;
+  const int length_ok = message.len == 0;
+  /* The injected descriptor has no real published slot, so this test checks
+   * only that the re-probe observes it; close tears the mapping down. */
+  mpmc_shm_close(channel);
+  cleanup_name(name);
+  CHECK_STATUS(removed, MPMC_SHM_OK);
+  CHECK_STATUS(received, MPMC_SHM_OK);
+  CHECK(slot_ok);
+  CHECK(length_ok);
+}
+
 static void test_requeue_accepted_failures(void) {
   char name[NAME_BYTES];
   mpmc_shm_config cfg =
@@ -489,6 +526,7 @@ static void test_atomic_backend_observation(void) {
 int main(void) {
   test_requeue_order_and_payload();
   test_requeue_wrong_owner_and_retired();
+  test_retired_reprobe_sees_published_descriptor();
   test_generation_fenced_remove();
   test_crash_after_requeue();
   test_requeue_accepted_failures();

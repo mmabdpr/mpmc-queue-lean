@@ -197,6 +197,7 @@ static int test_cell_lock_free(void);
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
+#define MPMC_SHM_TEST_INTERNALS 1
 // NOLINTNEXTLINE(bugprone-suspicious-include): unit-test build of the implementation translation unit to reach its static helpers without widening the production ABI
 #include "../src/mpmc_shm.c"
 #pragma GCC diagnostic pop
