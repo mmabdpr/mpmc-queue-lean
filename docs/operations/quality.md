@@ -74,7 +74,8 @@ To write formatter changes locally, run `lake exe lean-fmt format` and
   image ships GCC 13.5.0 against the hosted 13.3.0 pin, it omits `-Wpedantic`
   and the Bazel strict warning set (`-Wshadow`, `-Wundef`, `-Wcast-qual`,
   `-Wformat=2`, `-Wimplicit-fallthrough`, `-Wdouble-promotion`), and it does
-  not run the Bazel link or test steps.
+  not run the Bazel link or test steps. The linux/amd64 test lane below applies
+  that strict warning set to the test translation units it builds.
 - A host without a container runtime reports a visible skip and the final gate
   summary says so; the hosted build remains the backstop. Podman is the
   default runtime, and an explicit `MPMC_CONTAINER_RUNTIME` may name podman or
@@ -137,6 +138,15 @@ To write formatter changes locally, run `lake exe lean-fmt format` and
   mounts the source tree read-only. On an arm64 host with amd64 emulation it
   executes the pinned amd64 manifest and verifies `uname -m` is `x86_64`
   before running any case.
+- The test translation units compile with the hosted strict warning surface:
+  `-Werror` plus the `STRICT_COPTS` set from `bindings/c/copts.bzl`
+  (`-Wshadow`, `-Wundef`, `-Wcast-qual`, `-Wformat=2`,
+  `-Wimplicit-fallthrough`, `-Wdouble-promotion`) on top of
+  `-Wall -Wextra -Wpedantic`. A local that shadows a file-scope typedef is
+  therefore a hard error locally, as it is in the hosted GCC 13 job. Every
+  tracked test translation unit must be classified by the case table; an
+  unclassified source or an empty inventory fails closed, and the arm64-only
+  LSE gate is the one explicitly named amd64 exception.
 - On a host whose architecture differs from linux/amd64 and whose runtime has
   no amd64 emulation, the pinned image cannot start at all and the runtime
   reports an exec-format or platform-mismatch error. The lane then prints a
