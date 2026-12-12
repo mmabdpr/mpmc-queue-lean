@@ -559,6 +559,11 @@ public:
     return detail::crc32_bytes(data_, size_);
   }
 
+  /* Bounds-checked scalar load; throws std::out_of_range on a bad range and
+   * std::logic_error if the handle is invalid.  Deliberately not
+   * [[nodiscard]]: validation-only callers may ignore the loaded value
+   * without a warnings-as-errors break. */
+  // NOLINTNEXTLINE(modernize-use-nodiscard): validation-only callers may ignore the loaded value
   template <std::integral T> auto load(std::size_t offset) const -> T {
     static_assert(!std::is_same_v<T, bool>, "bool is not a valid load type");
     require_readable();
@@ -590,7 +595,7 @@ public:
   }
 
   [[nodiscard]] auto valid() const noexcept -> bool {
-    return raw_.owner != nullptr && state_ != nullptr && !state_->forked();
+    return raw_.owner != nullptr && !state_->forked();
   }
 
   /* Idempotent.  Returns invalid for a released/moved-from handle, forked for
@@ -604,9 +609,7 @@ private:
                 const mpmc_shm_message &raw, const std::byte *data,
                 std::size_t size) noexcept
       : state_(std::move(channel_state)), raw_(raw), data_(data), size_(size) {
-    if (state_ != nullptr) {
-      state_->pinned.fetch_add(1, std::memory_order_relaxed);
-    }
+    state_->pinned.fetch_add(1, std::memory_order_relaxed);
   }
 
   [[nodiscard]] auto readable() const noexcept -> bool {
@@ -794,9 +797,7 @@ private:
   }
 
   /* True once pin() transferred the token out of the terminal's local token. */
-  auto transferred() const noexcept -> bool {
-    return raw_ == nullptr || raw_->owner == nullptr;
-  }
+  auto transferred() const noexcept -> bool { return raw_ == nullptr; }
 
   detail::state *state_ = nullptr;
   const std::shared_ptr<detail::state> *owner_ = nullptr;
@@ -937,8 +938,7 @@ pinned_borrow::compare(const borrow_ref &other) const -> std::strong_ordering {
 }
 
 inline auto borrow_ref::pin() && noexcept -> std::optional<pinned_borrow> {
-  if (!live() || visiting_ || state_->forked() || raw_ == nullptr ||
-      raw_->owner == nullptr || owner_ == nullptr) {
+  if (!live() || visiting_ || state_->forked()) {
     return std::nullopt;
   }
   valid_ = false;
@@ -953,12 +953,6 @@ inline auto borrow_ref::pin() && noexcept -> std::optional<pinned_borrow> {
 inline auto pinned_borrow::release() noexcept -> status {
   if (raw_.owner == nullptr) {
     finish();
-    return status::invalid;
-  }
-  if (state_ == nullptr) {
-    raw_ = mpmc_shm_message{};
-    data_ = nullptr;
-    size_ = 0;
     return status::invalid;
   }
   if (state_->forked()) {
@@ -988,73 +982,76 @@ namespace detail {
 /* Scale a positive duration to non-negative clock ticks, saturating at
  * limit.  Integral durations use exact rational arithmetic when a 128-bit
  * intermediate is available; floating durations fall back to long double.
- * Returns false for NaN or non-positive durations (already expired). */
+ * The caller has already rejected non-positive and NaN counts; this only
+ * scales and saturates, so it reports no status of its own. */
 template <typename Rep, typename Period>
-auto duration_to_clock_ticks(
+auto scaled_to_clock_ticks(
     std::chrono::duration<Rep, Period> value,
     std::make_unsigned_t<std::chrono::steady_clock::duration::rep> limit,
     std::make_unsigned_t<std::chrono::steady_clock::duration::rep>
-        &ticks) noexcept -> bool {
+        &ticks) noexcept -> void {
   using clock_duration = std::chrono::steady_clock::duration;
   using unsigned_rep = std::make_unsigned_t<typename clock_duration::rep>;
-  if (!(value.count() > Rep{0})) {
-    return false;
-  }
-  /* libstdc++ in strict C++20 does not classify the GNU 128-bit extensions as
-   * integral.  Recognize them explicitly so the exact path is used. */
-#if defined(__SIZEOF_INT128__)
-  __extension__ typedef __int128 wide_signed;
-  __extension__ typedef unsigned __int128 wide_unsigned;
-  using wide_rep = std::remove_cv_t<Rep>;
-  constexpr bool wide_integer = std::is_same_v<wide_rep, wide_signed> ||
-                                std::is_same_v<wide_rep, wide_unsigned>;
-#else
-  constexpr bool wide_integer = false;
-#endif
-  if constexpr (std::is_integral_v<Rep> || wide_integer) {
-#if defined(__SIZEOF_INT128__)
-    if constexpr (Period::num > 0 && Period::den > 0 &&
-                  clock_duration::period::num > 0 &&
-                  clock_duration::period::den > 0) {
-      __extension__ typedef unsigned __int128 u128;
-      const u128 numerator = static_cast<u128>(Period::num) *
-                             static_cast<u128>(clock_duration::period::den);
-      const u128 denominator = static_cast<u128>(Period::den) *
-                               static_cast<u128>(clock_duration::period::num);
-      const u128 count = static_cast<u128>(value.count());
-      const u128 limit_wide = static_cast<u128>(limit);
-      u128 product = 0;
-      if (__builtin_mul_overflow(count, numerator, &product)) {
-        ticks = limit;
-        return true;
-      }
-      const u128 quotient = product / denominator;
-      const u128 rounded = quotient + (product % denominator == 0 ? 0 : 1);
-      ticks =
-          rounded >= limit_wide ? limit : static_cast<unsigned_rep>(rounded);
-      return true;
-    }
-#endif
-  }
   const long double converted =
       static_cast<long double>(value.count()) *
       static_cast<long double>(Period::num) *
       static_cast<long double>(clock_duration::period::den) /
       (static_cast<long double>(Period::den) *
        static_cast<long double>(clock_duration::period::num));
-  if (std::isnan(converted) || converted <= 0.0L) {
-    return false;
-  }
   if (!std::isfinite(converted) ||
       converted >= static_cast<long double>(limit)) {
     ticks = limit;
-    return true;
+    return;
   }
   const long double rounded = std::ceil(converted);
   ticks = rounded >= static_cast<long double>(limit)
               ? limit
               : static_cast<unsigned_rep>(rounded);
+}
+
+template <typename Rep, typename Period>
+auto duration_to_clock_ticks(
+    std::chrono::duration<Rep, Period> value,
+    std::make_unsigned_t<std::chrono::steady_clock::duration::rep> limit,
+    std::make_unsigned_t<std::chrono::steady_clock::duration::rep>
+        &ticks) noexcept -> bool {
+  if (!(value.count() > Rep{0})) {
+    return false;
+  }
+  /* libstdc++ in strict C++20 does not classify the GNU 128-bit extensions as
+   * integral.  Recognize them explicitly so the exact path is used. */
+#if defined(__SIZEOF_INT128__)
+  using clock_duration = std::chrono::steady_clock::duration;
+  using unsigned_rep = std::make_unsigned_t<typename clock_duration::rep>;
+  __extension__ typedef __int128 wide_signed;
+  __extension__ typedef unsigned __int128 wide_unsigned;
+  if constexpr (std::is_integral_v<Rep> ||
+                std::is_same_v<std::remove_cv_t<Rep>, wide_signed> ||
+                std::is_same_v<std::remove_cv_t<Rep>, wide_unsigned>) {
+    __extension__ typedef unsigned __int128 u128;
+    const u128 numerator = static_cast<u128>(Period::num) *
+                           static_cast<u128>(clock_duration::period::den);
+    const u128 denominator = static_cast<u128>(Period::den) *
+                             static_cast<u128>(clock_duration::period::num);
+    const u128 count = static_cast<u128>(value.count());
+    const u128 limit_wide = static_cast<u128>(limit);
+    u128 product = 0;
+    if (__builtin_mul_overflow(count, numerator, &product)) {
+      ticks = limit;
+      return true;
+    }
+    const u128 quotient = product / denominator;
+    const u128 rounded = quotient + (product % denominator == 0 ? 0 : 1);
+    ticks = rounded >= limit_wide ? limit : static_cast<unsigned_rep>(rounded);
+    return true;
+  } else {
+    scaled_to_clock_ticks(value, limit, ticks);
+    return true;
+  }
+#else
+  scaled_to_clock_ticks(value, limit, ticks);
   return true;
+#endif
 }
 
 /* Absolute clock count for a relative wait, or false when the wait is
@@ -1078,9 +1075,7 @@ auto relative_deadline(
   const unsigned_rep headroom = static_cast<unsigned_rep>(max_count) -
                                 static_cast<unsigned_rep>(now_count);
   unsigned_rep ticks = 0;
-  if (!duration_to_clock_ticks(wait, headroom, ticks)) {
-    return false;
-  }
+  (void)duration_to_clock_ticks(wait, headroom, ticks);
   if (ticks >= headroom) {
     result = max_count;
     return true;
@@ -1189,17 +1184,15 @@ struct plan {
   using clock_duration = std::chrono::steady_clock::duration;
   using clock_time = std::chrono::steady_clock::time_point;
 
+  /* Pure deadline cap: scale `pause` by the headroom between now_count and
+   * deadline_count, clamped to the clock rep maximum.  Split out so the
+   * arithmetic is unit-testable without a live steady clock. */
   template <typename Duration>
-  [[nodiscard]] auto
-  cap_to_deadline(Duration pause) const noexcept -> clock_duration {
-    if (!deadline.has_value()) {
-      return std::chrono::duration_cast<clock_duration>(pause);
-    }
+  [[nodiscard]] static auto
+  cap_pause(clock_duration::rep now_count, clock_duration::rep deadline_count,
+            Duration pause) noexcept -> clock_duration {
     using rep = typename clock_duration::rep;
     using unsigned_rep = std::make_unsigned_t<rep>;
-    const clock_time now = std::chrono::steady_clock::now();
-    const rep now_count = now.time_since_epoch().count();
-    const rep deadline_count = deadline->time_since_epoch().count();
     if (deadline_count <= now_count) {
       return clock_duration::zero();
     }
@@ -1213,6 +1206,17 @@ struct plan {
         static_cast<unsigned_rep>(std::numeric_limits<rep>::max());
     const unsigned_rep chosen = requested < max_rep ? requested : max_rep;
     return clock_duration(static_cast<rep>(chosen));
+  }
+
+  template <typename Duration>
+  [[nodiscard]] auto
+  cap_to_deadline(Duration pause) const noexcept -> clock_duration {
+    if (!deadline.has_value()) {
+      return std::chrono::duration_cast<clock_duration>(pause);
+    }
+    const clock_time now = std::chrono::steady_clock::now();
+    return cap_pause(now.time_since_epoch().count(),
+                     deadline->time_since_epoch().count(), pause);
   }
 
   auto release_message(mpmc_shm_message &raw,
@@ -1423,8 +1427,7 @@ struct plan {
 
     if (!passes_filters(data, size)) {
       if (!release_message(raw, result)) {
-        return channel_state->forked() ? drain_status::forked
-                                       : drain_status::cleanup_failure;
+        return drain_status::cleanup_failure;
       }
       spins = 0;
       backoff = initial_backoff;
@@ -1461,8 +1464,7 @@ struct plan {
     if (borrow.transferred()) {
       ++result.transfers;
     } else if (!release_message(raw, result)) {
-      return channel_state->forked() ? drain_status::forked
-                                     : drain_status::cleanup_failure;
+      return drain_status::cleanup_failure;
     }
 
     if (action_flow == flow::stop) {
@@ -1503,8 +1505,7 @@ struct plan {
 
     if (!passes_filters(data, size)) {
       if (!release_message(raw, result)) {
-        return channel_state->forked() ? drain_status::forked
-                                       : drain_status::cleanup_failure;
+        return drain_status::cleanup_failure;
       }
       spins = 0;
       backoff = initial_backoff;
@@ -1553,8 +1554,7 @@ struct plan {
     }
 
     if (!release_message(raw, result)) {
-      return channel_state->forked() ? drain_status::forked
-                                     : drain_status::cleanup_failure;
+      return drain_status::cleanup_failure;
     }
 
     if (chosen == disposition::ack_and_stop) {
@@ -2176,20 +2176,17 @@ private:
     native_config.slot_size = cfg.slot_size;
     native_config.peers = static_cast<std::uint32_t>(cfg.trust);
 
-    /* Register/read the fork epoch before creating or attaching a handle, so
-     * an unavailable atfork registration fails closed without side effects. */
-    const volatile std::uint64_t *epoch = mpmc_shm_fork_epoch();
-    if (epoch == nullptr) {
-      return {status::unsupported, nullptr};
-    }
-    const std::uint64_t epoch_value = *epoch;
-
+    /* Connect first: the C entry point fails with UNSUPPORTED when the fork
+     * handler could not be registered, before creating or attaching any
+     * object, so a successful handle implies a readable epoch. */
     mpmc_shm_status error_status = MPMC_SHM_INVALID;
     mpmc_shm *handle =
         mpmc_shm_connect(c_name.data(), &native_config, &error_status);
     if (handle == nullptr) {
       return {mpmc::shm::to_status(error_status), nullptr};
     }
+    const volatile std::uint64_t *epoch = mpmc_shm_fork_epoch();
+    const std::uint64_t epoch_value = *epoch;
 
     try {
       const mpmc_shm_nonce raw_generation = mpmc_shm_generation(handle);

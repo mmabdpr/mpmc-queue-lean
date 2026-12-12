@@ -501,9 +501,9 @@ public:
     }
 
     const mpmc_shm_status published = mpmc_shm_publish(handle, &ticket, len);
-    if (published != MPMC_SHM_OK && ticket.owner != nullptr) {
-      /* publish consumes the ticket except on an invalid/forked entry; make
-       * sure a still-owned reservation is not leaked. */
+    if (published != MPMC_SHM_OK) {
+      /* publish consumes the ticket except when it rejects a forked entry;
+       * cancel is a no-op for an already consumed ticket. */
       (void)mpmc_shm_cancel(handle, &ticket);
     }
     return to_status(published);
