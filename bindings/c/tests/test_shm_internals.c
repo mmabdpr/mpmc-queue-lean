@@ -4931,6 +4931,120 @@ static void test_connect_reclaim_crash(void) {
   CHECK(removed);
 }
 
+static void test_lse_probe_direct_call(void) {
+#if defined(__APPLE__) && defined(__aarch64__)
+  /* The test seam replaces mpmc_cell_lock_free, so the capability probe is
+   * otherwise emitted only as an unused inline copy in this translation
+   * unit.  Call it directly so its Apple arm carries a real execution key. */
+  const int available = mpmc_arm64_lse_available();
+  CHECK(available == 0 || available == 1);
+#endif
+}
+
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
+static void test_connect_failure_edges(void) {
+  char name[TEST_BUFFER_BYTES];
+  mpmc_test_name(name, sizeof(name), "internals", "connect-edges");
+  mpmc_shm_config config =
+      mpmc_test_config((mpmc_test_geometry){2, TEST_SLOT_SIZE});
+
+  /* Environment guard: the connect refuses to run without a live epoch. */
+  test_atfork_should_fail = 1;
+  mpmc_shm_atfork_error = 0;
+  mpmc_shm_register_atfork();
+  mpmc_shm_status epoch_err = MPMC_SHM_OK;
+  mpmc_shm *epoch_channel = mpmc_shm_connect(name, &config, &epoch_err);
+  test_atfork_should_fail = 0;
+  mpmc_shm_register_atfork();
+
+  /* Resolve guard: a missing anchor parent makes anchor_resolve fail. */
+  char root[MPMC_SHM_PATH_MAX];
+  CHECK(make_temp_dir(root, sizeof(root)) == 1);
+  char missing[MPMC_SHM_PATH_MAX];
+  const bool joined =
+      join_path(missing, sizeof(missing), root, "missing/child");
+  test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", missing);
+  mpmc_shm_status resolve_err = MPMC_SHM_OK;
+  mpmc_shm *resolve_channel = mpmc_shm_connect(name, &config, &resolve_err);
+  test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
+  (void)rmdir(root);
+
+  internals_fixture fixture;
+  CHECK(fixture_open(&fixture, name) == 1);
+
+  /* Namespace-lock guard: an openat failure is reported as a permission
+   * error. */
+  arm(FAULT_OPENAT, EACCES);
+  int lock_fd = -1;
+  const mpmc_shm_status lock_open_status = mpmc_shm_open_namespace_lock(
+      fixture.dir_fd, &fixture.anchor, fixture.names.lock,
+      MPMC_SHM_CONNECT_LOCK_MS, &lock_fd);
+  reset_faults();
+
+  /* Namespace-lock guard: a flock failure is reported as an I/O error. */
+  arm(FAULT_FLOCK, EIO);
+  lock_fd = -1;
+  const mpmc_shm_status lock_acquire_status = mpmc_shm_open_namespace_lock(
+      fixture.dir_fd, &fixture.anchor, fixture.names.lock,
+      MPMC_SHM_CONNECT_LOCK_MS, &lock_fd);
+  reset_faults();
+
+  /* Anchor revalidation: a forged directory device fails closed. */
+  mpmc_shm_anchor_info forged_anchor = fixture.anchor;
+  flip_device_id(&forged_anchor.dir_dev);
+  lock_fd = -1;
+  const mpmc_shm_status anchor_status = mpmc_shm_open_namespace_lock(
+      fixture.dir_fd, &forged_anchor, fixture.names.lock,
+      MPMC_SHM_CONNECT_LOCK_MS, &lock_fd);
+
+  /* Sidecar revalidation: the first two fstatat calls belong to the open and
+   * anchor checks; fail the post-lock recheck of the namespace sidecar. */
+  faults.remaining[FAULT_FSTATAT] = 1;
+  faults.error[FAULT_FSTATAT] = EIO;
+  faults.skip[FAULT_FSTATAT] = 2;
+  lock_fd = -1;
+  const mpmc_shm_status sidecar_status = mpmc_shm_open_namespace_lock(
+      fixture.dir_fd, &fixture.anchor, fixture.names.lock,
+      MPMC_SHM_CONNECT_LOCK_MS, &lock_fd);
+  reset_faults();
+
+  /* Dispatch guard: a probe failure other than EWOULDBLOCK is I/O. */
+  mpmc_shm *dispatched = NULL;
+  arm(FAULT_FLOCK, EIO);
+  const mpmc_shm_status dispatch_status = mpmc_shm_connect_dispatch(
+      fixture.dir_fd, fixture.live_fd, &fixture.names, &fixture.layout, name,
+      fixture.anchor.nonce, &fixture.anchor, &dispatched);
+  reset_faults();
+
+  /* Finish invariant: OK with no channel becomes IO and is reported even
+   * when the caller omitted the error pointer. */
+  mpmc_shm_status finish_err = MPMC_SHM_OK;
+  mpmc_shm *finished =
+      mpmc_shm_connect_finish(MPMC_SHM_OK, NULL, -1, -1, -1, &finish_err);
+  mpmc_shm *finished_silent =
+      mpmc_shm_connect_finish(MPMC_SHM_OK, NULL, -1, -1, -1, NULL);
+  fixture_close(&fixture);
+
+  CHECK(epoch_channel == NULL);
+  CHECK(epoch_err == MPMC_SHM_UNSUPPORTED);
+  CHECK(joined);
+  CHECK(resolve_channel == NULL);
+  CHECK(resolve_err == MPMC_SHM_NOT_FOUND);
+  CHECK(lock_open_status == MPMC_SHM_PERMISSION);
+  CHECK(lock_fd < 0);
+  CHECK(lock_acquire_status == MPMC_SHM_IO);
+  CHECK(lock_fd < 0);
+  CHECK(anchor_status == MPMC_SHM_MISMATCH);
+  CHECK(lock_fd < 0);
+  CHECK(sidecar_status == MPMC_SHM_MISMATCH);
+  CHECK(lock_fd < 0);
+  CHECK(dispatch_status == MPMC_SHM_IO);
+  CHECK(dispatched == NULL);
+  CHECK(finished == NULL);
+  CHECK(finish_err == MPMC_SHM_IO);
+  CHECK(finished_silent == NULL);
+}
+
 static void test_create_handle_edges(void) {
   char name[TEST_BUFFER_BYTES];
   mpmc_test_name(name, sizeof(name), "internals", "handle");
@@ -6291,8 +6405,10 @@ int main(void) {
   test_handle_validation_and_release();
   test_atfork_and_epoch_edges();
   test_create_nonce_edges();
+  test_lse_probe_direct_call();
   test_connect_create_attach_lifecycle();
   test_connect_reclaim_crash();
+  test_connect_failure_edges();
   test_create_handle_edges();
   test_create_rollback_edges();
   test_create_fresh_edges();
