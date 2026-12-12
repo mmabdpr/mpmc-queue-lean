@@ -101,16 +101,22 @@ complete, then runs `tools/coverage_missed_gate.py` over every report in
 naming the exact `file:line:kind`, when a line or branch in a declared range is
 still missed. Deleting or re-keying a suppression record therefore fails the
 lane instead of relying on a reviewer. Each record is `path:start-end:reason`;
-ranges are exact and must not overlap. Every current range is also one reviewed
-suppression record, so the two files are updated together.
+ranges are exact and must not overlap. A range that still contains reviewed
+suppressions must keep one exact `tools/coverage/suppressions.txt` record per
+missed line or branch; a fully covered range records only the range and its
+reason, so the two files are updated together.
 
-The current gap set declares the 43 `bindings/c/src/mpmc_shm.c` suppression
-records (23 lines and 20 branches) inside the 443-1740 region that the
-internals suite exercises; each declared line is exactly one reviewed record in
-`tools/coverage/suppressions.txt`. The records cover the unflushed crash-hook
-`_exit` path, dead arithmetic and extent guards on the validated geometry, and
-the wider-uid and `SIZE_MAX` arms that are unreachable on every supported
-64-bit target.
+The current gap set declares the exact suppression lines in the
+`bindings/c/src/mpmc_shm.c` 478-3584 region that the internals suite
+exercises, plus the reviewed 3413-3862 range covering the public
+send/reserve/publish/cancel/recv/release/requeue hot path,
+`mpmc_shm_strerror`, and the `MPMC_SHM_TESTING` hooks. The suppression records
+cover the unflushed crash-hook `_exit` path, dead arithmetic and extent guards
+on the validated geometry, the wider-uid and `SIZE_MAX` arms that are
+unreachable on every supported 64-bit target, and the unreachable defensive pop
+arms plus the concurrent retired-handle re-probe in the hot path. The core and
+internals suites exercise the hot-path range directly, so only those five exact
+records cover its remaining defensive arms.
 
 ### Generated code
 

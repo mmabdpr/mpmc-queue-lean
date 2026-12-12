@@ -94,3 +94,8 @@ bindings/c/src/mpmc_shm.c:2546:branch:header_prefix_matches already proved heade
 bindings/c/src/mpmc_shm.c:2553:branch:prefix_valid requires total_bytes <= size and header_prefix_matches requires header->total_bytes == prefix->total_bytes == layout->total_bytes, so size < layout->total_bytes cannot hold.
 bindings/c/src/mpmc_shm.c:2554:line:The short-size return is unreachable because the authenticated total_bytes is already bounded by the mapped size and equals the layout total.
 bindings/c/src/mpmc_shm.c:2555:line:Closing brace of the unreachable attach short-size arm; it has no separate execution.
+bindings/c/src/mpmc_shm.c:3470:branch:The kernel pop returns only OK, EMPTY, or EXHAUSTED; try_reserve handles EMPTY and EXHAUSTED above, so the kernel_status != MPMC_KERNEL_OK edge is unreachable and only the slot-range edge is live.
+bindings/c/src/mpmc_shm.c:3575:branch:A retired handle's second identical data-queue pop can differ from the first only if a concurrent producer publishes between the two pops; the single-threaded harness has no such seam, so the non-EMPTY edge is not deterministically observable.
+bindings/c/src/mpmc_shm.c:3582:branch:try_recv handles EMPTY (including the retired re-probe) and EXHAUSTED above, and the kernel pop has no other outcome, so the kernel_status != MPMC_KERNEL_OK edge is unreachable.
+bindings/c/src/mpmc_shm.c:3583:line:The defensive CORRUPT return for a non-OK, non-EMPTY, non-EXHAUSTED pop outcome is unreachable because the kernel pop cannot return another code.
+bindings/c/src/mpmc_shm.c:3584:line:Closing brace of the unreachable non-OK pop arm; it has no separate execution.

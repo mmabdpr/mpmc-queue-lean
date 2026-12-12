@@ -85,3 +85,4 @@ bindings/c/src/mpmc_shm.c:2546-2546:header_prefix_matches already proved header-
 bindings/c/src/mpmc_shm.c:2553-2553:prefix_valid requires total_bytes <= size and header_prefix_matches requires header->total_bytes == prefix->total_bytes == layout->total_bytes, so size < layout->total_bytes cannot hold.
 bindings/c/src/mpmc_shm.c:2554-2554:The short-size return is unreachable because the authenticated total_bytes is already bounded by the mapped size and equals the layout total.
 bindings/c/src/mpmc_shm.c:2555-2555:Closing brace of the unreachable attach short-size arm; it has no separate execution.
+bindings/c/src/mpmc_shm.c:3413-3862:The public send/reserve/publish/cancel/try_recv/release/requeue hot path, the strerror table, and the MPMC_SHM_TESTING hooks are exercised directly by the core and internals suites; the only misses are the exact reviewed suppressions for unreachable defensive arms.

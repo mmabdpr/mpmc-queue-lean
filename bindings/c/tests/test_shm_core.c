@@ -36,6 +36,7 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -236,7 +237,6 @@ static int spawn_prefix_crash(const char *name, const mpmc_shm_config *cfg) {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
   const pid_t waited = forked ? waitpid(pid, &child_status, 0) : -1;
   const int child_ok =
-      // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/wait.h> to WIFEXITED or WEXITSTATUS
       WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0;
   CHECK(forked);
   CHECK(waited == pid);
@@ -1372,6 +1372,504 @@ static void test_layout_golden(void) {
   CHECK(null_layout == MPMC_SHM_INVALID);
 }
 
+struct status_text_case {
+  mpmc_shm_status status;
+  const char *text;
+};
+
+static void test_strerror_table(void) {
+  static const struct status_text_case cases[] = {
+      {MPMC_SHM_OK, "ok"},
+      {MPMC_SHM_EMPTY, "empty"},
+      {MPMC_SHM_NO_BUFFER, "no buffer"},
+      {MPMC_SHM_TOO_LARGE, "message too large"},
+      {MPMC_SHM_EXHAUSTED, "queue horizon exhausted"},
+      {MPMC_SHM_REMOVED, "channel removed"},
+      {MPMC_SHM_CORRUPT, "corrupt object or descriptor"},
+      {MPMC_SHM_FORKED, "handle inherited across fork"},
+      {MPMC_SHM_INVALID, "invalid handle or token"},
+      {MPMC_SHM_INVALID_NAME, "invalid channel name"},
+      {MPMC_SHM_INVALID_CONFIG, "invalid channel configuration"},
+      {MPMC_SHM_TRUST_NOT_DECLARED, "peer trust not declared"},
+      {MPMC_SHM_TIMEOUT, "lock timeout"},
+      {MPMC_SHM_BUSY, "channel busy"},
+      {MPMC_SHM_MISMATCH, "channel identity mismatch"},
+      {MPMC_SHM_VERSION_MISMATCH, "channel version or ABI mismatch"},
+      {MPMC_SHM_PERMISSION, "permission denied"},
+      {MPMC_SHM_IO, "I/O error"},
+      {MPMC_SHM_UNSUPPORTED, "unsupported platform or filesystem"},
+      {MPMC_SHM_NO_SPACE, "no shared memory space"},
+      {MPMC_SHM_NOT_FOUND, "channel not found"},
+      {MPMC_SHM_NAME_COLLISION, "name collision"},
+  };
+  enum { CASE_COUNT = sizeof(cases) / sizeof(cases[0]) };
+  const char *results[CASE_COUNT];
+
+  /* Act */
+  for (size_t i = 0; i < CASE_COUNT; ++i) {
+    results[i] = mpmc_shm_strerror(cases[i].status);
+  }
+
+  /* Assert */
+  for (size_t i = 0; i < CASE_COUNT; ++i) {
+    CHECK(results[i] != NULL);
+    CHECK(strcmp(results[i], cases[i].text) == 0);
+  }
+}
+
+static mpmc_shm *open_hot_path_channel(const char *tag, char *name,
+                                       size_t name_bytes) {
+  mpmc_test_name(name, name_bytes, "shm-core", tag);
+  const mpmc_shm_config cfg = mpmc_test_config(
+      (mpmc_test_geometry){TEST_GEOMETRY_SLOTS, TEST_GEOMETRY_PAYLOAD});
+  mpmc_shm_status err = MPMC_SHM_OK;
+  mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
+  CHECK(channel != NULL);
+  return channel;
+}
+
+static void test_hot_path_invalid_send_reserve(void) {
+  /* Arrange */
+  char name[TEST_NAME_BYTES];
+  mpmc_shm *channel =
+      open_hot_path_channel("hot-invalid-send", name, sizeof(name));
+  if (channel == NULL) {
+    return;
+  }
+  void *buffer = NULL;
+  uint64_t capacity = 0;
+  mpmc_shm_ticket ticket = {0};
+
+  /* Act */
+  const mpmc_shm_status send_null_channel = mpmc_shm_send(NULL, NULL, 0);
+  const mpmc_shm_status send_null_data = mpmc_shm_send(channel, NULL, 1);
+  const mpmc_shm_status reserve_null_channel =
+      mpmc_shm_try_reserve(NULL, &buffer, &capacity, &ticket);
+  const mpmc_shm_status reserve_null_buffer =
+      mpmc_shm_try_reserve(channel, NULL, &capacity, &ticket);
+  const mpmc_shm_status reserve_null_capacity =
+      mpmc_shm_try_reserve(channel, &buffer, NULL, &ticket);
+  const mpmc_shm_status reserve_null_ticket =
+      mpmc_shm_try_reserve(channel, &buffer, &capacity, NULL);
+
+  /* Assert */
+  CHECK(send_null_channel == MPMC_SHM_INVALID);
+  CHECK(send_null_data == MPMC_SHM_INVALID);
+  CHECK(reserve_null_channel == MPMC_SHM_INVALID);
+  CHECK(reserve_null_buffer == MPMC_SHM_INVALID);
+  CHECK(reserve_null_capacity == MPMC_SHM_INVALID);
+  CHECK(reserve_null_ticket == MPMC_SHM_INVALID);
+
+  mpmc_shm_close(channel);
+  (void)mpmc_shm_remove(name, NULL);
+}
+
+static void test_hot_path_invalid_publish_cancel(void) {
+  /* Arrange */
+  char name[TEST_NAME_BYTES];
+  mpmc_shm *channel =
+      open_hot_path_channel("hot-invalid-publish", name, sizeof(name));
+  if (channel == NULL) {
+    return;
+  }
+  mpmc_shm_ticket ticket = {0};
+  mpmc_shm_ticket foreign_ticket = {.owner = channel,
+                                    .slot = TEST_GEOMETRY_SLOTS};
+  mpmc_shm_ticket null_owner_ticket = {.owner = NULL, .slot = 0};
+
+  /* Act */
+  const mpmc_shm_status publish_null_ticket =
+      mpmc_shm_publish(channel, NULL, 0);
+  const mpmc_shm_status publish_foreign_ticket =
+      mpmc_shm_publish(channel, &foreign_ticket, 0);
+  const mpmc_shm_status publish_null_owner =
+      mpmc_shm_publish(channel, &null_owner_ticket, 0);
+  const mpmc_shm_status cancel_null_channel = mpmc_shm_cancel(NULL, &ticket);
+  const mpmc_shm_status cancel_null_ticket = mpmc_shm_cancel(channel, NULL);
+  const mpmc_shm_status cancel_foreign_ticket =
+      mpmc_shm_cancel(channel, &foreign_ticket);
+
+  /* Assert */
+  CHECK(publish_null_ticket == MPMC_SHM_INVALID);
+  CHECK(publish_foreign_ticket == MPMC_SHM_INVALID);
+  CHECK(publish_null_owner == MPMC_SHM_INVALID);
+  CHECK(cancel_null_channel == MPMC_SHM_INVALID);
+  CHECK(cancel_null_ticket == MPMC_SHM_INVALID);
+  CHECK(cancel_foreign_ticket == MPMC_SHM_INVALID);
+
+  mpmc_shm_close(channel);
+  (void)mpmc_shm_remove(name, NULL);
+}
+
+static void test_hot_path_invalid_receive_release(void) {
+  /* Arrange */
+  char name[TEST_NAME_BYTES];
+  mpmc_shm *channel =
+      open_hot_path_channel("hot-invalid-recv", name, sizeof(name));
+  if (channel == NULL) {
+    return;
+  }
+  mpmc_shm_message message = {0};
+  mpmc_shm_message foreign_message = {
+      .owner = channel, .slot = TEST_GEOMETRY_SLOTS, .len = 0, .data = NULL};
+  mpmc_shm_message null_owner_message = {
+      .owner = NULL, .slot = 0, .len = 0, .data = NULL};
+
+  /* Act */
+  const mpmc_shm_status recv_null_channel = mpmc_shm_try_recv(NULL, &message);
+  const mpmc_shm_status recv_null_message = mpmc_shm_try_recv(channel, NULL);
+  const mpmc_shm_status release_null_channel = mpmc_shm_release(NULL, &message);
+  const mpmc_shm_status release_null_message = mpmc_shm_release(channel, NULL);
+  const mpmc_shm_status release_foreign_message =
+      mpmc_shm_release(channel, &foreign_message);
+  const mpmc_shm_status release_null_owner =
+      mpmc_shm_release(channel, &null_owner_message);
+
+  /* Assert */
+  CHECK(recv_null_channel == MPMC_SHM_INVALID);
+  CHECK(recv_null_message == MPMC_SHM_INVALID);
+  CHECK(release_null_channel == MPMC_SHM_INVALID);
+  CHECK(release_null_message == MPMC_SHM_INVALID);
+  CHECK(release_foreign_message == MPMC_SHM_INVALID);
+  CHECK(release_null_owner == MPMC_SHM_INVALID);
+
+  mpmc_shm_close(channel);
+  (void)mpmc_shm_remove(name, NULL);
+}
+
+static void test_hot_path_invalid_requeue(void) {
+  /* Arrange */
+  char name[TEST_NAME_BYTES];
+  mpmc_shm *channel =
+      open_hot_path_channel("hot-invalid-requeue", name, sizeof(name));
+  if (channel == NULL) {
+    return;
+  }
+  mpmc_shm_message message = {0};
+  mpmc_shm_message foreign_message = {
+      .owner = channel, .slot = TEST_GEOMETRY_SLOTS, .len = 0, .data = NULL};
+  mpmc_shm_message null_owner_message = {
+      .owner = NULL, .slot = 0, .len = 0, .data = NULL};
+  mpmc_shm_message oversize_message = {.owner = channel,
+                                       .slot = 0,
+                                       .len = TEST_GEOMETRY_PAYLOAD + 1,
+                                       .data = NULL};
+
+  /* Act */
+  const mpmc_shm_status requeue_null_channel = mpmc_shm_requeue(NULL, &message);
+  const mpmc_shm_status requeue_null_message = mpmc_shm_requeue(channel, NULL);
+  const mpmc_shm_status requeue_foreign_message =
+      mpmc_shm_requeue(channel, &foreign_message);
+  const mpmc_shm_status requeue_null_owner =
+      mpmc_shm_requeue(channel, &null_owner_message);
+  const mpmc_shm_status requeue_oversize =
+      mpmc_shm_requeue(channel, &oversize_message);
+
+  /* Assert */
+  CHECK(requeue_null_channel == MPMC_SHM_INVALID);
+  CHECK(requeue_null_message == MPMC_SHM_INVALID);
+  CHECK(requeue_foreign_message == MPMC_SHM_INVALID);
+  CHECK(requeue_null_owner == MPMC_SHM_INVALID);
+  CHECK(requeue_oversize == MPMC_SHM_CORRUPT);
+
+  mpmc_shm_close(channel);
+  (void)mpmc_shm_remove(name, NULL);
+}
+
+static void test_hot_path_null_accessors(void) {
+  /* Act */
+  const uint64_t null_capacity = mpmc_shm_capacity(NULL);
+  const uint64_t null_slot_size = mpmc_shm_slot_size(NULL);
+  const mpmc_shm_nonce null_generation = mpmc_shm_generation(NULL);
+
+  /* Assert */
+  CHECK(null_capacity == 0);
+  CHECK(null_slot_size == 0);
+  CHECK(null_generation.lo == 0);
+  CHECK(null_generation.hi == 0);
+}
+
+static void test_hot_path_exhausted_producer(void) {
+  /* Arrange */
+  char name[TEST_NAME_BYTES];
+  mpmc_shm *channel =
+      open_hot_path_channel("hot-exhausted-send", name, sizeof(name));
+  if (channel == NULL) {
+    return;
+  }
+  void *buffer = NULL;
+  uint64_t capacity = 0;
+  mpmc_shm_ticket reserve_ticket = {0};
+  mpmc_shm_ticket publish_ticket = {.owner = channel, .slot = 0};
+  mpmc_shm_ticket cancel_ticket = {.owner = channel, .slot = 0};
+  char payload[TEST_GEOMETRY_PAYLOAD];
+
+  /* Act */
+  mpmc_shm_test_exhaust_data_queue(channel);
+  const mpmc_shm_status reserve_status =
+      mpmc_shm_try_reserve(channel, &buffer, &capacity, &reserve_ticket);
+  const mpmc_shm_status send_status =
+      mpmc_shm_send(channel, payload, sizeof(payload));
+  const mpmc_shm_status publish_status =
+      mpmc_shm_publish(channel, &publish_ticket, 0);
+  const mpmc_shm_status cancel_status =
+      mpmc_shm_cancel(channel, &cancel_ticket);
+
+  /* Assert */
+  CHECK(reserve_status == MPMC_SHM_EXHAUSTED);
+  CHECK(send_status == MPMC_SHM_EXHAUSTED);
+  CHECK(publish_status == MPMC_SHM_EXHAUSTED);
+  CHECK(cancel_status == MPMC_SHM_EXHAUSTED);
+
+  mpmc_shm_close(channel);
+  (void)mpmc_shm_remove(name, NULL);
+}
+
+static void test_hot_path_exhausted_consumer(void) {
+  /* Arrange */
+  char name[TEST_NAME_BYTES];
+  mpmc_shm *channel =
+      open_hot_path_channel("hot-exhausted-recv", name, sizeof(name));
+  if (channel == NULL) {
+    return;
+  }
+  mpmc_shm_message message = {0};
+  mpmc_shm_message requeue_message = {
+      .owner = channel, .slot = 0, .len = 0, .data = NULL};
+  char payload[TEST_GEOMETRY_PAYLOAD];
+
+  /* Act */
+  mpmc_shm_test_exhaust_data_queue(channel);
+  const mpmc_shm_status recv_status = mpmc_shm_try_recv(channel, &message);
+  const mpmc_shm_status requeue_status =
+      mpmc_shm_requeue(channel, &requeue_message);
+  mpmc_shm_test_restore_limits(channel);
+  const mpmc_shm_status restored_send =
+      mpmc_shm_send(channel, payload, sizeof(payload));
+  mpmc_shm_message restored_message = {0};
+  const mpmc_shm_status restored_recv =
+      mpmc_shm_try_recv(channel, &restored_message);
+
+  /* Assert */
+  CHECK(recv_status == MPMC_SHM_EXHAUSTED);
+  CHECK(requeue_status == MPMC_SHM_EXHAUSTED);
+  CHECK(restored_send == MPMC_SHM_OK);
+  CHECK(restored_recv == MPMC_SHM_OK);
+
+  if (restored_recv == MPMC_SHM_OK) {
+    (void)mpmc_shm_release(channel, &restored_message);
+  }
+  mpmc_shm_close(channel);
+  (void)mpmc_shm_remove(name, NULL);
+}
+
+static int probe_forked_hot_path(mpmc_shm *channel) {
+  mpmc_shm_ticket ticket = {.owner = channel, .slot = 0};
+  mpmc_shm_message message = {
+      .owner = channel, .slot = 0, .len = 0, .data = NULL};
+  void *buffer = NULL;
+  uint64_t capacity = 0;
+  mpmc_shm_ticket reserve_ticket = {0};
+  const mpmc_shm_status send_status = mpmc_shm_send(channel, "x", 1);
+  const mpmc_shm_status reserve_status =
+      mpmc_shm_try_reserve(channel, &buffer, &capacity, &reserve_ticket);
+  const mpmc_shm_status publish_status = mpmc_shm_publish(channel, &ticket, 0);
+  const mpmc_shm_status cancel_status = mpmc_shm_cancel(channel, &ticket);
+  const mpmc_shm_status recv_status = mpmc_shm_try_recv(channel, &message);
+  const mpmc_shm_status release_status = mpmc_shm_release(channel, &message);
+  const mpmc_shm_status requeue_status = mpmc_shm_requeue(channel, &message);
+  return send_status == MPMC_SHM_FORKED && reserve_status == MPMC_SHM_FORKED &&
+         publish_status == MPMC_SHM_FORKED &&
+         cancel_status == MPMC_SHM_FORKED && recv_status == MPMC_SHM_FORKED &&
+         release_status == MPMC_SHM_FORKED && requeue_status == MPMC_SHM_FORKED;
+}
+
+static void test_forked_hot_path_guards(void) {
+  /* Arrange */
+  char name[TEST_NAME_BYTES];
+  mpmc_test_name(name, sizeof(name), "shm-core", "hot-forked");
+  mpmc_shm_config cfg = mpmc_test_config(
+      (mpmc_test_geometry){TEST_GEOMETRY_SLOTS, TEST_GEOMETRY_PAYLOAD});
+  mpmc_shm_status err = MPMC_SHM_OK;
+  mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
+  if (channel == NULL) {
+    CHECK(channel != NULL);
+    return;
+  }
+
+  /* Act */
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
+  const pid_t pid = fork();
+  const int forked = pid >= 0;
+  if (forked && pid == 0) {
+    /* A normal exit flushes the child's profile so the covered FORKED arms
+     * are visible to the coverage lane; only the crash tests use _exit. */
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): the forked child is single-threaded and must run normal exit to flush its coverage profile
+    exit(probe_forked_hot_path(channel) ? 0 : 1);
+  }
+  int child_status = 0;
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
+  const pid_t waited = forked ? waitpid(pid, &child_status, 0) : -1;
+  const int child_ok =
+      forked &&
+      // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/wait.h> to WIFEXITED or WEXITSTATUS
+      WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0;
+
+  /* Assert */
+  CHECK(forked);
+  CHECK(waited == pid);
+  CHECK(child_ok);
+
+  mpmc_shm_close(channel);
+  (void)mpmc_shm_remove(name, NULL);
+}
+
+static void test_hook_guard_null_channel(void) {
+  /* Arrange */
+  char name[TEST_NAME_BYTES];
+  mpmc_shm *channel =
+      open_hot_path_channel("hook-guard-null", name, sizeof(name));
+  if (channel == NULL) {
+    return;
+  }
+  char internal[TEST_INTERNAL_BYTES];
+
+  /* Act */
+  const uint64_t null_base = mpmc_shm_test_mapping_base(NULL);
+  const uint64_t null_bytes = mpmc_shm_test_mapping_bytes(NULL);
+  const int null_inject = mpmc_shm_test_inject_descriptor(NULL, 0);
+  const mpmc_shm_status null_name =
+      mpmc_shm_test_internal_name(NULL, internal, sizeof(internal));
+  mpmc_shm_test_corrupt_prefix(NULL);
+  mpmc_shm_test_set_kernel_abi(NULL, 0);
+  mpmc_shm_test_set_kernel_abi64(NULL, 0);
+  mpmc_shm_test_set_crash_point(MPMC_SHM_TEST_CRASH_NONE);
+  mpmc_shm_test_exhaust_data_queue(NULL);
+  mpmc_shm_test_restore_limits(NULL);
+  mpmc_shm_test_reset_release_attempts();
+  const uint64_t reset_attempts = mpmc_shm_test_release_attempts();
+
+  /* Assert */
+  CHECK(null_base == 0);
+  CHECK(null_bytes == 0);
+  CHECK(null_inject == -1);
+  CHECK(null_name == MPMC_SHM_INVALID_NAME);
+  CHECK(reset_attempts == 0);
+
+  mpmc_shm_close(channel);
+  (void)mpmc_shm_remove(name, NULL);
+}
+
+static void test_hook_guard_name_edges(void) {
+  /* Arrange */
+  char name[TEST_NAME_BYTES];
+  mpmc_test_name(name, sizeof(name), "shm-core", "hook-name");
+  char internal[TEST_INTERNAL_BYTES];
+
+  /* Act */
+  const mpmc_shm_status bad_name =
+      mpmc_shm_test_internal_name("bad/name", internal, sizeof(internal));
+  const mpmc_shm_status null_out =
+      mpmc_shm_test_internal_name(name, NULL, sizeof(internal));
+  const mpmc_shm_status small_out =
+      mpmc_shm_test_internal_name(name, internal, sizeof(internal) - 1);
+  const mpmc_shm_status valid_name = mpmc_shm_test_validate_name(name);
+  const mpmc_shm_status invalid_name = mpmc_shm_test_validate_name("bad/name");
+
+  /* Assert */
+  CHECK(bad_name == MPMC_SHM_INVALID_NAME);
+  CHECK(null_out == MPMC_SHM_INVALID);
+  CHECK(small_out == MPMC_SHM_INVALID);
+  CHECK(valid_name == MPMC_SHM_OK);
+  CHECK(invalid_name == MPMC_SHM_INVALID_NAME);
+}
+
+static void test_hook_guard_sidecar_paths(void) {
+  /* Arrange */
+  char name[TEST_NAME_BYTES];
+  mpmc_shm *channel =
+      open_hot_path_channel("hook-guard-sidecar", name, sizeof(name));
+  if (channel == NULL) {
+    return;
+  }
+  char sidecar_dir[TEST_PATH_BYTES];
+  char sidecar_lock[TEST_NAME_BYTES];
+  char sidecar_live[TEST_NAME_BYTES];
+  const size_t dir_bytes = sizeof(sidecar_dir);
+  const size_t lock_bytes = sizeof(sidecar_lock);
+  const size_t live_bytes = sizeof(sidecar_live);
+
+  /* Act */
+  const mpmc_shm_status null_channel =
+      mpmc_shm_test_sidecar_paths(NULL, sidecar_dir, dir_bytes, sidecar_lock,
+                                  lock_bytes, sidecar_live, live_bytes);
+  const mpmc_shm_status null_dir =
+      mpmc_shm_test_sidecar_paths(channel, NULL, dir_bytes, sidecar_lock,
+                                  lock_bytes, sidecar_live, live_bytes);
+  const mpmc_shm_status null_lock =
+      mpmc_shm_test_sidecar_paths(channel, sidecar_dir, dir_bytes, NULL,
+                                  lock_bytes, sidecar_live, live_bytes);
+  const mpmc_shm_status null_live =
+      mpmc_shm_test_sidecar_paths(channel, sidecar_dir, dir_bytes, sidecar_lock,
+                                  lock_bytes, NULL, live_bytes);
+  const mpmc_shm_status small_dir =
+      mpmc_shm_test_sidecar_paths(channel, sidecar_dir, 0, sidecar_lock,
+                                  lock_bytes, sidecar_live, live_bytes);
+  const mpmc_shm_status small_lock =
+      mpmc_shm_test_sidecar_paths(channel, sidecar_dir, dir_bytes, sidecar_lock,
+                                  0, sidecar_live, live_bytes);
+  const mpmc_shm_status small_live =
+      mpmc_shm_test_sidecar_paths(channel, sidecar_dir, dir_bytes, sidecar_lock,
+                                  lock_bytes, sidecar_live, 0);
+
+  /* Assert */
+  CHECK(null_channel == MPMC_SHM_INVALID);
+  CHECK(null_dir == MPMC_SHM_INVALID);
+  CHECK(null_lock == MPMC_SHM_INVALID);
+  CHECK(null_live == MPMC_SHM_INVALID);
+  CHECK(small_dir == MPMC_SHM_INVALID);
+  CHECK(small_lock == MPMC_SHM_INVALID);
+  CHECK(small_live == MPMC_SHM_INVALID);
+
+  mpmc_shm_close(channel);
+  (void)mpmc_shm_remove(name, NULL);
+}
+
+static void test_release_attempt_counter(void) {
+  /* Arrange */
+  char name[TEST_NAME_BYTES];
+  mpmc_test_name(name, sizeof(name), "shm-core", "release-count");
+  mpmc_shm_config cfg = mpmc_test_config(
+      (mpmc_test_geometry){TEST_GEOMETRY_SLOTS, TEST_GEOMETRY_PAYLOAD});
+  mpmc_shm_status err = MPMC_SHM_OK;
+  mpmc_shm *channel = mpmc_shm_connect(name, &cfg, &err);
+  CHECK(channel != NULL);
+  if (channel == NULL) {
+    return;
+  }
+  char payload[TEST_GEOMETRY_PAYLOAD] = {0};
+  mpmc_shm_message message = {0};
+  mpmc_shm_test_reset_release_attempts();
+  const mpmc_shm_status sent = mpmc_shm_send(channel, payload, sizeof(payload));
+  const mpmc_shm_status received = mpmc_shm_try_recv(channel, &message);
+  const uint64_t before_release = mpmc_shm_test_release_attempts();
+
+  /* Act */
+  const mpmc_shm_status released = mpmc_shm_release(channel, &message);
+  const uint64_t after_release = mpmc_shm_test_release_attempts();
+
+  /* Assert */
+  CHECK(sent == MPMC_SHM_OK);
+  CHECK(received == MPMC_SHM_OK);
+  CHECK(before_release == 0);
+  CHECK(released == MPMC_SHM_OK);
+  CHECK(after_release == 1);
+
+  mpmc_shm_test_reset_release_attempts();
+  mpmc_shm_close(channel);
+  (void)mpmc_shm_remove(name, NULL);
+}
+
 int main(void) {
   test_layout_golden();
   test_two_mappings();
@@ -1388,6 +1886,19 @@ int main(void) {
   test_allocation_rollback();
   test_abi_gate();
   test_kernel_abi_compatibility_vector();
+  test_strerror_table();
+  test_hot_path_invalid_send_reserve();
+  test_hot_path_invalid_publish_cancel();
+  test_hot_path_invalid_receive_release();
+  test_hot_path_invalid_requeue();
+  test_hot_path_null_accessors();
+  test_hot_path_exhausted_producer();
+  test_hot_path_exhausted_consumer();
+  test_forked_hot_path_guards();
+  test_hook_guard_null_channel();
+  test_hook_guard_name_edges();
+  test_hook_guard_sidecar_paths();
+  test_release_attempt_counter();
   if (failures != 0) {
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "%d shm core failure(s)\n", failures);
