@@ -111,6 +111,8 @@ The current gap set declares the complete extent of all six measured
 first-party C files: `mpmc.h`, `detail/atomics.h`, `detail/impl.h`, `shm.h`,
 `src/mpmc.c`, and `src/mpmc_shm.c`. Every reviewed suppression has one exact
 matching `path:line-line` record; every other line is in a complement range.
+Within `src/mpmc_shm.c`, the per-line records span 478-2555; the public hot
+path contributes only 3470, 3575, and 3582-3584.
 The suppression records cover the unflushed crash-hook `_exit` path, dead
 arithmetic and extent guards on the validated geometry, unreachable
 wider-uid/`SIZE_MAX`/defensive-pop arms, the concurrent retired-handle
