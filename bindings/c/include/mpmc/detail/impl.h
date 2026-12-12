@@ -259,9 +259,10 @@ static inline const mpmc_slot *mpmc_slots_const(const mpmc_queue *queue) {
 /* A live queue handle.  The magic check rejects NULL and a handle whose
  * magic no longer matches; destroyed/stale handles are outside the lifetime
  * contract, so this is not a use-after-free protection. */
+// clang-format off: the reasoned trailing NOLINT exceeds the 80-column limit
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 static inline int mpmc_valid(const mpmc_queue *queue) {
-  if (queue == NULL) { // NOLINT(modernize-use-nullptr,hicpp-use-nullptr)
+  if (queue == NULL) { // NOLINT(modernize-use-nullptr,hicpp-use-nullptr): NULL is the C11 spelling
     return 0;
   }
   return (queue->magic == MPMC_MAGIC && queue->version == MPMC_VERSION &&
@@ -269,6 +270,7 @@ static inline int mpmc_valid(const mpmc_queue *queue) {
              ? 1
              : 0;
 }
+// clang-format on
 
 /*
  * Number of bytes needed by an in-place queue with `capacity` slots,
@@ -402,25 +404,25 @@ static inline void mpmc_publish_in_place(mpmc_queue *queue) {
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 static inline mpmc_queue *mpmc_new(mpmc_new_geometry geometry) {
   if (geometry.capacity < 2 || geometry.capacity > MPMC_MAX_CAPACITY) {
-    return NULL; // NOLINT(modernize-use-nullptr,hicpp-use-nullptr)
+    return NULL; // NOLINT(modernize-use-nullptr,hicpp-use-nullptr): NULL is the C11 spelling
   }
   if ((geometry.capacity & (geometry.capacity - 1)) != 0) {
-    return NULL; // NOLINT(modernize-use-nullptr,hicpp-use-nullptr)
+    return NULL; // NOLINT(modernize-use-nullptr,hicpp-use-nullptr): NULL is the C11 spelling
   }
   const uint64_t max_limit = (UINT64_C(1) << 63U) - geometry.capacity;
   if (geometry.limit == 0 || geometry.limit > max_limit) {
-    return NULL; // NOLINT(modernize-use-nullptr,hicpp-use-nullptr)
+    return NULL; // NOLINT(modernize-use-nullptr,hicpp-use-nullptr): NULL is the C11 spelling
   }
   if (mpmc_cell_lock_free() == 0) {
-    return NULL; // NOLINT(modernize-use-nullptr,hicpp-use-nullptr)
+    return NULL; // NOLINT(modernize-use-nullptr,hicpp-use-nullptr): NULL is the C11 spelling
   }
   const size_t bytes = mpmc_queue_bytes(geometry.capacity);
   if (bytes == 0) {
-    return NULL; // NOLINT(modernize-use-nullptr,hicpp-use-nullptr)
+    return NULL; // NOLINT(modernize-use-nullptr,hicpp-use-nullptr): NULL is the C11 spelling
   }
   void *memory = MPMC_ALIGNED_ALLOC(128, bytes); // NOLINT(cppcoreguidelines-owning-memory): C ABI allocator; C11 has no RAII
-  if (memory == NULL) { // NOLINT(modernize-use-nullptr,hicpp-use-nullptr)
-    return NULL;        // NOLINT(modernize-use-nullptr,hicpp-use-nullptr)
+  if (memory == NULL) { // NOLINT(modernize-use-nullptr,hicpp-use-nullptr): NULL is the C11 spelling
+    return NULL;        // NOLINT(modernize-use-nullptr,hicpp-use-nullptr): NULL is the C11 spelling
   }
   mpmc_queue *queue = (mpmc_queue *)memory; // NOLINT(hicpp-use-auto,modernize-use-auto,cppcoreguidelines-pro-type-cstyle-cast,google-readability-casting): C11 has neither auto nor static_cast
   mpmc_init_geometry init_geometry = {0, 0, 0};
@@ -429,14 +431,14 @@ static inline mpmc_queue *mpmc_new(mpmc_new_geometry geometry) {
   init_geometry.limit = geometry.limit;
   if (mpmc_init_in_place(queue, init_geometry) == 0) {
     MPMC_FREE(memory); // NOLINT(cppcoreguidelines-no-malloc,hicpp-no-malloc,cppcoreguidelines-owning-memory): C ABI allocator; C11 has no RAII
-    return NULL;       // NOLINT(modernize-use-nullptr,hicpp-use-nullptr)
+    return NULL;       // NOLINT(modernize-use-nullptr,hicpp-use-nullptr): NULL is the C11 spelling
   }
   mpmc_publish_in_place(queue);
   return queue;
 }
 
 static inline void mpmc_free(mpmc_queue *queue) {
-  if (queue == NULL) { // NOLINT(modernize-use-nullptr,hicpp-use-nullptr)
+  if (queue == NULL) { // NOLINT(modernize-use-nullptr,hicpp-use-nullptr): NULL is the C11 spelling
     return;
   }
   queue->magic = 0;

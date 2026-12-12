@@ -661,10 +661,14 @@ The remaining exceptions are proved false positives, not style choices:
   (`using`, trailing return types, `nullptr`, `auto`, `(void)` parameter
   lists, C-style casts, and the `<stddef.h>`/`<stdint.h>` spellings required by
   C11) and for public constants that downstream C code may use in `#if`. There
-  is no header-wide `NOLINTBEGIN`/`NOLINTEND` region: each annotated site names
-  the exact check and the C11 constraint that makes the rewrite impossible. The
-  installed C consumer compiles the same tokens as C11, so those rewrites
-  cannot be applied to the file.
+  is no header-wide `NOLINTBEGIN`/`NOLINTEND` region: every directive is
+  line-local and names its exact checks, and each C++-only rewrite site states
+  the C11 constraint in the directive or an adjacent comment. The
+  analyzer-suppression scan enforces that line-local, exact-check shape but not
+  the reason text, and `require_no_c_suppressions` in `tools/coverage.sh` only
+  fails when `tools/coverage/suppressions.txt` exists, so neither guard
+  substitutes for review. The installed C consumer compiles the same tokens as
+  C11, so those rewrites cannot be applied to the file.
 - `MPMC_LIMIT_SHIFT`, `MPMC_SHM_DESCRIPTOR_SLOT_BITS`, and the example's
   `FLAG_LAST` stay macros: they participate in bitwise and shift expressions
   whose result type depends on the macro's unsigned type, and a C enum constant
