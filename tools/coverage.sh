@@ -71,6 +71,17 @@ require_command() {
   command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"
 }
 
+# R-0020: a coverage suppression is prohibited.  Any suppression file, even an
+# empty or stale one, fails the lane closed so a future record cannot be added
+# silently.  The root is a parameter so the selftest can exercise the check in
+# a temporary tree.
+require_no_c_suppressions() {
+  local suppressions_root=$1
+  if [[ -e $suppressions_root/tools/coverage/suppressions.txt ]]; then
+    die "c: tools/coverage/suppressions.txt must not exist; C coverage suppressions are prohibited; delete the file and cover every line and branch"
+  fi
+}
+
 clean_dir() {
   rm -rf "${out:?}/$1"
   mkdir -p "$out/$1"
@@ -291,12 +302,7 @@ c_case() {
 
 run_c() {
   resolve_llvm
-  # R-0020: a coverage suppression is prohibited.  Any suppression file, even
-  # an empty or stale one, fails the lane closed so a future record cannot be
-  # added silently.
-  if [[ -e $root/tools/coverage/suppressions.txt ]]; then
-    die "c: tools/coverage/suppressions.txt must not exist; C coverage suppressions are prohibited; delete the file and cover every line and branch"
-  fi
+  require_no_c_suppressions "$root"
   clean_dir c
   mkdir -p "$out/c/bin" "$out/c/profraw" "$out/c/lcov"
   local name mode sources arguments extra
@@ -702,6 +708,22 @@ selftest() {
     die "selftest: an uncovered branch passed the 100% branch threshold"
   fi
   log "selftest: uncovered branch failed as expected"
+  # R-0020: the C lane must fail closed while a suppression file exists.  A
+  # temporary root proves the check itself cannot be removed silently.
+  local suppression_root="$dir/suppression-root"
+  mkdir -p "$suppression_root/tools/coverage"
+  : >"$suppression_root/tools/coverage/suppressions.txt"
+  local suppression_status=0
+  local suppression_output
+  suppression_output=$(require_no_c_suppressions "$suppression_root" 2>&1) ||
+    suppression_status=$?
+  if ((suppression_status == 0)); then
+    die "selftest: a suppressions.txt file passed the C fail-closed check"
+  fi
+  if [[ $suppression_output != *"tools/coverage/suppressions.txt must not exist"* ]]; then
+    die "selftest: the C fail-closed check did not name the suppression file: $suppression_output"
+  fi
+  log "selftest: C coverage suppression file failed closed as expected"
   "$python_bin" "$summary_tool" --label selftest --root "$root" \
     --lcov "$dir/lcov/full.info" \
     --include '^tools/coverage/selftest/' \

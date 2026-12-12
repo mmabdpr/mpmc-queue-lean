@@ -251,8 +251,8 @@ static inline mpmc_slot *mpmc_slots(mpmc_queue *queue) {
 
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 static inline const mpmc_slot *mpmc_slots_const(const mpmc_queue *queue) {
-  const uint8_t *base = (const uint8_t *)queue;         // NOLINT(*cast*)
-  return (const mpmc_slot *)(base + MPMC_HEADER_BYTES); // NOLINT(*cast*)
+  const uint8_t *base = (const uint8_t *)queue;
+  return (const mpmc_slot *)(base + MPMC_HEADER_BYTES);
 }
 #endif
 
@@ -398,6 +398,7 @@ static inline void mpmc_publish_in_place(mpmc_queue *queue) {
  * invalid geometry, a platform without lock-free 16-byte atomics, or
  * allocation failure.
  */
+// clang-format off: exact line-local NOLINTs exceed the 80-column limit
 // NOLINTNEXTLINE(modernize-use-trailing-return-type): C11 declaration
 static inline mpmc_queue *mpmc_new(mpmc_new_geometry geometry) {
   if (geometry.capacity < 2 || geometry.capacity > MPMC_MAX_CAPACITY) {
@@ -417,17 +418,17 @@ static inline mpmc_queue *mpmc_new(mpmc_new_geometry geometry) {
   if (bytes == 0) {
     return NULL; // NOLINT(modernize-use-nullptr,hicpp-use-nullptr)
   }
-  void *memory = MPMC_ALIGNED_ALLOC(128, bytes); // NOLINT(*malloc*,*owning*)
+  void *memory = MPMC_ALIGNED_ALLOC(128, bytes); // NOLINT(cppcoreguidelines-owning-memory): C ABI allocator; C11 has no RAII
   if (memory == NULL) { // NOLINT(modernize-use-nullptr,hicpp-use-nullptr)
     return NULL;        // NOLINT(modernize-use-nullptr,hicpp-use-nullptr)
   }
-  mpmc_queue *queue = (mpmc_queue *)memory; // NOLINT(*cast*,*use-auto)
+  mpmc_queue *queue = (mpmc_queue *)memory; // NOLINT(hicpp-use-auto,modernize-use-auto,cppcoreguidelines-pro-type-cstyle-cast,google-readability-casting): C11 has neither auto nor static_cast
   mpmc_init_geometry init_geometry = {0, 0, 0};
   init_geometry.capacity = geometry.capacity;
   init_geometry.mask = geometry.capacity - 1;
   init_geometry.limit = geometry.limit;
   if (mpmc_init_in_place(queue, init_geometry) == 0) {
-    MPMC_FREE(memory); // NOLINT(*malloc*,*owning*)
+    MPMC_FREE(memory); // NOLINT(cppcoreguidelines-no-malloc,hicpp-no-malloc,cppcoreguidelines-owning-memory): C ABI allocator; C11 has no RAII
     return NULL;       // NOLINT(modernize-use-nullptr,hicpp-use-nullptr)
   }
   mpmc_publish_in_place(queue);
@@ -439,8 +440,9 @@ static inline void mpmc_free(mpmc_queue *queue) {
     return;
   }
   queue->magic = 0;
-  MPMC_FREE(queue); // NOLINT(*malloc*,*owning*)
+  MPMC_FREE(queue); // NOLINT(cppcoreguidelines-no-malloc,hicpp-no-malloc,cppcoreguidelines-owning-memory): C ABI allocator; C11 has no RAII
 }
+// clang-format on
 
 /*
  * Approximate number of published-but-unconsumed values.  The two cursor
