@@ -132,21 +132,40 @@ To write formatter changes locally, run `lake exe lean-fmt format` and
   analyzes the baseline actions only, not the separate `arm64-lse` Bazel
   configuration. The hosted `Quality (source and config, Linux arm64)` job
   remains authoritative for those differences.
-- `tools/quality/linux_run.sh` builds and executes every C and C++ test
-  target in the same pinned `gcc:13` image under linux/amd64. It reuses the
+- `tools/quality/linux_run.sh` builds and executes the C and C++ test
+  targets in the same pinned `gcc:13` image under linux/amd64. It reuses the
   multi-arch index and per-arch config pins, runs with `--network=none`, and
   mounts the source tree read-only. On an arm64 host with amd64 emulation it
   executes the pinned amd64 manifest and verifies `uname -m` is `x86_64`
-  before running any case.
+  before running any case. The lane requires a Git checkout on the host: the
+  read-only container mount carries no Git metadata, so the host enumerates
+  the tracked test translation units with `git ls-files` and passes them in.
+- The inventory covers every tracked test translation unit in
+  `bindings/c/tests` and `bindings/cpp/tests` with a first-party C/C++
+  extension (`.c`, `.cc`, `.cpp`, `.cxx`), and requires each one to be
+  classified by the case table. An unclassified or renamed source in those
+  trees, an untracked C/C++ test source there, or an empty inventory fails
+  closed. The `examples/c` and `bench` `cc_test` translation units are
+  compiled by the hosted GCC 13 job and run by the Bazel test matrix, but
+  this execution lane does not classify them.
 - The test translation units compile with the hosted strict warning surface:
   `-Werror` plus the `STRICT_COPTS` set from `bindings/c/copts.bzl`
   (`-Wshadow`, `-Wundef`, `-Wcast-qual`, `-Wformat=2`,
   `-Wimplicit-fallthrough`, `-Wdouble-promotion`) on top of
   `-Wall -Wextra -Wpedantic`. A local that shadows a file-scope typedef is
-  therefore a hard error locally, as it is in the hosted GCC 13 job. Every
-  tracked test translation unit must be classified by the case table; an
-  unclassified source or an empty inventory fails closed, and the arm64-only
-  LSE gate is the one explicitly named amd64 exception.
+  therefore a hard error locally, as it is in the hosted GCC 13 job.
+- The one classification exception is the arm64-only LSE gate. On linux/amd64
+  its Bazel target is incompatible: the fail-closed seam and the LSE
+  instructions are arm64-only. On linux/arm64 GCC 13 rejects the
+  shared-memory atomics by design, so this GCC lane cannot build the gate (or
+  the shared-memory cases it links); the hosted Linux arm64 Clang job compiles
+  and runs `//bindings/c/tests:lse_gate` and is the proof for that direction.
+  The skip message names the target architecture and the matching reason.
+- The gate wires only the linux/amd64 run. `MPMC_LINUX_RUN_ARCH=arm64` selects
+  the pinned arm64 image on an arm64 host, but aarch64 GCC 13 rejects the
+  Clang-only shared-memory translation units, so that path does not complete;
+  the hosted arm64 Clang jobs remain authoritative for linux/arm64 test
+  execution.
 - On a host whose architecture differs from linux/amd64 and whose runtime has
   no amd64 emulation, the pinned image cannot start at all and the runtime
   reports an exec-format or platform-mismatch error. The lane then prints a

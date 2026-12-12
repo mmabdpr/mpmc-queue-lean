@@ -16,9 +16,12 @@
 # `--define=mpmc_strict_warnings=1`, including `-Wshadow` and `-Wundef`.  A
 # local that shadows a file-scope typedef is therefore a hard error here, as
 # it is in the hosted `C/C++ Linux x86_64 GCC 13` job.  Every tracked test
-# translation unit must appear in the case table; a new or renamed test source
-# fails the lane instead of silently escaping the warnings.  The arm64-only
-# LSE gate is the one explicitly classified exception on this amd64 lane.
+# translation unit under `bindings/c/tests` and `bindings/cpp/tests` must
+# appear in the case table, whatever its first-party extension (`.c`, `.cc`,
+# `.cpp`, `.cxx`); a new, renamed, or untracked test source fails the lane
+# instead of silently escaping the warnings.  The host derives that inventory
+# with `git ls-files`, so this lane needs a Git checkout.  The arm64-only LSE
+# gate is the one named exception, with an architecture-specific reason.
 #
 # The image is pinned by the immutable multi-arch index digest and the
 # per-architecture manifest and config digests, exactly as the GCC compile
@@ -82,8 +85,8 @@ skip_no_emulation() {
   if [[ -n $detail ]]; then
     printf '%s\n' "$detail" | tail -n 20 >&2
   fi
-  printf 'linux_run: SKIP (77): the C/C++ test lane did NOT run because linux/%s cannot be executed on this %s host; the hosted Quality (source and config, Linux x86_64) job remains the proof for test execution.\n' \
-    "$target_arch" "$host_arch" >&2
+  printf 'linux_run: SKIP (77): the C/C++ test lane did NOT run because linux/%s cannot be executed on this %s host; the hosted %s job remains the proof for test execution.\n' \
+    "$target_arch" "$host_arch" "$hosted_quality_job" >&2
   exit "$skip_status"
 }
 
@@ -349,9 +352,26 @@ EOF
   done
 
   # Fail closed on an unclassified test translation unit.  The arm64-only LSE
-  # gate is the one named exception on this linux/amd64 lane; a new or renamed
-  # test source must join the case table instead of silently escaping the
-  # strict warning surface.
+  # gate is the one named exception; its reason is architecture-specific, so a
+  # linux/amd64 run never claims to have judged an arm64 build.  Every other
+  # tracked test source must join the case table instead of silently escaping
+  # the strict warning surface.
+  local lane_arch=amd64
+  if [[ $machine == aarch64 ]]; then
+    lane_arch=arm64
+  fi
+  local lse_gate_tu=bindings/c/tests/test_lse_gate.c
+  local lse_gate_skip_reason
+  case "$machine" in
+    x86_64)
+      lse_gate_skip_reason='arm64-only Bazel target is incompatible on linux/amd64, which has no LSE fail-closed seam'
+      ;;
+    aarch64)
+      lse_gate_skip_reason='the gate links the shared-memory atomics that aarch64 GCC rejects by design (Clang-only); the hosted Linux arm64 Clang job is the proof'
+      ;;
+    *) fail "unexpected in-container architecture $machine" ;;
+  esac
+
   local test_tu matched
   for test_tu in "${tracked_test_tus[@]}"; do
     matched=0
@@ -361,8 +381,11 @@ EOF
         break
       fi
     done
-    if ((matched == 0)) && [[ $test_tu != bindings/c/tests/test_lse_gate.c ]]; then
-      fail "tracked test translation unit $test_tu is not classified by the linux/amd64 case table"
+    if ((matched == 0)) && [[ $test_tu == "$lse_gate_tu" ]]; then
+      continue
+    fi
+    if ((matched == 0)); then
+      fail "tracked test translation unit $test_tu is not classified by the linux/$lane_arch case table"
     fi
   done
   for source in "${case_sources[@]}"; do
@@ -384,9 +407,12 @@ EOF
     run_c_case "$name" "$mode" "$sources" "$arguments" "$extra"
   done
 
-  # The LSE fail-closed test is an arm64-only Bazel target; this lane runs
-  # linux/amd64, where Bazel marks it incompatible and skips it.
-  printf 'linux_run: lse_gate: skipped (arm64-only Bazel target)\n'
+  # The LSE fail-closed test is an arm64-only Bazel target.  This GCC lane
+  # builds neither path for it: linux/amd64 cannot execute the arm64 seam, and
+  # aarch64 GCC cannot compile the Clang-only shared-memory atomics it links.
+  # The reason names the actual target architecture instead of assuming amd64.
+  printf 'linux_run: lse_gate: skipped on linux/%s (%s)\n' \
+    "$lane_arch" "$lse_gate_skip_reason"
 
   local cxx_line
   for cxx_line in "${cxx_case_lines[@]}"; do
@@ -430,7 +456,8 @@ normalize_arch() {
 
 # Per-architecture content pins recorded from the same index.  The manifest
 # digest is the single-architecture image manifest; the config digest is the
-# image ID.  Linux/amd64 is the target of this lane.
+# image ID.  linux/amd64 is the default and the path the gate exercises; the
+# arm64 pins are selected with MPMC_LINUX_RUN_ARCH=arm64 on an arm64 host.
 manifest_id_for_arch() {
   case "$1" in
     amd64) printf '%s' 'sha256:00b150bbefd0ec28549738358c0515bf3f672fd4f1da9284e9a9bdd00b356665' ;;
@@ -452,6 +479,10 @@ case "$target_arch" in
   amd64 | arm64) ;;
   *) fail "MPMC_LINUX_RUN_ARCH=$target_arch is not supported; use amd64 or arm64" ;;
 esac
+hosted_quality_job='Quality (source and config, Linux x86_64)'
+if [[ $target_arch == arm64 ]]; then
+  hosted_quality_job='Quality (source and config, Linux arm64)'
+fi
 target_manifest=$(manifest_id_for_arch "$target_arch") ||
   fail "no manifest pin for architecture $target_arch"
 target_config=$(config_id_for_arch "$target_arch") ||
@@ -511,8 +542,8 @@ if select_local_image "$target_ref"; then
   image_ref=$target_ref
 else
   if [[ $target_arch != "$host_arch" ]]; then
-    printf 'linux_run: linux/%s is emulated on this %s host; the amd64 manifest is verified before use\n' \
-      "$target_arch" "$host_arch"
+    printf 'linux_run: linux/%s is emulated on this %s host; the %s manifest is verified before use\n' \
+      "$target_arch" "$host_arch" "$target_arch"
   fi
   printf 'linux_run: pulling %s\n' "$target_ref"
   for attempt in 1 2 3 4 5; do
@@ -616,12 +647,32 @@ printf 'linux_run: executing C/C++ tests in gcc %s on linux/%s (uname -m=%s, ind
 
 # Enumerate the tracked test translation units the container must classify.
 # The read-only source mount carries no Git metadata, so the inventory is
-# computed here and passed through the environment.  A Git failure or an empty
-# list is a hard failure; the container repeats the emptiness check.
-test_tu_inventory=$(git ls-files -- 'bindings/c/tests/*.c' 'bindings/cpp/tests/*.cpp') ||
+# computed here and passed through the environment; the lane therefore needs a
+# Git checkout on the host.  The suffix set matches the first-party C/C++
+# selector in tools/clang_tidy.py (`SOURCE_SUFFIXES`: `.c`, `.cc`, `.cpp`,
+# `.cxx`), so a test translated into any extension the repository recognizes
+# enters the inventory and must be classified.  A Git failure, an empty list,
+# or an untracked test source is a hard failure; the container repeats the
+# emptiness check.
+test_tu_inventory=$(git ls-files -- \
+  'bindings/c/tests/*.c' 'bindings/c/tests/*.cc' \
+  'bindings/c/tests/*.cpp' 'bindings/c/tests/*.cxx' \
+  'bindings/cpp/tests/*.c' 'bindings/cpp/tests/*.cc' \
+  'bindings/cpp/tests/*.cpp' 'bindings/cpp/tests/*.cxx') ||
   fail 'git ls-files failed; refusing to run an incomplete test inventory'
 if [[ -z $test_tu_inventory ]]; then
   fail 'the tracked test-translation-unit inventory is empty'
+fi
+untracked_test_sources=$(git ls-files --others --exclude-standard -- \
+  'bindings/c/tests/*.c' 'bindings/c/tests/*.cc' \
+  'bindings/c/tests/*.cpp' 'bindings/c/tests/*.cxx' \
+  'bindings/cpp/tests/*.c' 'bindings/cpp/tests/*.cc' \
+  'bindings/cpp/tests/*.cpp' 'bindings/cpp/tests/*.cxx') ||
+  fail 'git ls-files failed; refusing to run with an unknown test inventory'
+if [[ -n $untracked_test_sources ]]; then
+  printf 'linux_run: untracked test sources cannot be classified:\n%s\n' \
+    "$untracked_test_sources" >&2
+  fail 'add each new test translation unit to Git and to the case table before running this lane'
 fi
 export MPMC_LINUX_RUN_TEST_TUS="$test_tu_inventory"
 
@@ -639,7 +690,7 @@ if ! "$runtime" run --rm --pull=never \
   --env MPMC_LINUX_RUN_TEST_TUS \
   -v "$root:/src:ro" -w /tmp \
   "$image_ref" bash /src/tools/quality/linux_run.sh --inside-container; then
-  fail 'the linux/amd64 test lane failed; see the failing case above'
+  fail "the linux/$target_arch test lane failed; see the failing case above"
 fi
 
 if [[ $target_arch == "$host_arch" ]]; then
