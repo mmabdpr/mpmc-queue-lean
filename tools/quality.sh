@@ -333,9 +333,14 @@ fi
 # Compiling for Linux is not evidence that a test behaves on Linux.  The
 # regression this lane prevents passed the compilers on every platform and
 # failed only when the binary executed.  A host without podman reports a
-# visible skip (exit 77) instead of passing silently; a present but unusable
-# engine, a changed image, a failed architecture probe, or any failing case is
-# a hard failure, so an unusable runtime can never masquerade as green.
+# visible skip (exit 77) instead of passing silently.  On a host whose
+# architecture differs from linux/amd64, a runtime that cannot start the
+# pinned image at all (exec-format or platform error, i.e. no amd64 emulation)
+# reports a loud, named skip (exit 77) too; the hosted x86_64 Quality job is
+# the proof for that direction.  A present but unusable engine, a changed
+# image, a probe that starts but reports the wrong architecture, or any
+# failing case is a hard failure, so an unusable runtime can never masquerade
+# as green and the lane never falls back to the host architecture.
 printf '== linux amd64 test run\n'
 linux_run_status=0
 linux_run_skipped=0

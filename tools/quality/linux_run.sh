@@ -17,15 +17,20 @@
 # selects that architecture from the index itself.  On an arm64 host the lane
 # pulls the pinned amd64 per-arch manifest (still no `--platform`) and proves
 # the emulated execution by requiring `uname -m` = `x86_64` before any case
-# runs; a runtime or emulation that cannot execute the image is a hard
-# failure, never a silent arm64 run.
+# runs.  When the host architecture differs and the runtime cannot start the
+# pinned image at all because no target-architecture emulation is installed
+# (an exec-format or platform-mismatch error), the lane prints a loud, named
+# `SKIP (77)`; the hosted `Quality (source and config, Linux x86_64)` job is
+# then the proof that the tests execute on linux/amd64.  That skip never falls
+# back to running the host architecture.  A probe that starts but reports an
+# unexpected `uname -m`, a missing explicitly configured runtime, an
+# unreachable engine, a changed image or config, a compiler diagnostic, or a
+# failing test is a hard failure.
 #
 # Execution runs with `--network=none`, the source tree mounted read-only, and
 # a writable /tmp and /dev/shm inside the container.  A host without a
 # container runtime prints a loud, named skip and exits 77; the hosted Linux
-# jobs remain the backstop.  A missing explicitly configured runtime, an
-# unreachable engine, a changed image, failed emulation, a compiler
-# diagnostic, or a failing test is a hard failure.
+# jobs remain the backstop.
 set -euo pipefail
 
 if [[ ${1:-} == --inside-container ]]; then
@@ -53,6 +58,23 @@ skip() {
     'linux_run: SKIP (77): the C/C++ test lane did NOT run because no' \
     'linux_run: container runtime is available; the hosted Linux jobs remain' \
     'linux_run: the backstop for test execution.' >&2
+  exit "$skip_status"
+}
+
+# The host architecture differs from the target and the runtime cannot start
+# the pinned image at all, so no target-architecture emulation is installed.
+# This is the one skip that is not the missing-runtime case: it names the lane
+# and the architecture it could not execute, and it never substitutes a
+# host-architecture run.  The hosted x86_64 Quality job is the proof.
+skip_no_emulation() {
+  local detail=${1:-}
+  printf 'linux_run: linux/%s execution is unavailable on this %s host: the runtime reported an exec-format or platform error, so no %s emulation is available.\n' \
+    "$target_arch" "$host_arch" "$target_arch" >&2
+  if [[ -n $detail ]]; then
+    printf '%s\n' "$detail" | tail -n 20 >&2
+  fi
+  printf 'linux_run: SKIP (77): the C/C++ test lane did NOT run because linux/%s cannot be executed on this %s host; the hosted Quality (source and config, Linux x86_64) job remains the proof for test execution.\n' \
+    "$target_arch" "$host_arch" >&2
   exit "$skip_status"
 }
 
@@ -441,8 +463,45 @@ if ((pulled == 1)) && ((digest_ok == 0)); then
   fail "pulled image does not resolve to the pinned index $gcc_index_digest"
 fi
 
-version=$("$runtime" run --rm --pull=never --network=none \
-  --security-opt label=disable "$image_ref" gcc -dumpfullversion)
+# Run a short probe in the pinned image.  A probe that exits non-zero because
+# the host cannot start the target architecture at all is the no-emulation
+# skip; every other non-zero exit is a hard failure.  A probe that starts but
+# prints the wrong result is rejected by the caller.
+run_probe() {
+  local description=$1
+  local output status=0 err='' err_file combined
+  shift
+  err_file=$(mktemp "${TMPDIR:-/tmp}/linux-run-probe.XXXXXX")
+  output=$("$runtime" run --rm --pull=never --network=none \
+    --security-opt label=disable "$image_ref" "$@" 2>"$err_file") || status=$?
+  err=$(cat "$err_file")
+  rm -f "$err_file"
+  if ((status == 0)); then
+    if [[ -n $err ]]; then
+      printf '%s\n' "$err" >&2
+    fi
+    printf '%s\n' "$output"
+    return 0
+  fi
+  combined=$output
+  if [[ -n $err ]]; then
+    if [[ -n $combined ]]; then
+      combined+=$'\n'
+    fi
+    combined+=$err
+  fi
+  if [[ $target_arch != "$host_arch" ]] &&
+    grep -Eiq 'exec format error|does not match the expected platform|platform mismatch' \
+      <<<"$combined"; then
+    skip_no_emulation "$combined"
+  fi
+  printf 'linux_run: %s probe failed with runtime exit %d:\n' \
+    "$description" "$status" >&2
+  printf '%s\n' "$combined" | tail -n 40 >&2
+  fail "the pinned linux/$target_arch image could not run '$*'; this is a hard failure, not a skip"
+}
+
+version=$(run_probe 'gcc version' gcc -dumpfullversion)
 case $version in
   "$gcc_version_major".*) ;;
   *) fail "gcc reported $version, expected $gcc_version_major.x" ;;
@@ -451,8 +510,7 @@ esac
 # Prove that the container really executes the target architecture.  Without
 # this, an emulation layer that cannot run the amd64 image could otherwise
 # surface as a confusing exec failure inside the case runner.
-probe_machine=$("$runtime" run --rm --pull=never --network=none \
-  --security-opt label=disable "$image_ref" uname -m)
+probe_machine=$(run_probe 'uname architecture' uname -m)
 case "$target_arch:$probe_machine" in
   amd64:x86_64) ;;
   arm64:aarch64) ;;

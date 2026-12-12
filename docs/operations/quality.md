@@ -134,10 +134,21 @@ To write formatter changes locally, run `lake exe lean-fmt format` and
 - `tools/quality/linux_run.sh` builds and executes every C and C++ test
   target in the same pinned `gcc:13` image under linux/amd64. It reuses the
   multi-arch index and per-arch config pins, runs with `--network=none`, and
-  mounts the source tree read-only. On an arm64 host it executes the pinned
-  amd64 manifest through emulation and verifies `uname -m` is `x86_64` before
-  running any case; an unusable engine, a changed image, a failed architecture
-  probe, or any failing case is a hard failure.
+  mounts the source tree read-only. On an arm64 host with amd64 emulation it
+  executes the pinned amd64 manifest and verifies `uname -m` is `x86_64`
+  before running any case.
+- On a host whose architecture differs from linux/amd64 and whose runtime has
+  no amd64 emulation, the pinned image cannot start at all and the runtime
+  reports an exec-format or platform-mismatch error. The lane then prints a
+  loud, named `SKIP (77)` and the final gate summary names the skipped Linux
+  amd64 test lane; the hosted `Quality (source and config, Linux x86_64)` job
+  remains the proof that the tests execute on linux/amd64. The lane never
+  falls back to running arm64.
+- Emulation that is present but broken is a hard failure, never a skip: a
+  probe that starts but reports an unexpected `uname -m`, a changed image or
+  config, an unreachable engine, or any failing case fails the gate. Any probe
+  failure on a host that is already the target architecture is also a hard
+  failure.
 - The lane mounts tmpfs at `/root` and `/tmp` so the shared-memory tests keep
   their anchor on a local filesystem even when the container runtime's root is
   FUSE-backed. The hosted Linux jobs provide ext4 or overlayfs and remain
