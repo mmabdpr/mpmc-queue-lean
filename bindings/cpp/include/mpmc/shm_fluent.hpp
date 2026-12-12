@@ -559,7 +559,8 @@ public:
     return detail::crc32_bytes(data_, size_);
   }
 
-  template <std::integral T> auto load(std::size_t offset) const -> T {
+  template <std::integral T>
+  [[nodiscard]] auto load(std::size_t offset) const -> T {
     static_assert(!std::is_same_v<T, bool>, "bool is not a valid load type");
     require_readable();
     if (offset > size_ || sizeof(T) > size_ - offset) {

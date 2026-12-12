@@ -35,6 +35,8 @@
 #include <string_view>
 // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/wait.h> provides waitpid it cannot map
 #include <sys/wait.h>
+// NOLINTNEXTLINE(misc-include-cleaner): macOS SDK model: <sys/types.h> provides pid_t it cannot map
+#include <sys/types.h>
 #include <type_traits>
 #include <unistd.h>
 #include <utility>
@@ -265,15 +267,20 @@ template <typename F> void run_test(const char *name, F &&callback) {
 } // namespace
 
 extern "C" void abort() {
+  // NOLINTNEXTLINE(concurrency-mt-unsafe, misc-include-cleaner): the replacement runs in single-threaded diagnostic code and the SDK model cannot map pid_t
   const pid_t writer = fork();
   if (writer == 0) {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): single-threaded fork child exits to flush its profile
     std::exit(0);
   }
   if (writer > 0) {
     int helper_status = 0;
+    // NOLINTNEXTLINE(cert-err33-c): the helper status is intentionally ignored
     (void)waitpid(writer, &helper_status, 0);
   }
+  // NOLINTNEXTLINE(cert-err33-c): the signal disposition is set unconditionally
   std::signal(SIGABRT, SIG_DFL);
+  // NOLINTNEXTLINE(cert-err33-c): the process is terminating either way
   std::raise(SIGABRT);
   std::_Exit(1);
 }
@@ -1233,14 +1240,16 @@ void test_invalid_send_and_receive() {
   const std::string moved_name = make_name("invalid-moved");
   mpmc::shm::channel moved_source = mpmc::shm::channel::connect(
       moved_name, make_config(kTwoSlots, kTinySlotBytes));
-  mpmc::shm::channel moved = std::move(moved_source);
+  const mpmc::shm::channel moved = std::move(moved_source);
   bool invoked = false;
+  // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved, clang-analyzer-cplusplus.Move): documented moved-from state
   const mpmc::shm::status null_send = moved_source.send_with(
       [&](std::uint8_t *, std::uint64_t) -> std::uint64_t {
         invoked = true;
         return 0;
       });
   mpmc::shm::message null_out;
+  // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved, clang-analyzer-cplusplus.Move): documented moved-from state
   const mpmc::shm::status null_receive = moved_source.try_recv(null_out);
 
   mpmc::shm::channel channel =
@@ -1254,6 +1263,7 @@ void test_invalid_send_and_receive() {
 
   mpmc::shm::channel reassigned = std::move(channel);
   mpmc::shm::message moved_out;
+  // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved, clang-analyzer-cplusplus.Move): documented moved-from state
   const mpmc::shm::status moved_receive = channel.try_recv(moved_out);
   const mpmc::shm::status drained_by_moved = reassigned.try_recv(moved_out);
   const mpmc::shm::status occupied_release = occupied.release();
@@ -1286,18 +1296,22 @@ void test_send_with_publish_after_fork() {
         if (capacity == 0) {
           return 0;
         }
-        buffer[0] = static_cast<std::uint8_t>('f');
+        *buffer = static_cast<std::uint8_t>('f');
+        // NOLINTNEXTLINE(concurrency-mt-unsafe): the fork exercises the inherited-handle path
         pid = fork();
         return 1;
       });
 
   if (pid == 0) {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): single-threaded fork child exits to flush its profile
     std::exit(sent == mpmc::shm::status::forked ? 0 : 1);
   }
 
   int child_status = 0;
   const pid_t waited = pid > 0 ? waitpid(pid, &child_status, 0) : pid_t{-1};
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/wait.h> to WIFEXITED
   const bool exited = WIFEXITED(child_status);
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/wait.h> to WEXITSTATUS
   const int exit_code = exited ? WEXITSTATUS(child_status) : -1;
   mpmc::shm::message received;
   const mpmc::shm::status received_status = channel.try_recv(received);

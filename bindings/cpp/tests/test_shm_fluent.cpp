@@ -37,6 +37,7 @@
 #include <exception>
 #include <format>
 #include <limits>
+#include <memory>
 #include <new>
 #include <optional>
 #include <ratio>
@@ -63,71 +64,92 @@ namespace fluent = mpmc::shm::fluent;
  * bad_alloc (connect); neither branch is reachable without forcing the
  * allocator.  The replacement is only armed for the duration of one call.
  */
+namespace {
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): test seam armed by one test
-static bool fail_allocations = false;
+bool fail_allocations = false;
+} // namespace
 
-void *operator new(std::size_t size) {
+/* Kept out of line so GCC does not pair the C allocator with the replaced
+ * operator new and diagnose a mismatched new/delete at inlined call sites. */
+[[gnu::noinline]] auto release_test_memory(void *memory) noexcept -> void {
+  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory, cppcoreguidelines-no-malloc, hicpp-no-malloc): freed by the matching operator delete
+  std::free(memory);
+}
+
+auto operator_new_memory(std::size_t size, std::size_t alignment) -> void * {
+  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory, cppcoreguidelines-no-malloc, hicpp-no-malloc): ownership transfers to operator delete
+  return alignment == 0 ? std::malloc(size)
+                        : std::aligned_alloc(
+                              alignment, ((size + alignment - 1U) / alignment) *
+                                             alignment);
+}
+
+auto operator new(std::size_t size) -> void * {
   if (fail_allocations) {
     throw std::bad_alloc{};
   }
-  // NOLINTNEXTLINE(cppcoreguidelines-no-malloc, hicpp-no-malloc): global allocation replacement must use the C allocator
-  void *memory = std::malloc(size);
+  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory): ownership transfers to operator delete
+  void *memory = operator_new_memory(size, 0);
   if (memory == nullptr) {
     throw std::bad_alloc{};
   }
   return memory;
 }
 
-void *operator new[](std::size_t size) { return ::operator new(size); }
+auto operator new[](std::size_t size) -> void * { return ::operator new(size); }
 
-void *operator new(std::size_t size, std::align_val_t alignment) {
+auto operator new(std::size_t size, std::align_val_t alignment) -> void * {
   if (fail_allocations) {
     throw std::bad_alloc{};
   }
-  const auto align = static_cast<std::size_t>(alignment);
-  const std::size_t rounded = ((size + align - 1U) / align) * align;
-  // NOLINTNEXTLINE(cppcoreguidelines-no-malloc, hicpp-no-malloc): global aligned allocation replacement
-  void *memory = std::aligned_alloc(align, rounded);
+  // NOLINTNEXTLINE(cppcoreguidelines-owning-memory): ownership transfers to operator delete
+  void *memory = operator_new_memory(size, static_cast<std::size_t>(alignment));
   if (memory == nullptr) {
     throw std::bad_alloc{};
   }
   return memory;
 }
 
-void *operator new[](std::size_t size, std::align_val_t alignment) {
+auto operator new[](std::size_t size, std::align_val_t alignment) -> void * {
   return ::operator new(size, alignment);
 }
 
-void operator delete(void *memory) noexcept {
-  // NOLINTNEXTLINE(cppcoreguidelines-no-malloc, hicpp-no-malloc): matching global deallocation replacement
-  std::free(memory);
+void operator delete(void *memory) noexcept { release_test_memory(memory); }
+
+void operator delete[](void *memory) noexcept { release_test_memory(memory); }
+
+void operator delete(void *memory, std::size_t size) noexcept {
+  (void)size;
+  release_test_memory(memory);
 }
 
-void operator delete[](void *memory) noexcept { ::operator delete(memory); }
-
-void operator delete(void *memory, std::size_t) noexcept {
-  ::operator delete(memory);
+void operator delete[](void *memory, std::size_t size) noexcept {
+  (void)size;
+  release_test_memory(memory);
 }
 
-void operator delete[](void *memory, std::size_t) noexcept {
-  ::operator delete(memory);
+void operator delete(void *memory, std::align_val_t alignment) noexcept {
+  (void)alignment;
+  release_test_memory(memory);
 }
 
-void operator delete(void *memory, std::align_val_t) noexcept {
-  // NOLINTNEXTLINE(cppcoreguidelines-no-malloc, hicpp-no-malloc): matching aligned deallocation replacement
-  std::free(memory);
+void operator delete[](void *memory, std::align_val_t alignment) noexcept {
+  (void)alignment;
+  release_test_memory(memory);
 }
 
-void operator delete[](void *memory, std::align_val_t) noexcept {
-  ::operator delete(memory);
+void operator delete(void *memory, std::size_t size,
+                     std::align_val_t alignment) noexcept {
+  (void)size;
+  (void)alignment;
+  release_test_memory(memory);
 }
 
-void operator delete(void *memory, std::size_t, std::align_val_t) noexcept {
-  ::operator delete(memory);
-}
-
-void operator delete[](void *memory, std::size_t, std::align_val_t) noexcept {
-  ::operator delete(memory);
+void operator delete[](void *memory, std::size_t size,
+                       std::align_val_t alignment) noexcept {
+  (void)size;
+  (void)alignment;
+  release_test_memory(memory);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -276,6 +298,23 @@ constexpr int kChildConnectFailed = 80;
 constexpr int kChildFailed = 81;
 constexpr std::chrono::milliseconds kRetryDelay{20};
 
+constexpr std::uint8_t kByteA = 0x61;
+constexpr std::uint8_t kByteB = 0x62;
+constexpr std::uint8_t kByteC = 0x63;
+constexpr std::uint8_t kByteI = 0x69;
+constexpr std::uint8_t kByteZ = 0x7a;
+constexpr std::size_t kProbeCount = 8;
+constexpr std::uint64_t kProbeSlots = 16;
+constexpr std::uint64_t kProbeLength = 100;
+constexpr std::uint64_t kProbeBoundary = 5;
+constexpr std::int64_t kProbeBackoff = 50;
+constexpr std::int64_t kProbeBackoffMid = 150;
+constexpr std::int64_t kProbeBackoffLong = 200;
+constexpr unsigned kProbeSpins = 7;
+constexpr unsigned kFilterSpins = 9;
+constexpr unsigned kLastYieldSpin = 63;
+constexpr unsigned kYieldLimit = 64;
+
 /* A failed diagnostic write would hide the failure itself; stop instead. */
 void require_write(int result) {
   if (result < 0) {
@@ -345,6 +384,11 @@ auto bytes_of(std::string_view text) -> std::vector<std::byte> {
         static_cast<std::byte>(static_cast<unsigned char>(character)));
   }
   return out;
+}
+
+auto byte_span(std::string_view text) -> std::span<const std::byte> {
+  const void *data = text.data();
+  return {static_cast<const std::byte *>(data), text.size()};
 }
 
 void send_text(shm::channel &producer, std::string_view text) {
@@ -1968,6 +2012,7 @@ void test_disposition_requeue_failure_after_fork() {
     if (pid == 0) {
       /* The inherited handle must not requeue.  The failed native requeue is
        * recorded as a cleanup failure, not retried as a release. */
+      // NOLINTNEXTLINE(concurrency-mt-unsafe): single-threaded fork child exits to flush its profile
       std::exit(fork_failure_child_ok(result) ? 0 : 1);
     }
 
@@ -1989,6 +2034,7 @@ auto spawn_requeue_crash_child(const std::string &name) -> pid_t {
   if (fluent::channel::try_connect(name,
                                    make_config(kDefaultSlots, kSmallSlotBytes),
                                    child) != shm::status::ok) {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): single-threaded fork child exits to flush its profile
     std::exit(kChildConnectFailed);
   }
   const fluent::drain_result requeued =
@@ -1998,6 +2044,7 @@ auto spawn_requeue_crash_child(const std::string &name) -> pid_t {
           });
   const bool succeeded = requeued.status == fluent::drain_status::requeued &&
                          requeued.requeues == 1;
+  // NOLINTNEXTLINE(concurrency-mt-unsafe): single-threaded fork child exits to flush its profile
   std::exit(succeeded ? 0 : kChildFailed);
 }
 
@@ -2956,8 +3003,10 @@ void test_forked_fails_closed() {
   const bool epoch_present = epoch != nullptr;
   const std::uint64_t parent_epoch = epoch != nullptr ? *epoch : 0;
 
+  // NOLINTNEXTLINE(concurrency-mt-unsafe): the fork exercises inherited handles
   const pid_t pid = fork();
   if (pid == 0) {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): single-threaded fork child exits to flush its profile
     std::exit(
         fork_child_is_closed(pins, channel, name, epoch, parent_epoch) ? 0 : 1);
   }
@@ -3398,6 +3447,7 @@ void test_callback_lvalue_contract() {
 /* Detail primitives and plan internals                                      */
 /* ------------------------------------------------------------------------- */
 
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters): named channel dimensions
 auto native_config(std::uint64_t slots,
                    std::uint64_t slot_size) -> mpmc_shm_config {
   mpmc_shm_config config{};
@@ -3438,6 +3488,8 @@ struct detail_channel {
         state(native_state(handle)) {}
   detail_channel(const detail_channel &) = delete;
   auto operator=(const detail_channel &) -> detail_channel & = delete;
+  detail_channel(detail_channel &&) = delete;
+  auto operator=(detail_channel &&) -> detail_channel & = delete;
   ~detail_channel() = default;
 
   mpmc_shm *handle = nullptr;
@@ -3471,9 +3523,13 @@ struct fail_allocations_scope {
   fail_allocations_scope(const fail_allocations_scope &) = delete;
   auto operator=(const fail_allocations_scope &) -> fail_allocations_scope & =
                                                         delete;
+  fail_allocations_scope(fail_allocations_scope &&) = delete;
+  auto
+  operator=(fail_allocations_scope &&) -> fail_allocations_scope & = delete;
   ~fail_allocations_scope() { fail_allocations = false; }
 };
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): exhaustive probe table of independent boundary cases
 void test_detail_primitives() {
   const fluent::stop_token no_token;
   const bool no_token_possible = no_token.stop_possible();
@@ -3490,7 +3546,9 @@ void test_detail_primitives() {
 
   fluent::stop_source emptied;
   fluent::stop_source owner(std::move(emptied));
+  // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved, clang-analyzer-cplusplus.Move): documented moved-from state
   emptied.request_stop();
+  // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved, clang-analyzer-cplusplus.Move): documented moved-from state
   const bool emptied_requested = emptied.stop_requested();
   const bool owner_initial = owner.stop_requested();
   owner.request_stop();
@@ -3506,15 +3564,15 @@ void test_detail_primitives() {
   std::array<bool, 12> ok_outcomes{};
   for (std::size_t i = 0; i < codes.size(); ++i) {
     fluent::drain_result probe;
-    probe.status = codes[i];
-    ok_outcomes[i] = probe.ok();
+    probe.status = codes.at(i);
+    ok_outcomes.at(i) = probe.ok();
   }
 
-  const std::array<std::byte, 3> abc{std::byte{0x61}, std::byte{0x62},
-                                     std::byte{0x63}};
-  const std::array<std::byte, 2> ab{std::byte{0x61}, std::byte{0x62}};
-  const std::array<std::byte, 2> ac{std::byte{0x61}, std::byte{0x63}};
-  const std::array<std::byte, 1> zed{std::byte{0x7a}};
+  const std::array<std::byte, 3> abc{std::byte{kByteA}, std::byte{kByteB},
+                                     std::byte{kByteC}};
+  const std::array<std::byte, 2> bytes_ab{std::byte{kByteA}, std::byte{kByteB}};
+  const std::array<std::byte, 2> bytes_ac{std::byte{kByteA}, std::byte{kByteC}};
+  const std::array<std::byte, 1> zed{std::byte{kByteZ}};
 
   using crc_table_fn =
       std::array<std::uint32_t, fluent::detail::kCrcTableEntries> (
@@ -3528,23 +3586,23 @@ void test_detail_primitives() {
       crc32_ref(std::span<const std::byte>(abc.data(), abc.size()));
 
   const std::size_t empty_find =
-      fluent::detail::find_byte(nullptr, 0, std::byte{0x61});
+      fluent::detail::find_byte(nullptr, 0, std::byte{kByteA});
   const std::size_t hit_find =
-      fluent::detail::find_byte(abc.data(), abc.size(), std::byte{0x62});
+      fluent::detail::find_byte(abc.data(), abc.size(), std::byte{kByteB});
   const std::size_t miss_find =
-      fluent::detail::find_byte(abc.data(), abc.size(), std::byte{0x7a});
+      fluent::detail::find_byte(abc.data(), abc.size(), std::byte{kByteZ});
   const bool starts_hit =
-      fluent::detail::starts_with_bytes(abc.data(), 3, ab.data(), 2);
+      fluent::detail::starts_with_bytes(abc.data(), 3, bytes_ab.data(), 2);
   const bool starts_too_long =
-      fluent::detail::starts_with_bytes(ab.data(), 2, abc.data(), 3);
+      fluent::detail::starts_with_bytes(bytes_ab.data(), 2, abc.data(), 3);
   const bool starts_empty =
-      fluent::detail::starts_with_bytes(abc.data(), 3, ab.data(), 0);
+      fluent::detail::starts_with_bytes(abc.data(), 3, bytes_ab.data(), 0);
   const bool contains_empty =
-      fluent::detail::contains_bytes(abc.data(), 3, ab.data(), 0);
+      fluent::detail::contains_bytes(abc.data(), 3, bytes_ab.data(), 0);
   const bool contains_too_long =
-      fluent::detail::contains_bytes(ab.data(), 2, abc.data(), 3);
+      fluent::detail::contains_bytes(bytes_ab.data(), 2, abc.data(), 3);
   const bool contains_hit =
-      fluent::detail::contains_bytes(abc.data(), 3, ab.data(), 2);
+      fluent::detail::contains_bytes(abc.data(), 3, bytes_ab.data(), 2);
   const bool contains_miss =
       fluent::detail::contains_bytes(abc.data(), 3, zed.data(), 1);
 
@@ -3553,49 +3611,51 @@ void test_detail_primitives() {
   const int order_both_empty =
       fluent::detail::compare_bytes(nullptr, 0, nullptr, 0);
   const int order_empty_left =
-      fluent::detail::compare_bytes(nullptr, 0, ab.data(), 2);
+      fluent::detail::compare_bytes(nullptr, 0, bytes_ab.data(), 2);
   const int order_empty_right =
-      fluent::detail::compare_bytes(ab.data(), 2, nullptr, 0);
+      fluent::detail::compare_bytes(bytes_ab.data(), 2, nullptr, 0);
   const int order_shorter =
-      fluent::detail::compare_bytes(ab.data(), 2, abc.data(), 3);
+      fluent::detail::compare_bytes(bytes_ab.data(), 2, abc.data(), 3);
   const int order_longer =
-      fluent::detail::compare_bytes(abc.data(), 3, ab.data(), 2);
+      fluent::detail::compare_bytes(abc.data(), 3, bytes_ab.data(), 2);
   const int order_less =
-      fluent::detail::compare_bytes(ab.data(), 2, ac.data(), 2);
+      fluent::detail::compare_bytes(bytes_ab.data(), 2, bytes_ac.data(), 2);
   const int order_greater =
-      fluent::detail::compare_bytes(ac.data(), 2, ab.data(), 2);
+      fluent::detail::compare_bytes(bytes_ac.data(), 2, bytes_ab.data(), 2);
 
   const auto negative_order = fluent::detail::order_from_int(-3);
   const auto zero_order = fluent::detail::order_from_int(0);
   const auto positive_order = fluent::detail::order_from_int(4);
 
-  const std::array<shm::status, 8> receive_codes{
+  const std::array<shm::status, kProbeCount> receive_codes{
       shm::status::removed,   shm::status::corrupt, shm::status::forked,
       shm::status::exhausted, shm::status::ok,      shm::status::empty,
       shm::status::invalid,   shm::status::no_space};
-  const std::array<fluent::drain_status, 8> receive_expected{
+  const std::array<fluent::drain_status, kProbeCount> receive_expected{
       fluent::drain_status::removed, fluent::drain_status::corrupt,
       fluent::drain_status::forked,  fluent::drain_status::exhausted,
       fluent::drain_status::invalid, fluent::drain_status::invalid,
       fluent::drain_status::invalid, fluent::drain_status::invalid};
-  std::array<bool, 8> receive_mapped{};
+  std::array<bool, kProbeCount> receive_mapped{};
   for (std::size_t i = 0; i < receive_codes.size(); ++i) {
-    receive_mapped[i] = fluent::detail::map_receive_status(receive_codes[i]) ==
-                        receive_expected[i];
+    receive_mapped.at(i) = fluent::detail::map_receive_status(
+                               receive_codes.at(i)) == receive_expected.at(i);
   }
 
-  const std::uint64_t epoch_value = 5;
+  const std::uint64_t epoch_value = kProbeBoundary;
   {
-    fluent::detail::state detached(nullptr,
-                                   fluent::detail::channel_extent{0, 0},
-                                   shm::nonce{}, nullptr, 0);
+    const fluent::detail::state detached(nullptr,
+                                         fluent::detail::channel_extent{0, 0},
+                                         shm::nonce{}, nullptr, 0);
     const bool detached_forked = detached.forked();
     CHECK(detached_forked);
   }
-  fluent::detail::state current(nullptr, fluent::detail::channel_extent{0, 0},
-                                shm::nonce{}, &epoch_value, epoch_value);
-  fluent::detail::state stale(nullptr, fluent::detail::channel_extent{0, 0},
-                              shm::nonce{}, &epoch_value, epoch_value - 1);
+  const fluent::detail::state current(nullptr,
+                                      fluent::detail::channel_extent{0, 0},
+                                      shm::nonce{}, &epoch_value, epoch_value);
+  const fluent::detail::state stale(
+      nullptr, fluent::detail::channel_extent{0, 0}, shm::nonce{}, &epoch_value,
+      epoch_value - 1);
   const bool current_forked = current.forked();
   const bool stale_forked = stale.forked();
 
@@ -3625,14 +3685,15 @@ void test_detail_primitives() {
 
   rep deadline_result = 0;
   const bool at_max = fluent::detail::relative_deadline(
-      100, 100, std::chrono::nanoseconds{1}, deadline_result);
+      kProbeLength, kProbeLength, std::chrono::nanoseconds{1}, deadline_result);
   const rep at_max_value = deadline_result;
   const bool normal_wait = fluent::detail::relative_deadline(
-      10, 1000, std::chrono::nanoseconds{5}, deadline_result);
+      10, 1000, std::chrono::nanoseconds{kProbeBoundary}, deadline_result);
   const rep normal_value = deadline_result;
 
-  const auto past_pause = fluent::detail::plan::cap_pause(
-      rep{100}, rep{100}, std::chrono::nanoseconds{5});
+  const auto past_pause =
+      fluent::detail::plan::cap_pause(rep{kProbeLength}, rep{kProbeLength},
+                                      std::chrono::nanoseconds{kProbeBoundary});
   const auto zero_pause = fluent::detail::plan::cap_pause(
       rep{0}, rep{1000}, std::chrono::nanoseconds{0});
   const auto capped_pause = fluent::detail::plan::cap_pause(
@@ -3644,7 +3705,7 @@ void test_detail_primitives() {
       std::chrono::duration<std::int64_t, std::ratio<1>>{
           std::numeric_limits<std::int64_t>::max()});
 
-  fluent::detail::plan detached_plan(nullptr);
+  const fluent::detail::plan detached_plan(nullptr);
   const auto unclamped =
       detached_plan.cap_to_deadline(std::chrono::microseconds{2});
 
@@ -3664,11 +3725,11 @@ void test_detail_primitives() {
   CHECK(ok_outcomes[2]);
   CHECK(ok_outcomes[3]);
   CHECK(ok_outcomes[4]);
-  CHECK(!ok_outcomes[5]);
+  CHECK(!ok_outcomes[kProbeBoundary]);
   CHECK(!ok_outcomes[6]);
-  CHECK(!ok_outcomes[7]);
-  CHECK(!ok_outcomes[8]);
-  CHECK(!ok_outcomes[9]);
+  CHECK(!ok_outcomes[kProbeSpins]);
+  CHECK(!ok_outcomes[kProbeCount]);
+  CHECK(!ok_outcomes[kFilterSpins]);
   CHECK(ok_outcomes[10]);
   CHECK(ok_outcomes[11]);
 
@@ -3715,10 +3776,10 @@ void test_detail_primitives() {
   CHECK(round_up);
   CHECK(round_up_value == 10);
   CHECK(exact);
-  CHECK(exact_value == 5);
+  CHECK(exact_value == kProbeBoundary);
 
   CHECK(at_max);
-  CHECK(at_max_value == 100);
+  CHECK(at_max_value == kProbeLength);
   CHECK(normal_wait);
   CHECK(normal_value == 15);
 
@@ -3731,16 +3792,17 @@ void test_detail_primitives() {
                          std::chrono::microseconds{2}));
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): exhaustive probe table of independent boundary cases
 void test_plan_config_and_filters() {
   const std::string name = make_name("plan-config");
   {
-    detail_channel channel(name, kDefaultSlots, kDefaultSlotBytes);
+    const detail_channel channel(name, kDefaultSlots, kDefaultSlotBytes);
     const std::uint64_t slot_size = channel.state->slot_size;
 
-    fluent::detail::plan base(channel.state);
+    const fluent::detail::plan base(channel.state);
     const bool base_valid = base.valid_config();
 
-    fluent::detail::plan no_state(nullptr);
+    const fluent::detail::plan no_state(nullptr);
     const bool no_state_valid = no_state.valid_config();
 
     fluent::detail::plan first_conflict(channel.state);
@@ -3752,12 +3814,12 @@ void test_plan_config_and_filters() {
     const bool prefix_conflict_valid = prefix_conflict.valid_config();
 
     fluent::detail::plan zero_max(channel.state);
-    zero_max.first_byte = std::byte{0x61};
+    zero_max.first_byte = std::byte{kByteA};
     zero_max.max_length = 0;
     const bool zero_max_valid = zero_max.valid_config();
 
     fluent::detail::plan reversed(channel.state);
-    reversed.min_length = 5;
+    reversed.min_length = kProbeBoundary;
     reversed.max_length = 4;
     const bool reversed_valid = reversed.valid_config();
 
@@ -3766,46 +3828,44 @@ void test_plan_config_and_filters() {
     const bool long_min_valid = long_min.valid_config();
 
     fluent::detail::plan long_prefix(channel.state);
-    long_prefix.prefix.assign(slot_size + 1, std::byte{0x61});
+    long_prefix.prefix.assign(slot_size + 1, std::byte{kByteA});
     const bool long_prefix_valid = long_prefix.valid_config();
 
     fluent::detail::plan mismatched_first(channel.state);
-    mismatched_first.first_byte = std::byte{0x61};
-    mismatched_first.prefix = {std::byte{0x62}};
+    mismatched_first.first_byte = std::byte{kByteA};
+    mismatched_first.prefix = {std::byte{kByteB}};
     const bool mismatched_first_valid = mismatched_first.valid_config();
 
     fluent::detail::plan prefix_over_max(channel.state);
-    prefix_over_max.prefix = {std::byte{0x61}, std::byte{0x62},
-                              std::byte{0x63}};
+    prefix_over_max.prefix = {std::byte{kByteA}, std::byte{kByteB},
+                              std::byte{kByteC}};
     prefix_over_max.max_length = 2;
     const bool prefix_over_max_valid = prefix_over_max.valid_config();
 
     fluent::detail::plan long_needle(channel.state);
-    long_needle.needles.push_back(
-        std::vector<std::byte>(slot_size + 1, std::byte{0x61}));
+    long_needle.needles.emplace_back(slot_size + 1, std::byte{kByteA});
     const bool long_needle_valid = long_needle.valid_config();
 
     fluent::detail::plan needle_over_max(channel.state);
     needle_over_max.max_length = 2;
-    needle_over_max.needles.push_back(
-        std::vector<std::byte>(3, std::byte{0x61}));
+    needle_over_max.needles.emplace_back(3, std::byte{kByteA});
     const bool needle_over_max_valid = needle_over_max.valid_config();
 
     fluent::detail::plan complete(channel.state);
-    complete.first_byte = std::byte{0x61};
+    complete.first_byte = std::byte{kByteA};
     complete.min_length = 1;
     complete.max_length = 3;
-    complete.prefix = {std::byte{0x61}, std::byte{0x62}};
-    complete.needles.push_back({std::byte{0x62}, std::byte{0x63}});
+    complete.prefix = {std::byte{kByteA}, std::byte{kByteB}};
+    complete.needles.push_back({std::byte{kByteB}, std::byte{kByteC}});
     const bool complete_valid = complete.valid_config();
 
     const std::vector<std::byte> abc = bytes_of("abc");
     const std::vector<std::byte> empty;
-    const std::vector<std::byte> ax = bytes_of("ax");
-    const std::vector<std::byte> z = bytes_of("z");
+    const std::vector<std::byte> bytes_ax = bytes_of("ax");
+    const std::vector<std::byte> bytes_z = bytes_of("z");
 
     fluent::detail::plan first_filter(channel.state);
-    first_filter.first_byte = std::byte{0x61};
+    first_filter.first_byte = std::byte{kByteA};
     const bool first_miss =
         !first_filter.passes_filters(bytes_of("bcd").data(), 3);
     const bool first_hit =
@@ -3814,7 +3874,7 @@ void test_plan_config_and_filters() {
 
     fluent::detail::plan min_filter(channel.state);
     min_filter.min_length = 2;
-    const bool min_miss = !min_filter.passes_filters(ax.data(), 1);
+    const bool min_miss = !min_filter.passes_filters(bytes_ax.data(), 1);
     const bool min_hit = min_filter.passes_filters(abc.data(), 3);
 
     fluent::detail::plan max_filter(channel.state);
@@ -3822,16 +3882,16 @@ void test_plan_config_and_filters() {
     const bool max_miss = !max_filter.passes_filters(abc.data(), 3);
 
     fluent::detail::plan prefix_filter(channel.state);
-    prefix_filter.prefix = {std::byte{0x61}, std::byte{0x62}};
-    const bool prefix_miss = !prefix_filter.passes_filters(ax.data(), 2);
+    prefix_filter.prefix = {std::byte{kByteA}, std::byte{kByteB}};
+    const bool prefix_miss = !prefix_filter.passes_filters(bytes_ax.data(), 2);
     const bool prefix_hit = prefix_filter.passes_filters(abc.data(), 3);
 
     fluent::detail::plan needle_filter(channel.state);
-    needle_filter.needles.push_back({std::byte{0x62}, std::byte{0x63}});
-    const bool needle_miss = !needle_filter.passes_filters(ax.data(), 2);
+    needle_filter.needles.push_back({std::byte{kByteB}, std::byte{kByteC}});
+    const bool needle_miss = !needle_filter.passes_filters(bytes_ax.data(), 2);
     const bool needle_hit = needle_filter.passes_filters(abc.data(), 3);
 
-    fluent::detail::plan empty_filter(channel.state);
+    const fluent::detail::plan empty_filter(channel.state);
     const bool empty_pass = empty_filter.passes_filters(abc.data(), 3);
 
     CHECK(base_valid);
@@ -3859,14 +3919,15 @@ void test_plan_config_and_filters() {
     CHECK(needle_miss);
     CHECK(needle_hit);
     CHECK(empty_pass);
-    CHECK(!z.empty());
+    CHECK(!bytes_z.empty());
   }
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): exhaustive probe table of independent boundary cases
 void test_plan_control_edges() {
   const std::string name = make_name("plan-control");
   {
-    detail_channel channel(name, kDefaultSlots, kDefaultSlotBytes);
+    const detail_channel channel(name, kDefaultSlots, kDefaultSlotBytes);
     fluent::detail::plan plan(channel.state);
     const auto now = std::chrono::steady_clock::now();
 
@@ -3877,7 +3938,7 @@ void test_plan_control_edges() {
     channel.state->epoch += 1;
     const auto forked = plan.preflight();
     channel.state->epoch -= 1;
-    fluent::detail::plan no_state(nullptr);
+    const fluent::detail::plan no_state(nullptr);
     const auto invalid = no_state.preflight();
 
     fluent::drain_result progress;
@@ -3901,66 +3962,66 @@ void test_plan_control_edges() {
     const auto budget_limit = plan.loop_limit(spent, false, 3);
     const auto unlimited_limit = plan.loop_limit(spent, true, 3);
 
-    fluent::drain_result idle_result;
-    std::chrono::microseconds backoff{100};
+    const fluent::drain_result idle_result;
+    std::chrono::microseconds backoff{kProbeLength};
     unsigned spins = 0;
-    const auto non_blocking =
-        plan.wait_for_message(false, false, 5, idle_result, backoff, spins);
+    const auto non_blocking = plan.wait_for_message(
+        false, false, kProbeBoundary, idle_result, backoff, spins);
 
     plan.stop = source.get_token();
-    const auto stopped =
-        plan.wait_for_message(true, false, 5, idle_result, backoff, spins);
+    const auto stopped = plan.wait_for_message(true, false, kProbeBoundary,
+                                               idle_result, backoff, spins);
     plan.stop = fluent::stop_token{};
 
     plan.deadline = now - std::chrono::seconds{1};
-    const auto timed_out =
-        plan.wait_for_message(true, false, 5, idle_result, backoff, spins);
+    const auto timed_out = plan.wait_for_message(true, false, kProbeBoundary,
+                                                 idle_result, backoff, spins);
     plan.deadline.reset();
 
     fluent::drain_result over_budget;
-    over_budget.attempts = 5;
-    const auto out_of_budget =
-        plan.wait_for_message(true, false, 5, over_budget, backoff, spins);
+    over_budget.attempts = kProbeBoundary;
+    const auto out_of_budget = plan.wait_for_message(
+        true, false, kProbeBoundary, over_budget, backoff, spins);
 
-    fluent::drain_result under_budget;
+    const fluent::drain_result under_budget;
     spins = 0;
-    backoff = std::chrono::microseconds{50};
-    const auto not_yet =
-        plan.wait_for_message(true, false, 5, under_budget, backoff, spins);
+    backoff = std::chrono::microseconds{kProbeBackoff};
+    const auto not_yet = plan.wait_for_message(true, false, kProbeBoundary,
+                                               under_budget, backoff, spins);
 
     spins = 0;
-    const auto first_spin =
-        plan.wait_for_message(true, true, 5, idle_result, backoff, spins);
+    const auto first_spin = plan.wait_for_message(true, true, kProbeBoundary,
+                                                  idle_result, backoff, spins);
     const unsigned spins_after_first = spins;
 
-    spins = 63;
-    const auto last_spin =
-        plan.wait_for_message(true, true, 5, idle_result, backoff, spins);
+    spins = kLastYieldSpin;
+    const auto last_spin = plan.wait_for_message(true, true, kProbeBoundary,
+                                                 idle_result, backoff, spins);
     const unsigned spins_after_last = spins;
 
-    spins = 64;
-    backoff = std::chrono::microseconds{100};
-    const auto slept =
-        plan.wait_for_message(true, true, 5, idle_result, backoff, spins);
+    spins = kYieldLimit;
+    backoff = std::chrono::microseconds{kProbeLength};
+    const auto slept = plan.wait_for_message(true, true, kProbeBoundary,
+                                             idle_result, backoff, spins);
     const auto backoff_after_sleep = backoff;
 
-    spins = 64;
-    backoff = std::chrono::microseconds{200};
-    const auto capped =
-        plan.wait_for_message(true, true, 5, idle_result, backoff, spins);
+    spins = kYieldLimit;
+    backoff = std::chrono::microseconds{kProbeBackoffLong};
+    const auto capped = plan.wait_for_message(true, true, kProbeBoundary,
+                                              idle_result, backoff, spins);
     const auto backoff_after_cap = backoff;
 
-    spins = 64;
-    backoff = std::chrono::microseconds{150};
-    const auto clamped =
-        plan.wait_for_message(true, true, 5, idle_result, backoff, spins);
+    spins = kYieldLimit;
+    backoff = std::chrono::microseconds{kProbeBackoffMid};
+    const auto clamped = plan.wait_for_message(true, true, kProbeBoundary,
+                                               idle_result, backoff, spins);
     const auto backoff_after_clamp = backoff;
 
-    spins = 64;
+    spins = kYieldLimit;
     backoff = std::chrono::microseconds{0};
     plan.deadline = now + std::chrono::hours{1};
-    const auto zero_pause =
-        plan.wait_for_message(true, true, 5, idle_result, backoff, spins);
+    const auto zero_pause = plan.wait_for_message(true, true, kProbeBoundary,
+                                                  idle_result, backoff, spins);
     plan.deadline.reset();
 
     CHECK(!idle.has_value());
@@ -3997,26 +4058,27 @@ void test_plan_control_edges() {
     CHECK(!first_spin.has_value());
     CHECK(spins_after_first == 1);
     CHECK(!last_spin.has_value());
-    CHECK(spins_after_last == 64);
+    CHECK(spins_after_last == kYieldLimit);
     CHECK(!slept.has_value());
-    CHECK(backoff_after_sleep == std::chrono::microseconds{200});
+    CHECK(backoff_after_sleep == std::chrono::microseconds{kProbeBackoffLong});
     CHECK(!capped.has_value());
-    CHECK(backoff_after_cap == std::chrono::microseconds{200});
+    CHECK(backoff_after_cap == std::chrono::microseconds{kProbeBackoffLong});
     CHECK(!clamped.has_value());
-    CHECK(backoff_after_clamp == std::chrono::microseconds{200});
+    CHECK(backoff_after_clamp == std::chrono::microseconds{kProbeBackoffLong});
     CHECK(zero_pause.has_value());
     CHECK(*zero_pause == fluent::drain_status::timed_out);
   }
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): exhaustive probe table of independent boundary cases
 void test_plan_release_requeue_edges() {
   const std::string name = make_name("plan-dispose");
   {
-    detail_channel channel(name, kDefaultSlots, kDefaultSlotBytes);
-    detail_channel other(make_name("plan-dispose-other"), kDefaultSlots,
-                         kDefaultSlotBytes);
+    const detail_channel channel(name, kDefaultSlots, kDefaultSlotBytes);
+    const detail_channel other(make_name("plan-dispose-other"), kDefaultSlots,
+                               kDefaultSlotBytes);
     mpmc_shm *const saved_handle = channel.state->handle;
-    fluent::detail::plan plan(channel.state);
+    const fluent::detail::plan plan(channel.state);
 
     mpmc_shm_message raw{};
     fluent::drain_result null_result;
@@ -4027,7 +4089,7 @@ void test_plan_release_requeue_edges() {
     mpmc_shm_message orphan{};
     orphan.owner = channel.handle;
     fluent::drain_result no_state_release_result;
-    fluent::detail::plan no_state(nullptr);
+    const fluent::detail::plan no_state(nullptr);
     const bool no_state_release =
         no_state.release_message(orphan, no_state_release_result);
     const shm::status no_state_release_status =
@@ -4040,9 +4102,9 @@ void test_plan_release_requeue_edges() {
         no_state_requeue_result.requeue_status;
 
     const auto detached_state = std::make_shared<fluent::detail::state>(
-        nullptr, fluent::detail::channel_extent{4, 64}, shm::nonce{}, nullptr,
-        0);
-    fluent::detail::plan detached(detached_state);
+        nullptr, fluent::detail::channel_extent{4, kYieldLimit}, shm::nonce{},
+        nullptr, 0);
+    const fluent::detail::plan detached(detached_state);
     mpmc_shm_message detached_raw{};
     detached_raw.owner = channel.handle;
     fluent::drain_result detached_release_result;
@@ -4121,13 +4183,14 @@ void test_plan_release_requeue_edges() {
   }
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): exhaustive probe table of independent boundary cases
 void test_plan_corruption_edges() {
   const std::string name = make_name("plan-corrupt");
   {
-    detail_channel channel(name, kLargeSlots, kDefaultSlotBytes);
-    detail_channel other(make_name("plan-corrupt-other"), kDefaultSlots,
-                         kDefaultSlotBytes);
-    fluent::detail::plan plan(channel.state);
+    const detail_channel channel(name, kLargeSlots, kDefaultSlotBytes);
+    const detail_channel other(make_name("plan-corrupt-other"), kDefaultSlots,
+                               kDefaultSlotBytes);
+    const fluent::detail::plan plan(channel.state);
     const std::uint64_t capacity = channel.state->capacity;
     const std::uint64_t slot_size = channel.state->slot_size;
 
@@ -4197,12 +4260,13 @@ void test_plan_corruption_edges() {
   }
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): exhaustive probe table of independent boundary cases
 void test_plan_message_edges() {
   const std::string name = make_name("plan-message");
   {
-    detail_channel channel(name, 16, kDefaultSlotBytes);
-    detail_channel other(make_name("plan-message-other"), kDefaultSlots,
-                         kDefaultSlotBytes);
+    const detail_channel channel(name, kProbeSlots, kDefaultSlotBytes);
+    const detail_channel other(make_name("plan-message-other"), kDefaultSlots,
+                               kDefaultSlotBytes);
     mpmc_shm *const saved_handle = channel.state->handle;
     const std::uint64_t capacity = channel.state->capacity;
     const std::uint64_t slot_size = channel.state->slot_size;
@@ -4212,7 +4276,7 @@ void test_plan_message_edges() {
     {
       mpmc_shm_message raw{};
       fluent::drain_result result;
-      std::chrono::microseconds backoff{50};
+      std::chrono::microseconds backoff{kProbeBackoff};
       unsigned spins = 0;
       const auto step = plan.handle_message(
           next, raw, result, shm::status::exhausted, channel.handle, capacity,
@@ -4227,7 +4291,7 @@ void test_plan_message_edges() {
       native_send(channel.handle, "forked");
       mpmc_shm_message raw = native_recv(channel.handle);
       fluent::drain_result result;
-      std::chrono::microseconds backoff{50};
+      std::chrono::microseconds backoff{kProbeBackoff};
       unsigned spins = 0;
       bool invoked = false;
       channel.state->epoch += 1;
@@ -4251,7 +4315,7 @@ void test_plan_message_edges() {
       mpmc_shm_message raw = native_recv(channel.handle);
       raw.data = nullptr;
       fluent::drain_result result;
-      std::chrono::microseconds backoff{50};
+      std::chrono::microseconds backoff{kProbeBackoff};
       unsigned spins = 0;
       const auto step = plan.handle_message(next, raw, result, shm::status::ok,
                                             channel.handle, capacity, slot_size,
@@ -4268,7 +4332,7 @@ void test_plan_message_edges() {
       mpmc_shm_message raw = native_recv(channel.handle);
       raw.slot = capacity;
       fluent::drain_result result;
-      std::chrono::microseconds backoff{50};
+      std::chrono::microseconds backoff{kProbeBackoff};
       unsigned spins = 0;
       const auto step = plan.handle_message(next, raw, result, shm::status::ok,
                                             channel.handle, capacity, slot_size,
@@ -4283,7 +4347,7 @@ void test_plan_message_edges() {
       mpmc_shm_message raw = native_recv(channel.handle);
       raw.owner = other.handle;
       fluent::drain_result result;
-      std::chrono::microseconds backoff{50};
+      std::chrono::microseconds backoff{kProbeBackoff};
       unsigned spins = 0;
       const auto step = plan.handle_message(next, raw, result, shm::status::ok,
                                             channel.handle, capacity, slot_size,
@@ -4294,12 +4358,12 @@ void test_plan_message_edges() {
     }
 
     {
-      plan.min_length = 100;
+      plan.min_length = kProbeLength;
       native_send(channel.handle, "filter");
       mpmc_shm_message raw = native_recv(channel.handle);
       fluent::drain_result result;
-      std::chrono::microseconds backoff{200};
-      unsigned spins = 7;
+      std::chrono::microseconds backoff{kProbeBackoffLong};
+      unsigned spins = kProbeSpins;
       const auto step = plan.handle_message(next, raw, result, shm::status::ok,
                                             channel.handle, capacity, slot_size,
                                             backoff, spins);
@@ -4311,12 +4375,12 @@ void test_plan_message_edges() {
     }
 
     {
-      plan.min_length = 100;
+      plan.min_length = kProbeLength;
       channel.state->handle = other.handle;
       native_send(channel.handle, "filter-fail");
       mpmc_shm_message raw = native_recv(channel.handle);
       fluent::drain_result result;
-      std::chrono::microseconds backoff{50};
+      std::chrono::microseconds backoff{kProbeBackoff};
       unsigned spins = 0;
       const auto step = plan.handle_message(next, raw, result, shm::status::ok,
                                             channel.handle, capacity, slot_size,
@@ -4332,7 +4396,7 @@ void test_plan_message_edges() {
       native_send(channel.handle, "transfer");
       mpmc_shm_message raw = native_recv(channel.handle);
       fluent::drain_result result;
-      std::chrono::microseconds backoff{50};
+      std::chrono::microseconds backoff{kProbeBackoff};
       unsigned spins = 0;
       std::optional<fluent::pinned_borrow> held;
       const auto step = plan.handle_message(
@@ -4357,7 +4421,7 @@ void test_plan_message_edges() {
       native_send(channel.handle, "forked-inline");
       mpmc_shm_message raw = native_recv(channel.handle);
       fluent::drain_result result;
-      std::chrono::microseconds backoff{50};
+      std::chrono::microseconds backoff{kProbeBackoff};
       unsigned spins = 0;
       const auto step = plan.handle_message(
           [&](fluent::borrow_ref &) {
@@ -4377,7 +4441,7 @@ void test_plan_message_edges() {
       native_send(channel.handle, "release-fail");
       mpmc_shm_message raw = native_recv(channel.handle);
       fluent::drain_result result;
-      std::chrono::microseconds backoff{50};
+      std::chrono::microseconds backoff{kProbeBackoff};
       unsigned spins = 0;
       const auto step = plan.handle_message(
           [&](fluent::borrow_ref &) {
@@ -4396,7 +4460,7 @@ void test_plan_message_edges() {
       native_send(channel.handle, "stop");
       mpmc_shm_message raw = native_recv(channel.handle);
       fluent::drain_result result;
-      std::chrono::microseconds backoff{50};
+      std::chrono::microseconds backoff{kProbeBackoff};
       unsigned spins = 0;
       const auto step = plan.handle_message(
           [](fluent::borrow_ref &) { return fluent::flow::stop; }, raw, result,
@@ -4408,12 +4472,13 @@ void test_plan_message_edges() {
   }
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): exhaustive probe table of independent boundary cases
 void test_plan_disposition_edges() {
   const std::string name = make_name("plan-disposition");
   {
-    detail_channel channel(name, 16, kDefaultSlotBytes);
-    detail_channel other(make_name("plan-disposition-other"), kDefaultSlots,
-                         kDefaultSlotBytes);
+    const detail_channel channel(name, kProbeSlots, kDefaultSlotBytes);
+    const detail_channel other(make_name("plan-disposition-other"),
+                               kDefaultSlots, kDefaultSlotBytes);
     mpmc_shm *const saved_handle = channel.state->handle;
     const std::uint64_t capacity = channel.state->capacity;
     const std::uint64_t slot_size = channel.state->slot_size;
@@ -4425,7 +4490,7 @@ void test_plan_disposition_edges() {
     {
       mpmc_shm_message raw{};
       fluent::drain_result result;
-      std::chrono::microseconds backoff{50};
+      std::chrono::microseconds backoff{kProbeBackoff};
       unsigned spins = 0;
       const auto step = plan.handle_disposition(
           ack, raw, result, shm::status::removed, channel.handle, capacity,
@@ -4438,7 +4503,7 @@ void test_plan_disposition_edges() {
       native_send(channel.handle, "forked");
       mpmc_shm_message raw = native_recv(channel.handle);
       fluent::drain_result result;
-      std::chrono::microseconds backoff{50};
+      std::chrono::microseconds backoff{kProbeBackoff};
       unsigned spins = 0;
       channel.state->epoch += 1;
       const auto step = plan.handle_disposition(
@@ -4455,7 +4520,7 @@ void test_plan_disposition_edges() {
       mpmc_shm_message raw = native_recv(channel.handle);
       raw.data = nullptr;
       fluent::drain_result result;
-      std::chrono::microseconds backoff{50};
+      std::chrono::microseconds backoff{kProbeBackoff};
       unsigned spins = 0;
       const auto step = plan.handle_disposition(
           ack, raw, result, shm::status::ok, channel.handle, capacity,
@@ -4466,12 +4531,12 @@ void test_plan_disposition_edges() {
     }
 
     {
-      plan.min_length = 100;
+      plan.min_length = kProbeLength;
       channel.state->handle = other.handle;
       native_send(channel.handle, "filter-fail");
       mpmc_shm_message raw = native_recv(channel.handle);
       fluent::drain_result result;
-      std::chrono::microseconds backoff{50};
+      std::chrono::microseconds backoff{kProbeBackoff};
       unsigned spins = 0;
       const auto step = plan.handle_disposition(
           ack, raw, result, shm::status::ok, channel.handle, capacity,
@@ -4484,12 +4549,12 @@ void test_plan_disposition_edges() {
     }
 
     {
-      plan.min_length = 100;
+      plan.min_length = kProbeLength;
       native_send(channel.handle, "filter-ok");
       mpmc_shm_message raw = native_recv(channel.handle);
       fluent::drain_result result;
-      std::chrono::microseconds backoff{200};
-      unsigned spins = 9;
+      std::chrono::microseconds backoff{kProbeBackoffLong};
+      unsigned spins = kFilterSpins;
       const auto step = plan.handle_disposition(
           ack, raw, result, shm::status::ok, channel.handle, capacity,
           slot_size, backoff, spins);
@@ -4504,7 +4569,7 @@ void test_plan_disposition_edges() {
       native_send(channel.handle, "invalid");
       mpmc_shm_message raw = native_recv(channel.handle);
       fluent::drain_result result;
-      std::chrono::microseconds backoff{50};
+      std::chrono::microseconds backoff{kProbeBackoff};
       unsigned spins = 0;
       bool caught = false;
       try {
@@ -4526,7 +4591,7 @@ void test_plan_disposition_edges() {
       native_send(channel.handle, "requeue-ok");
       mpmc_shm_message raw = native_recv(channel.handle);
       fluent::drain_result result;
-      std::chrono::microseconds backoff{50};
+      std::chrono::microseconds backoff{kProbeBackoff};
       unsigned spins = 0;
       const auto step = plan.handle_disposition(
           [](fluent::disposition_borrow &) {
@@ -4550,7 +4615,7 @@ void test_plan_disposition_edges() {
       native_send(channel.handle, "requeue-fail");
       mpmc_shm_message raw = native_recv(channel.handle);
       fluent::drain_result result;
-      std::chrono::microseconds backoff{50};
+      std::chrono::microseconds backoff{kProbeBackoff};
       unsigned spins = 0;
       const auto step = plan.handle_disposition(
           [&](fluent::disposition_borrow &) {
@@ -4570,7 +4635,7 @@ void test_plan_disposition_edges() {
       native_send(channel.handle, "forked-inline");
       mpmc_shm_message raw = native_recv(channel.handle);
       fluent::drain_result result;
-      std::chrono::microseconds backoff{50};
+      std::chrono::microseconds backoff{kProbeBackoff};
       unsigned spins = 0;
       const auto step = plan.handle_disposition(
           [&](fluent::disposition_borrow &) {
@@ -4590,7 +4655,7 @@ void test_plan_disposition_edges() {
       native_send(channel.handle, "release-fail");
       mpmc_shm_message raw = native_recv(channel.handle);
       fluent::drain_result result;
-      std::chrono::microseconds backoff{50};
+      std::chrono::microseconds backoff{kProbeBackoff};
       unsigned spins = 0;
       const auto step = plan.handle_disposition(
           [&](fluent::disposition_borrow &) {
@@ -4609,7 +4674,7 @@ void test_plan_disposition_edges() {
       native_send(channel.handle, "stop");
       mpmc_shm_message raw = native_recv(channel.handle);
       fluent::drain_result result;
-      std::chrono::microseconds backoff{50};
+      std::chrono::microseconds backoff{kProbeBackoff};
       unsigned spins = 0;
       const auto step = plan.handle_disposition(
           [](fluent::disposition_borrow &) {
@@ -4626,7 +4691,7 @@ void test_plan_disposition_edges() {
 void test_plan_run_budget_edges() {
   const std::string name = make_name("plan-run");
   {
-    detail_channel channel(name, kDefaultSlots, kDefaultSlotBytes);
+    const detail_channel channel(name, kDefaultSlots, kDefaultSlotBytes);
     const auto next = [](fluent::borrow_ref &) { return fluent::flow::next; };
     const auto ack = [](fluent::disposition_borrow &) {
       return fluent::disposition::ack;
@@ -4661,12 +4726,13 @@ void test_plan_run_budget_edges() {
   }
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): exhaustive probe table of independent boundary cases
 void test_pinned_borrow_edges() {
   const std::string name = make_name("pinned-edges");
   {
-    detail_channel channel(name, kDefaultSlots, kDefaultSlotBytes);
-    detail_channel other(make_name("pinned-edges-other"), kDefaultSlots,
-                         kDefaultSlotBytes);
+    const detail_channel channel(name, kDefaultSlots, kDefaultSlotBytes);
+    const detail_channel other(make_name("pinned-edges-other"), kDefaultSlots,
+                               kDefaultSlotBytes);
     const std::uint64_t capacity = channel.state->capacity;
     const std::uint64_t slot_size = channel.state->slot_size;
     fluent::detail::plan plan(channel.state);
@@ -4674,7 +4740,7 @@ void test_pinned_borrow_edges() {
     native_send(channel.handle, "abc");
     mpmc_shm_message raw = native_recv(channel.handle);
     fluent::drain_result first_result;
-    std::chrono::microseconds backoff{50};
+    std::chrono::microseconds backoff{kProbeBackoff};
     unsigned spins = 0;
     std::optional<fluent::pinned_borrow> pinned;
     const auto first_step = plan.handle_message(
@@ -4714,9 +4780,8 @@ void test_pinned_borrow_edges() {
     bool moved_at_threw = false;
     if (pinned.has_value()) {
       first_byte = pinned->at(0);
-      found = pinned->find(std::byte{0x62});
-      starts = pinned->starts_with(std::span<const std::byte>(
-          reinterpret_cast<const std::byte *>("ab"), 2));
+      found = pinned->find(std::byte{kByteB});
+      starts = pinned->starts_with(byte_span("ab"));
       crc = pinned->crc32();
       hash = pinned->hash();
       loaded_byte = pinned->load<std::uint8_t>(0);
@@ -4755,14 +4820,12 @@ void test_pinned_borrow_edges() {
     CHECK(!second_step.has_value());
     CHECK(compared_ok);
     CHECK(compared == std::strong_ordering::less);
-    CHECK(first_byte == std::byte{0x61});
+    CHECK(first_byte == std::byte{kByteA});
     CHECK(found == 1);
     CHECK(starts);
-    CHECK(crc == crc32_ref(std::span<const std::byte>(
-                     reinterpret_cast<const std::byte *>("abc"), 3)));
-    CHECK(hash == fnv1a(std::span<const std::byte>(
-                      reinterpret_cast<const std::byte *>("abc"), 3)));
-    CHECK(loaded_byte == std::uint8_t{0x61});
+    CHECK(crc == crc32_ref(byte_span("abc")));
+    CHECK(hash == fnv1a(byte_span("abc")));
+    CHECK(loaded_byte == std::uint8_t{kByteA});
     CHECK(pinned_order == std::strong_ordering::equal);
     CHECK(at_threw);
     CHECK(load_threw);
@@ -4788,6 +4851,7 @@ void test_pinned_borrow_edges() {
               borrow_over_load = true;
             }
             doubled = std::move(borrow).pin();
+            // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved, clang-analyzer-cplusplus.Move): documented already-transferred borrow
             second_pin_refused = !std::move(borrow).pin().has_value();
             return fluent::flow::next;
           },
@@ -4871,6 +4935,7 @@ void test_pinned_borrow_edges() {
   }
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): exhaustive probe table of independent boundary cases
 void test_disposition_borrow_edges() {
   const std::string name = make_name("disposition-edges");
   {
@@ -4907,11 +4972,10 @@ void test_disposition_borrow_edges() {
             over_load_threw = true;
           }
           starts_empty = borrow.starts_with(std::span<const std::byte>{});
-          starts_hit = borrow.starts_with(std::span<const std::byte>(
-              reinterpret_cast<const std::byte *>("disp"), 4));
+          starts_hit = borrow.starts_with(byte_span("disp"));
           crc = borrow.crc32();
           hash = borrow.hash();
-          found = borrow.find(std::byte{0x69});
+          found = borrow.find(std::byte{kByteI});
           borrow.for_each_byte([&](std::byte value) {
             visited += std::to_integer<std::uint64_t>(value);
           });
@@ -4924,15 +4988,14 @@ void test_disposition_borrow_edges() {
     CHECK(over_load_threw);
     CHECK(starts_empty);
     CHECK(starts_hit);
-    CHECK(crc == crc32_ref(std::span<const std::byte>(
-                     reinterpret_cast<const std::byte *>("dispatch"), 8)));
-    CHECK(hash == fnv1a(std::span<const std::byte>(
-                      reinterpret_cast<const std::byte *>("dispatch"), 8)));
+    CHECK(crc == crc32_ref(byte_span("dispatch")));
+    CHECK(hash == fnv1a(byte_span("dispatch")));
     CHECK(found == 1);
     CHECK(visited != 0);
   }
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): exhaustive probe table of independent boundary cases
 void test_recipe_builder_edges() {
   const std::string name = make_name("recipe-edges");
   {
@@ -4962,7 +5025,7 @@ void test_recipe_builder_edges() {
       negative_range_max = true;
     }
     try {
-      (void)base.keep_if_length_range(5, 4);
+      (void)base.keep_if_length_range(kProbeBoundary, 4);
     } catch (const std::invalid_argument &) {
       reversed_range = true;
     }
@@ -4977,25 +5040,27 @@ void test_recipe_builder_edges() {
       negative_budget = true;
     }
 
-    const std::vector<std::byte> ab = bytes_of("ab");
+    const std::vector<std::byte> bytes_ab = bytes_of("ab");
     const std::vector<std::byte> abc = bytes_of("abc");
-    const std::vector<std::byte> ac = bytes_of("ac");
+    const std::vector<std::byte> bytes_ac = bytes_of("ac");
 
     const fluent::recipe merged = base.keep_if_length_at_least(2)
                                       .keep_if_length_range(1, 10)
-                                      .keep_if_length_range(3, 8);
+                                      .keep_if_length_range(3, kProbeCount);
     const fluent::recipe first_conflict =
         base.keep_if_first_byte(std::byte{1}).keep_if_first_byte(std::byte{2});
     const fluent::recipe same_first =
         base.keep_if_first_byte(std::byte{1}).keep_if_first_byte(std::byte{1});
-    const fluent::recipe extended = base.keep_if_prefix(ab).keep_if_prefix(abc);
-    const fluent::recipe trimmed = base.keep_if_prefix(abc).keep_if_prefix(ab);
+    const fluent::recipe extended =
+        base.keep_if_prefix(bytes_ab).keep_if_prefix(abc);
+    const fluent::recipe trimmed =
+        base.keep_if_prefix(abc).keep_if_prefix(bytes_ab);
     const fluent::recipe prefix_conflict =
-        base.keep_if_prefix(ab).keep_if_prefix(ac);
+        base.keep_if_prefix(bytes_ab).keep_if_prefix(bytes_ac);
     const fluent::recipe empty_parts =
         base.keep_if_prefix(std::span<const std::byte>{})
             .keep_if_contains(std::span<const std::byte>{})
-            .keep_if_contains(ab);
+            .keep_if_contains(bytes_ab);
 
     const auto conflict_result = first_conflict.try_for_each_borrowed(
         [](fluent::borrow_ref &) { return fluent::flow::next; });
@@ -5070,7 +5135,7 @@ void test_channel_edges() {
   shm::status allocation_status = shm::status::ok;
   bool threw_bad_alloc = false;
   {
-    fail_allocations_scope scope;
+    const fail_allocations_scope scope;
     allocation_status =
         fluent::channel::try_connect(allocation_name, config, untouched);
     try {
