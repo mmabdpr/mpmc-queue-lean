@@ -1036,8 +1036,8 @@ static void test_lock_timeout_outcomes(void) {
   if (descriptor < 0) {
     return;
   }
-  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/file.h> to LOCK_EX
   const bool lock_immediate =
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/file.h> to LOCK_EX
       mpmc_shm_lock_timeout((lock_request){descriptor, LOCK_EX, 0}) == 0;
   arm(FAULT_FLOCK, EWOULDBLOCK);
   const bool lock_busy =
@@ -1857,8 +1857,8 @@ static void check_anchor_open_locked_stat_edges(const char *dir,
   const mpmc_shm_status foreign_filesystem =
       mpmc_shm_anchor_open_locked(info, dir_fd, &descriptor);
   struct stat variant;
-  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to AT_SYMLINK_NOFOLLOW
   const int variant_status =
+      // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <fcntl.h> to AT_SYMLINK_NOFOLLOW
       fstatat(dir_fd, "anchor", &variant, AT_SYMLINK_NOFOLLOW);
   arm(FAULT_FSTATAT, EIO);
   const mpmc_shm_status stat_failure =

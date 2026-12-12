@@ -304,8 +304,8 @@ static void test_helping(void) {
     /* Move the write hint back by one full ring: slot 1 now carries position
      * 5, which is ahead of hint 1.  This forces the marker-ahead help path. */
     __atomic_store_n(&queue->write_index, 1, __ATOMIC_RELAXED);
-    marker_pushed = mpmc_push(queue, 12);
     // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
+    marker_pushed = mpmc_push(queue, 12);
     marker_pop = mpmc_pop(queue, &marker_value);
     mpmc_destroy(queue);
   }
@@ -338,11 +338,11 @@ static void test_horizon(void) {
     __atomic_store(&mpmc_slots(queue)[highest_position & queue->mask].value,
                    &cell, __ATOMIC_RELAXED);
     __atomic_store_n(&queue->write_index, highest_position, __ATOMIC_RELAXED);
-    pushed = mpmc_push(queue, 123); /* marker 2*w+1 must not overflow */
     // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
+    pushed = mpmc_push(queue, 123); /* marker 2*w+1 must not overflow */
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the horizon literal is the value under test
     horizon_rejected = !mpmc_push(queue, 124); /* horizon reached */
     __atomic_store_n(&queue->read_index, highest_position, __ATOMIC_RELAXED);
-    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
     popped = mpmc_pop(queue, &value);
     mpmc_destroy(queue);
   }
@@ -354,10 +354,10 @@ static void test_horizon(void) {
   CHECK(value == UNTOUCHED); /* reset marker 2*(w+C) must not overflow */
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): linear scenario composition; extracting helpers would hide the tested sequence
 static void test_abi_validation(void) {
   const bool null_rejected = !mpmc_valid(NULL);
 
-  // NOLINTNEXTLINE(readability-function-cognitive-complexity): linear scenario composition; extracting helpers would hide the tested sequence
   struct mpmc_queue fake = {0};
   const bool zero_rejected = !mpmc_valid(&fake);
   fake.magic = MPMC_MAGIC;
@@ -396,13 +396,13 @@ static void test_abi_validation(void) {
   CHECK(restored_accepted);
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): linear scenario composition; extracting helpers would hide the tested sequence
 static void test_invalid(void) {
   static const uint64_t sizes[] = {0, 1, 3, 6, UINT64_C(1) << 25U, UINT64_MAX};
+  // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the element count is the table size under test
   bool rejected[6] = {false, false, false, false, false, false};
-  // NOLINTNEXTLINE(readability-function-cognitive-complexity): linear scenario composition; extracting helpers would hide the tested sequence
   for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
     rejected[i] = mpmc_create(sizes[i]) == NULL;
-    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
   }
 
   const mpmc_new_geometry zero_limit = {4, 0};
