@@ -6117,6 +6117,117 @@ static void test_create_or_reclaim_edges(void) {
   CHECK(reclaimed_channel);
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): one flat table of independent guard cases; splitting it would obscure the coverage map
+static void test_hot_path_corrupt_queues(void) {
+  /* Arrange */
+  char dir[MPMC_SHM_PATH_MAX];
+  CHECK(make_temp_dir(dir, sizeof(dir)) == 1);
+  test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", dir);
+  char name[TEST_BUFFER_BYTES];
+  mpmc_test_name(name, sizeof(name), "internals", "hotcorrupt");
+  mpmc_shm_config config =
+      mpmc_test_config((mpmc_test_geometry){2, TEST_SLOT_SIZE});
+  mpmc_shm_status err = MPMC_SHM_OK;
+  mpmc_shm *channel = mpmc_shm_connect(name, &config, &err);
+  CHECK(channel != NULL);
+  if (channel == NULL) {
+    test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
+    (void)unlink(dir);
+    return;
+  }
+  void *buffer = NULL;
+  uint64_t capacity = 0;
+  mpmc_shm_ticket ticket = {0};
+  mpmc_shm_ticket publish_ticket = {.owner = channel, .slot = 0};
+  uint64_t sequence = 0;
+
+  /* Act */
+  /* The freshly created free queue already holds every slot, so recycling an
+   * unowned slot makes the free-queue push report FULL: corruption. */
+  const mpmc_shm_status recycle_status = mpmc_shm_recycle_slot(channel, 0);
+  /* Pop one real slot, then plant an out-of-range slot id behind it. */
+  const mpmc_shm_status first_reserve =
+      mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
+  const int planted =
+      mpmc_kernel_push(channel->freeq, channel->slots, channel->mask,
+                       channel->limit, channel->slots,
+                       &sequence) == MPMC_KERNEL_OK;
+  const mpmc_shm_status second_reserve =
+      mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
+  const mpmc_shm_status corrupt_reserve =
+      mpmc_shm_try_reserve(channel, &buffer, &capacity, &ticket);
+  /* Fill the data queue with every slot, then publish a free-list token: a
+   * FULL data queue for a valid token is corruption too. */
+  uint64_t fill_sequence = 0;
+  int filled = 1;
+  for (uint64_t slot = 0; slot < channel->slots; ++slot) {
+    filled = filled && mpmc_kernel_push(channel->dataq, channel->slots,
+                                        channel->mask, channel->limit, slot,
+                                        &fill_sequence) == MPMC_KERNEL_OK;
+  }
+  const mpmc_shm_status publish_status =
+      mpmc_shm_publish(channel, &publish_ticket, 0);
+  /* A full data queue also rejects a raw test injection and an accepted
+   * requeue push, and the token helpers must reject a missing token. */
+  const int inject_full = mpmc_shm_test_inject_descriptor(channel, 0);
+  mpmc_shm_message full_message = {
+      .owner = channel, .slot = 0, .len = 0, .data = NULL};
+  const mpmc_shm_status requeue_full = mpmc_shm_requeue(channel, &full_message);
+  const int null_ticket = mpmc_shm_ticket_valid(channel, NULL);
+  const int null_message = mpmc_shm_message_valid(channel, NULL);
+
+  /* Assert */
+  CHECK(recycle_status == MPMC_SHM_CORRUPT);
+  CHECK(first_reserve == MPMC_SHM_OK);
+  CHECK(planted);
+  CHECK(second_reserve == MPMC_SHM_OK);
+  CHECK(corrupt_reserve == MPMC_SHM_CORRUPT);
+  CHECK(filled);
+  CHECK(publish_status == MPMC_SHM_CORRUPT);
+  CHECK(inject_full == -1);
+  CHECK(requeue_full == MPMC_SHM_CORRUPT);
+  CHECK(null_ticket == 0);
+  CHECK(null_message == 0);
+
+  mpmc_shm_close(channel);
+  (void)mpmc_shm_remove(name, NULL);
+  test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
+  (void)unlink(dir);
+}
+
+static void test_internal_name_failure_edges(void) {
+  /* Arrange */
+  char name[TEST_BUFFER_BYTES];
+  mpmc_test_name(name, sizeof(name), "internals", "internalname");
+  char internal[MPMC_SHM_NAME_SHM_BYTES];
+  char dir[MPMC_SHM_PATH_MAX];
+  char anchor_path[MPMC_SHM_PATH_MAX];
+  CHECK(make_temp_dir(dir, sizeof(dir)) == 1);
+  const bool joined =
+      join_path(anchor_path, sizeof(anchor_path), dir, "anchor");
+  test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", "/nonexistent-mpmc-parent/child");
+
+  /* Act */
+  const mpmc_shm_status missing_root =
+      mpmc_shm_test_internal_name(name, internal, sizeof(internal));
+  test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", dir);
+#if defined(__APPLE__)
+  arm(FAULT_SYSCONF, EIO);
+#else
+  arm(FAULT_STAT, EIO);
+#endif
+  const mpmc_shm_status unsupported =
+      mpmc_shm_test_internal_name(name, internal, sizeof(internal));
+  test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
+
+  /* Assert */
+  CHECK(missing_root == MPMC_SHM_NOT_FOUND);
+  CHECK(unsupported == MPMC_SHM_UNSUPPORTED);
+  CHECK(joined);
+  (void)unlink(anchor_path);
+  (void)rmdir(dir);
+}
+
 int main(void) {
   reset_faults();
   test_path_helpers();
@@ -6192,6 +6303,8 @@ int main(void) {
   test_attach_validation_edges();
   test_attach_holders_edges();
   test_create_or_reclaim_edges();
+  test_hot_path_corrupt_queues();
+  test_internal_name_failure_edges();
   if (failures != 0) {
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): fixed-format diagnostic to stderr; Annex-K fprintf_s is unavailable on Linux and macOS
     (void)fprintf(stderr, "%d shm internals failure(s)\n", failures);
