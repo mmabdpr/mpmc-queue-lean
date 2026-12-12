@@ -59,6 +59,7 @@ int sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp,
 }
 #endif
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): linear scenario composition; extracting helpers would hide the tested sequence
 static void test_queue_paths(void) {
   mpmc_queue *queue = mpmc_create(4);
   const bool created = queue != NULL;
@@ -75,15 +76,19 @@ static void test_queue_paths(void) {
   bool wrap_overflow_rejected = false;
   bool null_message_rejected = false;
   if (created) {
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
     first_pushed = mpmc_push(queue, 11);
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
     second_pushed = mpmc_push(queue, 22);
     size_after_two = mpmc_size_approx_internal(queue);
     first_pop = mpmc_pop(queue, &first_value);
     second_pop = mpmc_pop(queue, &second_value);
     empty_pop = mpmc_pop(queue, &empty_value);
     for (uint64_t i = 0; i < 4; ++i) {
+      // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
       wrap_pushed[i] = mpmc_push(queue, 100 + i);
     }
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
     wrap_overflow_rejected = !mpmc_push(queue, 999);
     null_message_rejected = !mpmc_pop(queue, NULL);
     mpmc_destroy(queue);
@@ -105,9 +110,11 @@ static void test_queue_paths(void) {
   CHECK(null_message_rejected);
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): linear scenario composition; extracting helpers would hide the tested sequence
 static void test_invalid_inputs(void) {
   static const uint64_t sizes[] = {0,         1, 3, 6, MPMC_MAX_CAPACITY + 1U,
                                    UINT64_MAX};
+  // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
   bool rejected[6] = {false, false, false, false, false, false};
   for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
     rejected[i] = mpmc_create(sizes[i]) == NULL;

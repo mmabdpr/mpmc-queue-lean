@@ -10,6 +10,7 @@
  */
 #include "mpmc.h"
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +24,10 @@ namespace {
 struct test_counters {
   static inline int failures = 0;
 };
+
+constexpr std::size_t kFifoSize = 4;
+constexpr std::uint64_t kFifoBase = 1000;
+constexpr std::uint64_t kFifoOverflow = 9999;
 
 /* A failed diagnostic write would hide the failure itself; stop instead. */
 void require_write(int result) {
@@ -56,28 +61,36 @@ void report_failure(const char *file, int line, const char *expression) {
     }                                                                          \
   }()
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): linear scenario composition; extracting helpers would hide the tested sequence
 void check_fifo(mpmc::queue &queue) {
-  bool pushed[4] = {false, false, false, false};
-  for (std::uint64_t i = 0; i < 4; ++i) {
-    pushed[i] = queue.push(1000 + i);
-  }
-  const bool overflow_rejected = !queue.push(9999);
-  std::uint64_t values[4] = {0, 0, 0, 0};
-  bool popped[4] = {false, false, false, false};
-  for (std::uint64_t i = 0; i < 4; ++i) {
-    popped[i] = queue.pop(values[i]);
-  }
+  std::array<bool, kFifoSize> pushed{};
+  pushed[0] = queue.push(kFifoBase);
+  pushed[1] = queue.push(kFifoBase + 1);
+  pushed[2] = queue.push(kFifoBase + 2);
+  pushed[3] = queue.push(kFifoBase + 3);
+  const bool overflow_rejected = !queue.push(kFifoOverflow);
+  std::array<std::uint64_t, kFifoSize> values{};
+  std::array<bool, kFifoSize> popped{};
+  popped[0] = queue.pop(values[0]);
+  popped[1] = queue.pop(values[1]);
+  popped[2] = queue.pop(values[2]);
+  popped[3] = queue.pop(values[3]);
   std::uint64_t empty_value = 0;
   const bool empty_pop = queue.pop(empty_value);
 
-  for (std::uint64_t i = 0; i < 4; ++i) {
-    CHECK(pushed[i]);
-  }
+  CHECK(pushed[0]);
+  CHECK(pushed[1]);
+  CHECK(pushed[2]);
+  CHECK(pushed[3]);
   CHECK(overflow_rejected);
-  for (std::uint64_t i = 0; i < 4; ++i) {
-    CHECK(popped[i]);
-    CHECK(values[i] == 1000 + i);
-  }
+  CHECK(popped[0]);
+  CHECK(popped[1]);
+  CHECK(popped[2]);
+  CHECK(popped[3]);
+  CHECK(values[0] == kFifoBase);
+  CHECK(values[1] == kFifoBase + 1);
+  CHECK(values[2] == kFifoBase + 2);
+  CHECK(values[3] == kFifoBase + 3);
   CHECK(!empty_pop);
 }
 

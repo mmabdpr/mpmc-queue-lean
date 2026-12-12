@@ -68,6 +68,7 @@ static void check_mixed_pop(uint64_t value, uint64_t expected, bool popped) {
   CHECK(popped && value == expected);
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): linear scenario composition; extracting helpers would hide the tested sequence
 static void test_basic_fifo(void) {
   mpmc_queue *queue = mpmc_create(4);
   const bool created = queue != NULL;
@@ -96,8 +97,10 @@ static void test_basic_fifo(void) {
   if (created) {
     empty_size = mpmc_size_approx_internal(queue);
     for (uint64_t i = 0; i < 4; ++i) {
+      // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
       filled[i] = mpmc_push(queue, 100 + i);
     }
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
     overflow_rejected = !mpmc_push(queue, 999);
     full_size = mpmc_size_approx_internal(queue);
     for (uint64_t i = 0; i < 4; ++i) {
@@ -107,12 +110,14 @@ static void test_basic_fifo(void) {
     empty_pop = mpmc_pop(queue, &empty_value);
     empty_size_after = mpmc_size_approx_internal(queue);
 
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
     single_pushed = mpmc_push(queue, 7);
     single_pop = mpmc_pop(queue, &single_value);
     single_second_pop = mpmc_pop(queue, &single_value);
 
     zero_pushed = mpmc_push(queue, 0);
     max_pushed = mpmc_push(queue, UINT64_MAX);
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
     high_bit_pushed = mpmc_push(queue, UINT64_C(1) << 63U);
     zero_pop = mpmc_pop(queue, &zero_value);
     max_pop = mpmc_pop(queue, &max_value);
@@ -166,6 +171,7 @@ static void test_wraparound(void) {
   CHECK(!results.empty_failed);
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): linear scenario composition; extracting helpers would hide the tested sequence
 static void test_exhaustion(void) {
   const mpmc_new_geometry geometry = {SLOTS, LIMIT};
   mpmc_queue *queue = mpmc_new(geometry);
@@ -180,6 +186,7 @@ static void test_exhaustion(void) {
     for (uint64_t i = 0; i < LIMIT; ++i) {
       pushed[i] = mpmc_push(queue, i);
     }
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
     overflow_rejected = !mpmc_push(queue, 6);
     for (uint64_t i = 0; i < LIMIT; ++i) {
       popped[i] = mpmc_pop(queue, &values[i]);
@@ -198,6 +205,7 @@ static void test_exhaustion(void) {
   CHECK(!empty_pop);
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): linear scenario composition; extracting helpers would hide the tested sequence
 static void test_min_capacity(void) {
   mpmc_queue *queue = mpmc_create(2);
   const bool created = queue != NULL;
@@ -267,6 +275,7 @@ static void test_mixed_calls(void) {
   CHECK(!empty_pop);
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): linear scenario composition; extracting helpers would hide the tested sequence
 static void test_helping(void) {
   mpmc_queue *queue = mpmc_create(4);
   const bool created = queue != NULL;
@@ -280,9 +289,11 @@ static void test_helping(void) {
   uint64_t marker_value = 0;
   bool marker_pop = false;
   if (created) {
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
     first_pushed = mpmc_push(queue, 10); /* write_index = 1 */
     __atomic_store_n(&queue->write_index, 0, __ATOMIC_RELAXED); /* stale hint */
     second_pushed =
+        // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
         mpmc_push(queue, 11); /* the helper advances 0 -> 1, then pushes at 1 */
     first_pop = mpmc_pop(queue, &first_value);
 
@@ -294,6 +305,7 @@ static void test_helping(void) {
      * 5, which is ahead of hint 1.  This forces the marker-ahead help path. */
     __atomic_store_n(&queue->write_index, 1, __ATOMIC_RELAXED);
     marker_pushed = mpmc_push(queue, 12);
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
     marker_pop = mpmc_pop(queue, &marker_value);
     mpmc_destroy(queue);
   }
@@ -327,8 +339,10 @@ static void test_horizon(void) {
                    &cell, __ATOMIC_RELAXED);
     __atomic_store_n(&queue->write_index, highest_position, __ATOMIC_RELAXED);
     pushed = mpmc_push(queue, 123); /* marker 2*w+1 must not overflow */
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
     horizon_rejected = !mpmc_push(queue, 124); /* horizon reached */
     __atomic_store_n(&queue->read_index, highest_position, __ATOMIC_RELAXED);
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
     popped = mpmc_pop(queue, &value);
     mpmc_destroy(queue);
   }
@@ -343,6 +357,7 @@ static void test_horizon(void) {
 static void test_abi_validation(void) {
   const bool null_rejected = !mpmc_valid(NULL);
 
+  // NOLINTNEXTLINE(readability-function-cognitive-complexity): linear scenario composition; extracting helpers would hide the tested sequence
   struct mpmc_queue fake = {0};
   const bool zero_rejected = !mpmc_valid(&fake);
   fake.magic = MPMC_MAGIC;
@@ -384,8 +399,10 @@ static void test_abi_validation(void) {
 static void test_invalid(void) {
   static const uint64_t sizes[] = {0, 1, 3, 6, UINT64_C(1) << 25U, UINT64_MAX};
   bool rejected[6] = {false, false, false, false, false, false};
+  // NOLINTNEXTLINE(readability-function-cognitive-complexity): linear scenario composition; extracting helpers would hide the tested sequence
   for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
     rejected[i] = mpmc_create(sizes[i]) == NULL;
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
   }
 
   const mpmc_new_geometry zero_limit = {4, 0};

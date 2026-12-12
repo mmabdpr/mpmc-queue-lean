@@ -983,12 +983,13 @@ static void test_exact_io_failures(void) {
   if (descriptor < 0) {
     return;
   }
-  const bool prefilled = pwrite(descriptor, buffer, sizeof(buffer), 0) ==
-                         (ssize_t)sizeof(buffer);
+  const bool prefilled =
+      pwrite(descriptor, buffer, sizeof(buffer), 0) == (ssize_t)sizeof(buffer);
   const bool zero_read = mpmc_shm_read_exact_at(descriptor, buffer, 0, 0) == 1;
   const bool full_read =
       mpmc_shm_read_exact_at(descriptor, buffer, sizeof(buffer), 0) == 1;
-  const bool zero_write = mpmc_shm_write_exact_at(descriptor, buffer, 0, 0) == 1;
+  const bool zero_write =
+      mpmc_shm_write_exact_at(descriptor, buffer, 0, 0) == 1;
   const bool full_write =
       mpmc_shm_write_exact_at(descriptor, buffer, sizeof(buffer), 0) == 1;
   check_exact_read_failures(descriptor, buffer);
@@ -1092,8 +1093,8 @@ static void test_layout_edge_cases(void) {
   const mpmc_shm_status one_peer = mpmc_shm_compute_layout(1, 64, &layout);
   const mpmc_shm_status odd_peers = mpmc_shm_compute_layout(3, 64, &layout);
   const mpmc_shm_status no_slot_bytes = mpmc_shm_compute_layout(2, 0, &layout);
-  const mpmc_shm_status huge_slot = mpmc_shm_compute_layout(
-      2, MPMC_SHM_MAX_SLOT_SIZE + 1, &layout);
+  const mpmc_shm_status huge_slot =
+      mpmc_shm_compute_layout(2, MPMC_SHM_MAX_SLOT_SIZE + 1, &layout);
   const mpmc_shm_status max_slots =
       mpmc_shm_compute_layout(MPMC_SHM_MAX_SLOTS, 64, &layout);
   const mpmc_shm_status max_slots_and_slot = mpmc_shm_compute_layout(
@@ -1116,8 +1117,7 @@ static void test_validate_config_edges(void) {
   const mpmc_shm_status no_size = mpmc_shm_validate_config(&config, &layout);
   config.size = (uint32_t)sizeof(config);
   config.peers = MPMC_SHM_PEERS_NONE;
-  const mpmc_shm_status no_trust =
-      mpmc_shm_validate_config(&config, &layout);
+  const mpmc_shm_status no_trust = mpmc_shm_validate_config(&config, &layout);
   // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange): a deliberately out-of-range peers value exercises the validation guard
   config.peers = (mpmc_shm_peers)TEST_INVALID_PEERS;
   const mpmc_shm_status invalid_peers =
@@ -1329,17 +1329,14 @@ static void check_anchor_root_from_tmpdir(char *out, size_t capacity) {
 
 static void check_anchor_root_from_override(char *out, size_t capacity) {
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", "relative");
-  const bool relative_rejected =
-      mpmc_shm_test_anchor_root(out, capacity) == -1;
+  const bool relative_rejected = mpmc_shm_test_anchor_root(out, capacity) == -1;
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", "/abs");
-  const bool override_accepted =
-      mpmc_shm_test_anchor_root(out, capacity) == 1;
+  const bool override_accepted = mpmc_shm_test_anchor_root(out, capacity) == 1;
   const bool override_path = strcmp(out, "/abs") == 0;
   const bool short_buffer = mpmc_shm_test_anchor_root(out, 4) == -1;
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", "");
   test_env_set("TEST_TMPDIR", "");
-  const bool empty_environment =
-      mpmc_shm_test_anchor_root(out, capacity) == 0;
+  const bool empty_environment = mpmc_shm_test_anchor_root(out, capacity) == 0;
   test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
   test_env_unset("TEST_TMPDIR");
   CHECK(relative_rejected);
@@ -1383,8 +1380,8 @@ static void test_build_names_edges(void) {
   mpmc_shm_names names;
   zero_bytes(&info, sizeof(info));
   zero_bytes(&names, sizeof(names));
-  const bool copied = copy_text(info.anchor_path, sizeof(info.anchor_path),
-                                "/tmp/mpmc-anchor");
+  const bool copied =
+      copy_text(info.anchor_path, sizeof(info.anchor_path), "/tmp/mpmc-anchor");
   const mpmc_shm_status built = mpmc_shm_build_names("name", &info, &names);
   const bool rooted = names.shm[0] == '/';
 #if defined(__APPLE__)
@@ -1407,29 +1404,30 @@ static void test_build_names_edges(void) {
 static void test_namespace_discriminator_edges(void) {
   uint8_t discriminator[MPMC_SHM_DISCRIMINATOR_BYTES];
   size_t length = 0;
-  const bool generated = mpmc_shm_namespace_discriminator(
-                             discriminator, sizeof(discriminator), &length) == 1;
+  const bool generated =
+      mpmc_shm_namespace_discriminator(discriminator, sizeof(discriminator),
+                                       &length) == 1;
   const bool has_length = length != 0;
-  const bool zero_capacity = mpmc_shm_namespace_discriminator(
-                                 discriminator, 0, &length) == 0;
+  const bool zero_capacity =
+      mpmc_shm_namespace_discriminator(discriminator, 0, &length) == 0;
 #if defined(__APPLE__)
   arm(FAULT_SYSCONF, EIO);
-  const bool sysctl_failure = mpmc_shm_namespace_discriminator(
-                                  discriminator, sizeof(discriminator),
-                                  &length) == 0;
+  const bool sysctl_failure =
+      mpmc_shm_namespace_discriminator(discriminator, sizeof(discriminator),
+                                       &length) == 0;
   arm_after(FAULT_SYSCONF, EIO);
-  const bool sysctl_retried = mpmc_shm_namespace_discriminator(
-                                  discriminator, sizeof(discriminator),
-                                  &length) == 0;
+  const bool sysctl_retried =
+      mpmc_shm_namespace_discriminator(discriminator, sizeof(discriminator),
+                                       &length) == 0;
   faults.sysctl_zero_length_remaining = 1;
-  const bool zero_length = mpmc_shm_namespace_discriminator(
-                               discriminator, sizeof(discriminator),
-                               &length) == 0;
+  const bool zero_length =
+      mpmc_shm_namespace_discriminator(discriminator, sizeof(discriminator),
+                                       &length) == 0;
 #else
   arm(FAULT_OPEN, ENOENT);
-  const bool open_failure = mpmc_shm_namespace_discriminator(
-                                discriminator, sizeof(discriminator),
-                                &length) == 0;
+  const bool open_failure =
+      mpmc_shm_namespace_discriminator(discriminator, sizeof(discriminator),
+                                       &length) == 0;
 #endif
   CHECK(generated);
   CHECK(has_length);
@@ -1514,8 +1512,7 @@ static void check_sidecar_open_permission_edges(const char *dir, int dir_fd) {
   const int loose_rejected = mpmc_shm_open_sidecar(dir_fd, "loose");
   faults.statfs.f_flags = 0;
   faults.statfs_remaining = 1;
-  const int foreign_rejected =
-      mpmc_shm_open_sidecar(dir_fd, "sidecar-local");
+  const int foreign_rejected = mpmc_shm_open_sidecar(dir_fd, "sidecar-local");
   CHECK(loose_created);
   CHECK(loose_rejected == -EPERM);
   CHECK(foreign_rejected == -EPERM);
@@ -1731,8 +1728,7 @@ static void check_anchor_open_dir_rejections(const char *dir,
   int dir_fd = -1;
   const bool copied_missing = copy_text(info->dir_path, sizeof(info->dir_path),
                                         "/nonexistent-mpmc-parent/child");
-  const mpmc_shm_status missing =
-      mpmc_shm_anchor_open_dir(info, &dir_fd);
+  const mpmc_shm_status missing = mpmc_shm_anchor_open_dir(info, &dir_fd);
   char file[MPMC_SHM_PATH_MAX];
   const bool joined = join_path(file, sizeof(file), dir, "file");
   int descriptor =
@@ -1741,8 +1737,8 @@ static void check_anchor_open_dir_rejections(const char *dir,
   if (created) {
     close(descriptor);
   }
-  const bool copied_file = copy_text(info->dir_path, sizeof(info->dir_path),
-                                     file);
+  const bool copied_file =
+      copy_text(info->dir_path, sizeof(info->dir_path), file);
   const mpmc_shm_status not_directory = mpmc_shm_anchor_open_dir(info, &dir_fd);
   (void)unlink(file);
   CHECK(copied_missing);
@@ -1769,8 +1765,7 @@ static void check_anchor_open_dir_creates(const char *dir,
                                           mpmc_shm_anchor_info *info) {
   int dir_fd = -1;
   arm_after(FAULT_FSTAT, EIO);
-  const mpmc_shm_status stat_failure =
-      mpmc_shm_anchor_open_dir(info, &dir_fd);
+  const mpmc_shm_status stat_failure = mpmc_shm_anchor_open_dir(info, &dir_fd);
   char subdir[MPMC_SHM_PATH_MAX];
   const bool joined = join_path(subdir, sizeof(subdir), dir, "newdir");
   const bool copied = copy_text(info->dir_path, sizeof(info->dir_path), subdir);
@@ -1889,6 +1884,7 @@ static void check_anchor_open_locked_stat_edges(const char *dir,
 }
 
 /* A second holder of the exclusive lock must exhaust the deadline budget. */
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): linear scenario composition; extracting helpers would hide the tested sequence
 static void check_anchor_open_locked_timeout(const char *dir,
                                              mpmc_shm_anchor_info *info) {
   char path[MPMC_SHM_PATH_MAX];
@@ -1977,8 +1973,7 @@ static void check_anchor_nonce_accepted(void) {
   if (descriptor < 0) {
     return;
   }
-  const mpmc_shm_status result =
-      mpmc_shm_anchor_read_nonce(descriptor, nonce);
+  const mpmc_shm_status result = mpmc_shm_anchor_read_nonce(descriptor, nonce);
   close(descriptor);
   CHECK(result == MPMC_SHM_OK);
 }
@@ -1994,8 +1989,7 @@ static void check_anchor_nonce_zero_rejected(void) {
   }
   const int pwrite_status =
       pwrite(descriptor, zeros, sizeof(zeros), 0) == (ssize_t)sizeof(zeros);
-  const mpmc_shm_status result =
-      mpmc_shm_anchor_read_nonce(descriptor, nonce);
+  const mpmc_shm_status result = mpmc_shm_anchor_read_nonce(descriptor, nonce);
   close(descriptor);
   CHECK(pwrite_status);
   CHECK(result == MPMC_SHM_CORRUPT);
@@ -2096,8 +2090,7 @@ static void check_anchor_resolve_directory_rejected(mpmc_shm_anchor_info *info,
   const int mkdir_status = mkdir(path, TEST_MODE_DIR_PRIVATE);
   test_env_set("MPMC_SHM_TEST_ANCHOR_DIR", dir);
   int dir_fd = -1;
-  const mpmc_shm_status directory =
-      mpmc_shm_anchor_resolve(info, &dir_fd);
+  const mpmc_shm_status directory = mpmc_shm_anchor_resolve(info, &dir_fd);
   const int rmdir_status = rmdir(path);
   test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
   (void)unlink(path);
@@ -2113,8 +2106,7 @@ static void check_anchor_resolve_contents(mpmc_shm_anchor_info *info,
   uint8_t zeros[MPMC_SHM_NONCE_BYTES] = {0};
   const bool zero_anchor = write_anchor(dir, zeros, sizeof(zeros)) == 1;
   int dir_fd = -1;
-  const mpmc_shm_status zero_nonce =
-      mpmc_shm_anchor_resolve(info, &dir_fd);
+  const mpmc_shm_status zero_nonce = mpmc_shm_anchor_resolve(info, &dir_fd);
   uint8_t nonce[MPMC_SHM_NONCE_BYTES];
   fill_bytes(TEST_PATTERN_B, nonce, sizeof(nonce));
   const bool valid_anchor = write_anchor(dir, nonce, sizeof(nonce)) == 1;
@@ -2169,8 +2161,8 @@ static void check_revalidate_anchor_path_stat(mpmc_shm_anchor_info *info,
   char saved[MPMC_SHM_PATH_MAX];
   copy_bytes(saved, sizeof(saved), info->dir_path);
   char missing[MPMC_SHM_PATH_MAX];
-  const bool joined = join_path(missing, sizeof(missing), info->dir_path,
-                                "missing");
+  const bool joined =
+      join_path(missing, sizeof(missing), info->dir_path, "missing");
   const bool copied_missing =
       copy_text(info->dir_path, sizeof(info->dir_path), missing);
   const bool missing_rejected = mpmc_shm_revalidate_anchor(info, dir_fd) == 0;
@@ -2268,7 +2260,8 @@ static void check_revalidate_anchor_nonce(mpmc_shm_anchor_info *info,
   fill_bytes(TEST_PATTERN_D, other, sizeof(other));
   const bool other_written = write_anchor(dir, other, sizeof(other)) == 1;
   const bool other_rejected = mpmc_shm_revalidate_anchor(info, dir_fd) == 0;
-  const bool nonce_restored = write_anchor(dir, nonce, MPMC_SHM_NONCE_BYTES) == 1;
+  const bool nonce_restored =
+      write_anchor(dir, nonce, MPMC_SHM_NONCE_BYTES) == 1;
   const bool accepted = mpmc_shm_revalidate_anchor(info, dir_fd) == 1;
   CHECK(read_failure);
   CHECK(other_written);
@@ -2317,7 +2310,8 @@ static void check_live_record_roundtrip(const uint8_t *nonce,
   if (descriptor < 0) {
     return;
   }
-  const bool written = mpmc_shm_write_live_record(descriptor, nonce, fields) == 1;
+  const bool written =
+      mpmc_shm_write_live_record(descriptor, nonce, fields) == 1;
   mpmc_shm_live_record record;
   const bool read = mpmc_shm_read_live_record(descriptor, &record) == 1;
   const bool committed = record.state == MPMC_SHM_LIVE_COMMITTED;
@@ -2452,7 +2446,8 @@ static void check_validate_shm_fd_size_edges(int descriptor, uint64_t *size) {
       mpmc_shm_validate_shm_fd(descriptor, size);
   const mpmc_shm_status still_prefix_only =
       mpmc_shm_validate_shm_fd(descriptor, size);
-  const int truncate_status = ftruncate(descriptor, (off_t)MPMC_SHM_PREFIX_BYTES);
+  const int truncate_status =
+      ftruncate(descriptor, (off_t)MPMC_SHM_PREFIX_BYTES);
   const mpmc_shm_status full_prefix =
       mpmc_shm_validate_shm_fd(descriptor, size);
   CHECK(negative_size == MPMC_SHM_IO);
@@ -2505,6 +2500,7 @@ static void test_open_existing_cloexec_failure(void) {
 static void
 check_build_names_format_failures(const mpmc_shm_anchor_info *info) {
   mpmc_shm_names names;
+  // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
   mpmc_shm_status results[8];
   int result_count = 0;
   for (int call = 0; call < 4; ++call) {
@@ -2525,16 +2521,15 @@ check_build_names_format_failures(const mpmc_shm_anchor_info *info) {
 static void test_format_failure_edges(void) {
   mpmc_shm_anchor_info info;
   zero_bytes(&info, sizeof(info));
-  const bool copied = copy_text(info.anchor_path, sizeof(info.anchor_path),
-                                "/tmp/mpmc-anchor");
+  const bool copied =
+      copy_text(info.anchor_path, sizeof(info.anchor_path), "/tmp/mpmc-anchor");
   check_build_names_format_failures(&info);
   char dir[MPMC_SHM_PATH_MAX];
   test_env_unset("MPMC_SHM_TEST_ANCHOR_DIR");
   arm(FAULT_FORMAT, 0);
   faults.format_skip = 0;
   faults.format_result = -1;
-  const mpmc_shm_status dir_path =
-      mpmc_shm_anchor_dir_path(dir, sizeof(dir));
+  const mpmc_shm_status dir_path = mpmc_shm_anchor_dir_path(dir, sizeof(dir));
   test_env_set("TEST_TMPDIR", "/tmp/x");
   char out[TEST_BUFFER_BYTES];
   arm(FAULT_FORMAT, 0);
@@ -4346,23 +4341,23 @@ static void test_prefix_identity_and_header_matching(void) {
   const bool identity_without_live =
       mpmc_shm_prefix_identity_matches(&prefix, name, anchor_nonce, NULL) == 1;
   prefix.name_len = (uint32_t)name_len + 1U;
-  const bool wrong_name_length = mpmc_shm_prefix_identity_matches(
-                                     &prefix, name, anchor_nonce, live_nonce) ==
-                                 0;
+  const bool wrong_name_length =
+      mpmc_shm_prefix_identity_matches(&prefix, name, anchor_nonce,
+                                       live_nonce) == 0;
   prefix.name_len = (uint32_t)name_len;
   prefix.name[0] = (uint8_t)'x';
   const bool wrong_name = mpmc_shm_prefix_identity_matches(
                               &prefix, name, anchor_nonce, live_nonce) == 0;
   prefix.name[0] = (uint8_t)name[0];
   prefix.anchor_nonce[0] ^= 1U;
-  const bool wrong_anchor_nonce = mpmc_shm_prefix_identity_matches(
-                                      &prefix, name, anchor_nonce,
-                                      live_nonce) == 0;
+  const bool wrong_anchor_nonce =
+      mpmc_shm_prefix_identity_matches(&prefix, name, anchor_nonce,
+                                       live_nonce) == 0;
   prefix.anchor_nonce[0] ^= 1U;
   prefix.live_nonce[0] ^= 1U;
-  const bool wrong_live_nonce = mpmc_shm_prefix_identity_matches(
-                                    &prefix, name, anchor_nonce, live_nonce) ==
-                                0;
+  const bool wrong_live_nonce =
+      mpmc_shm_prefix_identity_matches(&prefix, name, anchor_nonce,
+                                       live_nonce) == 0;
   prefix.live_nonce[0] ^= 1U;
 
   mpmc_shm_header header;
@@ -4945,30 +4940,26 @@ static void test_create_handle_edges(void) {
   CHECK(shm_fd >= 0);
   mpmc_shm *channel = NULL;
   arm(FAULT_CALLOC, ENOMEM);
-  const mpmc_shm_status allocation_failure =
-      mpmc_shm_create_handle(shm_fd, fixture.live_fd, NULL, &fixture.layout,
-                             &fixture.names, &fixture.anchor,
-                             fixture.anchor.nonce, fixture.anchor.nonce,
-                             fixture.anchor.nonce, &channel);
+  const mpmc_shm_status allocation_failure = mpmc_shm_create_handle(
+      shm_fd, fixture.live_fd, NULL, &fixture.layout, &fixture.names,
+      &fixture.anchor, fixture.anchor.nonce, fixture.anchor.nonce,
+      fixture.anchor.nonce, &channel);
   arm(FAULT_FLOCK, EIO);
-  const mpmc_shm_status lock_failure =
-      mpmc_shm_create_handle(shm_fd, fixture.live_fd, NULL, &fixture.layout,
-                             &fixture.names, &fixture.anchor,
-                             fixture.anchor.nonce, fixture.anchor.nonce,
-                             fixture.anchor.nonce, &channel);
+  const mpmc_shm_status lock_failure = mpmc_shm_create_handle(
+      shm_fd, fixture.live_fd, NULL, &fixture.layout, &fixture.names,
+      &fixture.anchor, fixture.anchor.nonce, fixture.anchor.nonce,
+      fixture.anchor.nonce, &channel);
   arm(FAULT_FSTAT, EIO);
-  const mpmc_shm_status live_stat_failure =
-      mpmc_shm_create_handle(shm_fd, fixture.live_fd, NULL, &fixture.layout,
-                             &fixture.names, &fixture.anchor,
-                             fixture.anchor.nonce, fixture.anchor.nonce,
-                             fixture.anchor.nonce, &channel);
+  const mpmc_shm_status live_stat_failure = mpmc_shm_create_handle(
+      shm_fd, fixture.live_fd, NULL, &fixture.layout, &fixture.names,
+      &fixture.anchor, fixture.anchor.nonce, fixture.anchor.nonce,
+      fixture.anchor.nonce, &channel);
   /* The live stat succeeds and the shared-memory stat fails. */
   arm_after(FAULT_FSTAT, EIO);
-  const mpmc_shm_status shared_stat_failure =
-      mpmc_shm_create_handle(shm_fd, fixture.live_fd, NULL, &fixture.layout,
-                             &fixture.names, &fixture.anchor,
-                             fixture.anchor.nonce, fixture.anchor.nonce,
-                             fixture.anchor.nonce, &channel);
+  const mpmc_shm_status shared_stat_failure = mpmc_shm_create_handle(
+      shm_fd, fixture.live_fd, NULL, &fixture.layout, &fixture.names,
+      &fixture.anchor, fixture.anchor.nonce, fixture.anchor.nonce,
+      fixture.anchor.nonce, &channel);
   if (shm_fd >= 0) {
     close(shm_fd);
   }
@@ -5028,10 +5019,9 @@ static void test_create_fresh_edges(void) {
   mpmc_test_name(name, sizeof(name), "internals", "freshok");
   internals_fixture fixture;
   CHECK(fixture_open(&fixture, name) == 1);
-  const mpmc_shm_status created =
-      mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
-                            &fixture.layout, name, fixture.anchor.nonce,
-                            &fixture.anchor, &channel);
+  const mpmc_shm_status created = mpmc_shm_create_fresh(
+      fixture.dir_fd, fixture.live_fd, &fixture.names, &fixture.layout, name,
+      fixture.anchor.nonce, &fixture.anchor, &channel);
   const bool channel_created = channel != NULL;
   if (channel_created) {
     fixture.live_fd = -1;
@@ -5044,10 +5034,9 @@ static void test_create_fresh_edges(void) {
   mpmc_test_name(name, sizeof(name), "internals", "fresheio");
   CHECK(fixture_open(&fixture, name) == 1);
   arm(FAULT_OPEN, EIO);
-  const mpmc_shm_status open_failure =
-      mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
-                            &fixture.layout, name, fixture.anchor.nonce,
-                            &fixture.anchor, &channel);
+  const mpmc_shm_status open_failure = mpmc_shm_create_fresh(
+      fixture.dir_fd, fixture.live_fd, &fixture.names, &fixture.layout, name,
+      fixture.anchor.nonce, &fixture.anchor, &channel);
   fixture_close(&fixture);
   CHECK(open_failure == MPMC_SHM_IO);
 
@@ -5055,10 +5044,9 @@ static void test_create_fresh_edges(void) {
   CHECK(fixture_open(&fixture, name) == 1);
   int collision = create_named_shm(fixture.names.shm, MPMC_SHM_PREFIX_BYTES);
   CHECK(collision >= 0);
-  const mpmc_shm_status name_collision =
-      mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
-                            &fixture.layout, name, fixture.anchor.nonce,
-                            &fixture.anchor, &channel);
+  const mpmc_shm_status name_collision = mpmc_shm_create_fresh(
+      fixture.dir_fd, fixture.live_fd, &fixture.names, &fixture.layout, name,
+      fixture.anchor.nonce, &fixture.anchor, &channel);
   if (collision >= 0) {
     close(collision);
   }
@@ -5068,40 +5056,36 @@ static void test_create_fresh_edges(void) {
   mpmc_test_name(name, sizeof(name), "internals", "freshperm");
   CHECK(fixture_open(&fixture, name) == 1);
   arm(FAULT_SHM_OPEN, EACCES);
-  const mpmc_shm_status permission =
-      mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
-                            &fixture.layout, name, fixture.anchor.nonce,
-                            &fixture.anchor, &channel);
+  const mpmc_shm_status permission = mpmc_shm_create_fresh(
+      fixture.dir_fd, fixture.live_fd, &fixture.names, &fixture.layout, name,
+      fixture.anchor.nonce, &fixture.anchor, &channel);
   fixture_close(&fixture);
   CHECK(permission == MPMC_SHM_PERMISSION);
 
   mpmc_test_name(name, sizeof(name), "internals", "freshwrite");
   CHECK(fixture_open(&fixture, name) == 1);
   arm(FAULT_PWRITE, EIO);
-  const mpmc_shm_status write_failure =
-      mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
-                            &fixture.layout, name, fixture.anchor.nonce,
-                            &fixture.anchor, &channel);
+  const mpmc_shm_status write_failure = mpmc_shm_create_fresh(
+      fixture.dir_fd, fixture.live_fd, &fixture.names, &fixture.layout, name,
+      fixture.anchor.nonce, &fixture.anchor, &channel);
   fixture_close(&fixture);
   CHECK(write_failure == MPMC_SHM_IO);
 
   mpmc_test_name(name, sizeof(name), "internals", "freshreval");
   CHECK(fixture_open(&fixture, name) == 1);
   arm(FAULT_FSTAT, EIO);
-  const mpmc_shm_status mismatch =
-      mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
-                            &fixture.layout, name, fixture.anchor.nonce,
-                            &fixture.anchor, &channel);
+  const mpmc_shm_status mismatch = mpmc_shm_create_fresh(
+      fixture.dir_fd, fixture.live_fd, &fixture.names, &fixture.layout, name,
+      fixture.anchor.nonce, &fixture.anchor, &channel);
   fixture_close(&fixture);
   CHECK(mismatch == MPMC_SHM_MISMATCH);
 
   mpmc_test_name(name, sizeof(name), "internals", "fresheex");
   CHECK(fixture_open(&fixture, name) == 1);
   mpmc_shm_test_arm_shm_open_eexist(1);
-  const mpmc_shm_status eexist =
-      mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
-                            &fixture.layout, name, fixture.anchor.nonce,
-                            &fixture.anchor, &channel);
+  const mpmc_shm_status eexist = mpmc_shm_create_fresh(
+      fixture.dir_fd, fixture.live_fd, &fixture.names, &fixture.layout, name,
+      fixture.anchor.nonce, &fixture.anchor, &channel);
   mpmc_shm_test_arm_shm_open_eexist(0);
   fixture_close(&fixture);
   CHECK(eexist == MPMC_SHM_NAME_COLLISION);
@@ -5109,20 +5093,18 @@ static void test_create_fresh_edges(void) {
   mpmc_test_name(name, sizeof(name), "internals", "freshexp");
   CHECK(fixture_open(&fixture, name) == 1);
   arm_after(FAULT_SHM_OPEN, EACCES);
-  const mpmc_shm_status retry_permission =
-      mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
-                            &fixture.layout, name, fixture.anchor.nonce,
-                            &fixture.anchor, &channel);
+  const mpmc_shm_status retry_permission = mpmc_shm_create_fresh(
+      fixture.dir_fd, fixture.live_fd, &fixture.names, &fixture.layout, name,
+      fixture.anchor.nonce, &fixture.anchor, &channel);
   fixture_close(&fixture);
   CHECK(retry_permission == MPMC_SHM_PERMISSION);
 
   mpmc_test_name(name, sizeof(name), "internals", "freshinit");
   CHECK(fixture_open(&fixture, name) == 1);
   faults.cell_lock_free_value = 0;
-  const mpmc_shm_status unsupported =
-      mpmc_shm_create_fresh(fixture.dir_fd, fixture.live_fd, &fixture.names,
-                            &fixture.layout, name, fixture.anchor.nonce,
-                            &fixture.anchor, &channel);
+  const mpmc_shm_status unsupported = mpmc_shm_create_fresh(
+      fixture.dir_fd, fixture.live_fd, &fixture.names, &fixture.layout, name,
+      fixture.anchor.nonce, &fixture.anchor, &channel);
   faults.cell_lock_free_value = 1;
   fixture_close(&fixture);
   CHECK(unsupported == MPMC_SHM_UNSUPPORTED);
@@ -5169,9 +5151,8 @@ static void test_initialize_object_edges(void) {
     return;
   }
   uint8_t *base = storage;
-  const mpmc_shm_status initialized =
-      mpmc_shm_initialize_object(base, &layout, name, anchor_nonce, live_nonce,
-                                 generation);
+  const mpmc_shm_status initialized = mpmc_shm_initialize_object(
+      base, &layout, name, anchor_nonce, live_nonce, generation);
   /* A misaligned data queue fails the first in-place initializer. */
   layout.dataq_off = 1;
   const mpmc_shm_status misaligned_dataq = mpmc_shm_initialize_object(
@@ -5405,8 +5386,7 @@ static void test_create_nonce_edges(void) {
   uint8_t live_nonce[MPMC_SHM_NONCE_BYTES];
   const bool created = mpmc_shm_create_nonces(generation, live_nonce) == 1;
   arm(FAULT_OPEN, EIO);
-  const bool open_failure =
-      mpmc_shm_create_nonces(generation, live_nonce) == 0;
+  const bool open_failure = mpmc_shm_create_nonces(generation, live_nonce) == 0;
   arm_after(FAULT_OPEN, EIO);
   const bool retried_open_failure =
       mpmc_shm_create_nonces(generation, live_nonce) == 0;
@@ -5515,69 +5495,58 @@ static void test_reclaim_validation_edges(void) {
   const mpmc_shm_header saved_header = *header;
 
   /* No complete witness: the bounded retry also fails closed. */
-  const mpmc_shm_status no_witness =
-      mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
-                                fixture.live_fd, &fixture.names, name,
-                                fixture.anchor.nonce);
+  const mpmc_shm_status no_witness = mpmc_shm_reclaim_validate(
+      base, fixture.layout.total_bytes, fds, fixture.live_fd, &fixture.names,
+      name, fixture.anchor.nonce);
   fixture_rewrite_record(&fixture, live_nonce, fixture.names.public_hash);
-  const mpmc_shm_status with_witness =
-      mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
-                                fixture.live_fd, &fixture.names, name,
-                                fixture.anchor.nonce);
+  const mpmc_shm_status with_witness = mpmc_shm_reclaim_validate(
+      base, fixture.layout.total_bytes, fds, fixture.live_fd, &fixture.names,
+      name, fixture.anchor.nonce);
 
   prefix->magic = 0;
-  const mpmc_shm_status bad_prefix_magic =
-      mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
-                                fixture.live_fd, &fixture.names, name,
-                                fixture.anchor.nonce);
+  const mpmc_shm_status bad_prefix_magic = mpmc_shm_reclaim_validate(
+      base, fixture.layout.total_bytes, fds, fixture.live_fd, &fixture.names,
+      name, fixture.anchor.nonce);
   prefix->magic = MPMC_SHM_PREFIX_MAGIC;
   arm(FAULT_FSTAT, EIO);
-  const mpmc_shm_status stat_failure =
-      mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
-                                fixture.live_fd, &fixture.names, name,
-                                fixture.anchor.nonce);
+  const mpmc_shm_status stat_failure = mpmc_shm_reclaim_validate(
+      base, fixture.layout.total_bytes, fds, fixture.live_fd, &fixture.names,
+      name, fixture.anchor.nonce);
   fixture_rewrite_record(&fixture, live_nonce,
                          fixture.names.public_hash ^ UINT64_C(1));
-  const mpmc_shm_status hash_mismatch =
-      mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
-                                fixture.live_fd, &fixture.names, name,
-                                fixture.anchor.nonce);
+  const mpmc_shm_status hash_mismatch = mpmc_shm_reclaim_validate(
+      base, fixture.layout.total_bytes, fds, fixture.live_fd, &fixture.names,
+      name, fixture.anchor.nonce);
   fixture_rewrite_record(&fixture, other_nonce, fixture.names.public_hash);
-  const mpmc_shm_status nonce_mismatch =
-      mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
-                                fixture.live_fd, &fixture.names, name,
-                                fixture.anchor.nonce);
+  const mpmc_shm_status nonce_mismatch = mpmc_shm_reclaim_validate(
+      base, fixture.layout.total_bytes, fds, fixture.live_fd, &fixture.names,
+      name, fixture.anchor.nonce);
   fixture_rewrite_record(&fixture, live_nonce, fixture.names.public_hash);
 
   /* A header that is not published is reclaimed on prefix authentication. */
   header->magic = 0;
-  const mpmc_shm_status unpublished_header =
-      mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
-                                fixture.live_fd, &fixture.names, name,
-                                fixture.anchor.nonce);
+  const mpmc_shm_status unpublished_header = mpmc_shm_reclaim_validate(
+      base, fixture.layout.total_bytes, fds, fixture.live_fd, &fixture.names,
+      name, fixture.anchor.nonce);
   header->magic = MPMC_SHM_MAGIC ^ UINT64_C(1);
-  const mpmc_shm_status bad_header_magic =
-      mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
-                                fixture.live_fd, &fixture.names, name,
-                                fixture.anchor.nonce);
+  const mpmc_shm_status bad_header_magic = mpmc_shm_reclaim_validate(
+      base, fixture.layout.total_bytes, fds, fixture.live_fd, &fixture.names,
+      name, fixture.anchor.nonce);
   *header = saved_header;
   header->version = MPMC_SHM_VERSION + 1U;
-  const mpmc_shm_status bad_version =
-      mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
-                                fixture.live_fd, &fixture.names, name,
-                                fixture.anchor.nonce);
+  const mpmc_shm_status bad_version = mpmc_shm_reclaim_validate(
+      base, fixture.layout.total_bytes, fds, fixture.live_fd, &fixture.names,
+      name, fixture.anchor.nonce);
   *header = saved_header;
   header->abi = MPMC_SHM_ABI + 1U;
-  const mpmc_shm_status bad_abi =
-      mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
-                                fixture.live_fd, &fixture.names, name,
-                                fixture.anchor.nonce);
+  const mpmc_shm_status bad_abi = mpmc_shm_reclaim_validate(
+      base, fixture.layout.total_bytes, fds, fixture.live_fd, &fixture.names,
+      name, fixture.anchor.nonce);
   *header = saved_header;
   header->name[0] ^= 1U;
-  const mpmc_shm_status bad_name =
-      mpmc_shm_reclaim_validate(base, fixture.layout.total_bytes, fds,
-                                fixture.live_fd, &fixture.names, name,
-                                fixture.anchor.nonce);
+  const mpmc_shm_status bad_name = mpmc_shm_reclaim_validate(
+      base, fixture.layout.total_bytes, fds, fixture.live_fd, &fixture.names,
+      name, fixture.anchor.nonce);
   *header = saved_header;
   fixture_object_close(&fixture, fd, base);
   fixture_close(&fixture);
@@ -5698,112 +5667,94 @@ static void test_attach_validation_edges(void) {
   mpmc_shm_layout wrong_layout = fixture.layout;
   wrong_layout.slots ^= 1U;
 
-  const mpmc_shm_status valid_attach =
-      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                               &fixture.names, &fixture.layout, name,
-                               fixture.anchor.nonce, live_out, generation_out);
+  const mpmc_shm_status valid_attach = mpmc_shm_attach_validate(
+      base, fixture.layout.total_bytes, side, &fixture.names, &fixture.layout,
+      name, fixture.anchor.nonce, live_out, generation_out);
   const bool live_nonce_matched =
       memcmp(live_out, live_nonce, MPMC_SHM_NONCE_BYTES) == 0;
   const bool generation_matched =
       memcmp(generation_out, generation, MPMC_SHM_NONCE_BYTES) == 0;
 
   prefix->magic = 0;
-  const mpmc_shm_status bad_prefix_magic =
-      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                               &fixture.names, &fixture.layout, name,
-                               fixture.anchor.nonce, live_out, generation_out);
+  const mpmc_shm_status bad_prefix_magic = mpmc_shm_attach_validate(
+      base, fixture.layout.total_bytes, side, &fixture.names, &fixture.layout,
+      name, fixture.anchor.nonce, live_out, generation_out);
   prefix->magic = MPMC_SHM_PREFIX_MAGIC;
 
   const bool truncated = ftruncate(fixture.live_fd, 0) == 0;
-  const mpmc_shm_status truncated_live =
-      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                               &fixture.names, &fixture.layout, name,
-                               fixture.anchor.nonce, live_out, generation_out);
+  const mpmc_shm_status truncated_live = mpmc_shm_attach_validate(
+      base, fixture.layout.total_bytes, side, &fixture.names, &fixture.layout,
+      name, fixture.anchor.nonce, live_out, generation_out);
   fixture_rewrite_record(&fixture, live_nonce, fixture.names.public_hash);
   arm(FAULT_FSTAT, EIO);
-  const mpmc_shm_status stat_failure =
-      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                               &fixture.names, &fixture.layout, name,
-                               fixture.anchor.nonce, live_out, generation_out);
+  const mpmc_shm_status stat_failure = mpmc_shm_attach_validate(
+      base, fixture.layout.total_bytes, side, &fixture.names, &fixture.layout,
+      name, fixture.anchor.nonce, live_out, generation_out);
   fixture_rewrite_record(&fixture, live_nonce,
                          fixture.names.public_hash ^ UINT64_C(1));
-  const mpmc_shm_status hash_mismatch =
-      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                               &fixture.names, &fixture.layout, name,
-                               fixture.anchor.nonce, live_out, generation_out);
+  const mpmc_shm_status hash_mismatch = mpmc_shm_attach_validate(
+      base, fixture.layout.total_bytes, side, &fixture.names, &fixture.layout,
+      name, fixture.anchor.nonce, live_out, generation_out);
   fixture_rewrite_record(&fixture, other_nonce, fixture.names.public_hash);
-  const mpmc_shm_status nonce_mismatch =
-      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                               &fixture.names, &fixture.layout, name,
-                               fixture.anchor.nonce, live_out, generation_out);
+  const mpmc_shm_status nonce_mismatch = mpmc_shm_attach_validate(
+      base, fixture.layout.total_bytes, side, &fixture.names, &fixture.layout,
+      name, fixture.anchor.nonce, live_out, generation_out);
   fixture_rewrite_record(&fixture, live_nonce, fixture.names.public_hash);
 
   header->magic = 0;
-  const mpmc_shm_status unpublished_header =
-      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                               &fixture.names, &fixture.layout, name,
-                               fixture.anchor.nonce, live_out, generation_out);
+  const mpmc_shm_status unpublished_header = mpmc_shm_attach_validate(
+      base, fixture.layout.total_bytes, side, &fixture.names, &fixture.layout,
+      name, fixture.anchor.nonce, live_out, generation_out);
   header->magic = MPMC_SHM_MAGIC ^ UINT64_C(1);
-  const mpmc_shm_status bad_header_magic =
-      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                               &fixture.names, &fixture.layout, name,
-                               fixture.anchor.nonce, live_out, generation_out);
+  const mpmc_shm_status bad_header_magic = mpmc_shm_attach_validate(
+      base, fixture.layout.total_bytes, side, &fixture.names, &fixture.layout,
+      name, fixture.anchor.nonce, live_out, generation_out);
   *header = saved_header;
   header->version = MPMC_SHM_VERSION + 1U;
-  const mpmc_shm_status bad_version =
-      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                               &fixture.names, &fixture.layout, name,
-                               fixture.anchor.nonce, live_out, generation_out);
+  const mpmc_shm_status bad_version = mpmc_shm_attach_validate(
+      base, fixture.layout.total_bytes, side, &fixture.names, &fixture.layout,
+      name, fixture.anchor.nonce, live_out, generation_out);
   *header = saved_header;
   header->abi = MPMC_SHM_ABI + 1U;
-  const mpmc_shm_status bad_abi =
-      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                               &fixture.names, &fixture.layout, name,
-                               fixture.anchor.nonce, live_out, generation_out);
+  const mpmc_shm_status bad_abi = mpmc_shm_attach_validate(
+      base, fixture.layout.total_bytes, side, &fixture.names, &fixture.layout,
+      name, fixture.anchor.nonce, live_out, generation_out);
   *header = saved_header;
   header->kernel_abi = mpmc_shm_kernel_abi() + 1U;
-  const mpmc_shm_status bad_kernel_abi =
-      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                               &fixture.names, &fixture.layout, name,
-                               fixture.anchor.nonce, live_out, generation_out);
+  const mpmc_shm_status bad_kernel_abi = mpmc_shm_attach_validate(
+      base, fixture.layout.total_bytes, side, &fixture.names, &fixture.layout,
+      name, fixture.anchor.nonce, live_out, generation_out);
   *header = saved_header;
   header->kernel_abi64 = mpmc_shm_kernel_abi64() + 1U;
-  const mpmc_shm_status bad_kernel_abi64 =
-      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                               &fixture.names, &fixture.layout, name,
-                               fixture.anchor.nonce, live_out, generation_out);
+  const mpmc_shm_status bad_kernel_abi64 = mpmc_shm_attach_validate(
+      base, fixture.layout.total_bytes, side, &fixture.names, &fixture.layout,
+      name, fixture.anchor.nonce, live_out, generation_out);
   *header = saved_header;
   header->mode_flags = 1U;
-  const mpmc_shm_status bad_mode_flags =
-      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                               &fixture.names, &fixture.layout, name,
-                               fixture.anchor.nonce, live_out, generation_out);
+  const mpmc_shm_status bad_mode_flags = mpmc_shm_attach_validate(
+      base, fixture.layout.total_bytes, side, &fixture.names, &fixture.layout,
+      name, fixture.anchor.nonce, live_out, generation_out);
   *header = saved_header;
   header->atomic_abi = 0;
-  const mpmc_shm_status bad_atomic_abi =
-      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                               &fixture.names, &fixture.layout, name,
-                               fixture.anchor.nonce, live_out, generation_out);
+  const mpmc_shm_status bad_atomic_abi = mpmc_shm_attach_validate(
+      base, fixture.layout.total_bytes, side, &fixture.names, &fixture.layout,
+      name, fixture.anchor.nonce, live_out, generation_out);
   *header = saved_header;
   header->name[0] ^= 1U;
-  const mpmc_shm_status bad_name =
-      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                               &fixture.names, &fixture.layout, name,
-                               fixture.anchor.nonce, live_out, generation_out);
+  const mpmc_shm_status bad_name = mpmc_shm_attach_validate(
+      base, fixture.layout.total_bytes, side, &fixture.names, &fixture.layout,
+      name, fixture.anchor.nonce, live_out, generation_out);
   *header = saved_header;
-  const mpmc_shm_status wrong_layout_status =
-      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                               &fixture.names, &wrong_layout, name,
-                               fixture.anchor.nonce, live_out, generation_out);
-  const mpmc_shm_status mismatch_nonce_attach =
-      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                               &fixture.names, &fixture.layout, name,
-                               mismatch_nonce, live_out, generation_out);
+  const mpmc_shm_status wrong_layout_status = mpmc_shm_attach_validate(
+      base, fixture.layout.total_bytes, side, &fixture.names, &wrong_layout,
+      name, fixture.anchor.nonce, live_out, generation_out);
+  const mpmc_shm_status mismatch_nonce_attach = mpmc_shm_attach_validate(
+      base, fixture.layout.total_bytes, side, &fixture.names, &fixture.layout,
+      name, mismatch_nonce, live_out, generation_out);
   __atomic_store_n(&header->removed, UINT64_C(1), __ATOMIC_RELEASE);
-  const mpmc_shm_status removed_attach =
-      mpmc_shm_attach_validate(base, fixture.layout.total_bytes, side,
-                               &fixture.names, &fixture.layout, name,
-                               fixture.anchor.nonce, live_out, generation_out);
+  const mpmc_shm_status removed_attach = mpmc_shm_attach_validate(
+      base, fixture.layout.total_bytes, side, &fixture.names, &fixture.layout,
+      name, fixture.anchor.nonce, live_out, generation_out);
   __atomic_store_n(&header->removed, UINT64_C(0), __ATOMIC_RELEASE);
 
   fixture_object_close(&fixture, fd, base);
@@ -5907,7 +5858,8 @@ static void test_attach_holders_edges(void) {
     faults.skip[FAULT_MMAP] = 1;
     faults.remaining[FAULT_MMAP] = 1;
     faults.error[FAULT_MMAP] = ENOMEM;
-    const mpmc_shm_status payload_status = attach_once(&fixture, name, &channel);
+    const mpmc_shm_status payload_status =
+        attach_once(&fixture, name, &channel);
     header_mmap_failure = mmap_status == MPMC_SHM_IO;
     unpublished_header = unpublished_status == MPMC_SHM_BUSY;
     payload_mmap_failure = payload_status == MPMC_SHM_IO;
@@ -6144,8 +6096,8 @@ static void test_create_or_reclaim_edges(void) {
   bool reclaim_status = false;
   bool reclaimed_channel = false;
   if (base != NULL) {
-    reclaim_status = create_or_reclaim_once(&fixture, name, &channel) ==
-                     MPMC_SHM_OK;
+    reclaim_status =
+        create_or_reclaim_once(&fixture, name, &channel) == MPMC_SHM_OK;
     reclaimed_channel = channel != NULL;
     if (reclaimed_channel) {
       fixture.live_fd = -1;

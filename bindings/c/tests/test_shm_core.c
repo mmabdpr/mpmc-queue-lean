@@ -106,8 +106,7 @@ static void check_cross_send(struct channel_pair channels, const char *text,
   const int data_in_range = data >= (uintptr_t)range.base &&
                             data < (uintptr_t)(range.base + range.bytes);
   const int payload_ok = msg.len == 8 && memcmp(msg.data, text, 8) == 0;
-  const int released =
-      mpmc_shm_release(channels.consumer, &msg) == MPMC_SHM_OK;
+  const int released = mpmc_shm_release(channels.consumer, &msg) == MPMC_SHM_OK;
   CHECK(sent);
   CHECK(received);
   CHECK(data_in_range);
@@ -151,9 +150,8 @@ static void test_two_mappings(void) {
 
 static void check_corrupt_length(mpmc_shm *channel) {
   /* A valid slot id with an over-large length. */
-  const int injected =
-      mpmc_shm_test_inject_descriptor(channel, (UINT64_C(1000) << 24U) |
-                                                    UINT64_C(0)) == 0;
+  const int injected = mpmc_shm_test_inject_descriptor(
+                           channel, (UINT64_C(1000) << 24U) | UINT64_C(0)) == 0;
   mpmc_shm_message msg;
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
@@ -170,7 +168,7 @@ static void check_corrupt_slot(mpmc_shm *channel) {
   /* A length that is fine but a slot id outside the 24-bit capacity. */
   const int injected =
       mpmc_shm_test_inject_descriptor(channel, (UINT64_C(0) << 24U) |
-                                                    UINT64_C(0xFFFFFF)) == 0;
+                                                   UINT64_C(0xFFFFFF)) == 0;
   mpmc_shm_message msg;
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&msg, 0, sizeof(msg));
@@ -237,8 +235,8 @@ static int spawn_prefix_crash(const char *name, const mpmc_shm_config *cfg) {
   int child_status = 0;
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
   const pid_t waited = forked ? waitpid(pid, &child_status, 0) : -1;
-  // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/wait.h> to WIFEXITED
   const int child_ok =
+      // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/wait.h> to WIFEXITED or WEXITSTATUS
       WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0;
   CHECK(forked);
   CHECK(waited == pid);
@@ -280,11 +278,13 @@ static void check_prefix_recovered(const char *name,
   int payload_ok = 0;
   int released = 0;
   if (channel != NULL) {
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
     sent = mpmc_shm_send(channel, "recovered", 9) == MPMC_SHM_OK;
     mpmc_shm_message msg;
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&msg, 0, sizeof(msg));
     received = mpmc_shm_try_recv(channel, &msg) == MPMC_SHM_OK;
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
     payload_ok = msg.len == 9 && memcmp(msg.data, "recovered", 9) == 0;
     released = mpmc_shm_release(channel, &msg) == MPMC_SHM_OK;
     mpmc_shm_close(channel);
@@ -365,10 +365,9 @@ static void get_sidecar_paths(const mpmc_shm *channel, char *dir,
                               char *live_path, size_t live_cap) {
   char lock_name[TEST_NAME_BYTES];
   char live_name[TEST_NAME_BYTES];
-  const mpmc_shm_status paths_status =
-      mpmc_shm_test_sidecar_paths(channel, dir, dir_cap, lock_name,
-                                  sizeof(lock_name), live_name,
-                                  sizeof(live_name));
+  const mpmc_shm_status paths_status = mpmc_shm_test_sidecar_paths(
+      channel, dir, dir_cap, lock_name, sizeof(lock_name), live_name,
+      sizeof(live_name));
   if (paths_status == MPMC_SHM_OK) {
     mpmc_test_format(lock_path, lock_cap, "%s/%s", dir, lock_name);
     mpmc_test_format(live_path, live_cap, "%s/%s", dir, live_name);
@@ -425,6 +424,7 @@ static void test_sidecar_lifecycle(void) {
   (void)unlink(lock_path);
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): linear scenario composition; extracting helpers would hide the tested sequence
 static void spawn_crash_after_commit(const char *name,
                                      const mpmc_shm_config *cfg,
                                      mpmc_shm_nonce *child_generation) {
@@ -455,8 +455,8 @@ static void spawn_crash_after_commit(const char *name,
   if (piped) {
     close(generation_pipe[1]);
     if (forked) {
-      read_bytes = read(generation_pipe[0], child_generation,
-                        sizeof(*child_generation));
+      read_bytes =
+          read(generation_pipe[0], child_generation, sizeof(*child_generation));
     }
     close(generation_pipe[0]);
   }
@@ -481,9 +481,8 @@ static void check_crash_reclaimed(const char *name, const mpmc_shm_config *cfg,
   int generation_changed = 0;
   if (channel != NULL) {
     mpmc_shm_nonce generation = mpmc_shm_generation(channel);
-    generation_changed =
-        generation.lo != child_generation->lo ||
-        generation.hi != child_generation->hi;
+    generation_changed = generation.lo != child_generation->lo ||
+                         generation.hi != child_generation->hi;
     check_reclaim_queue(channel);
     mpmc_shm_close(channel);
   }
@@ -744,6 +743,7 @@ static void check_live_write_crash(const char *name, const mpmc_shm_config *cfg,
   mpmc_shm *channel = mpmc_shm_connect(name, cfg, &err);
   int sent = 0;
   if (channel != NULL) {
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
     sent = mpmc_shm_send(channel, "fresh", 5) == MPMC_SHM_OK;
     mpmc_shm_close(channel);
   }
@@ -778,6 +778,7 @@ static void check_pre_prefix_crash(const char *name, const mpmc_shm_config *cfg,
   mpmc_shm *channel = mpmc_shm_connect(name, cfg, &err);
   int sent = 0;
   if (channel != NULL) {
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
     sent = mpmc_shm_send(channel, "recovered", 9) == MPMC_SHM_OK;
     mpmc_shm_close(channel);
   }
@@ -1035,6 +1036,7 @@ static void create_foreign_object(const char *internal) {
   int truncated = 0;
   void *foreign = MAP_FAILED;
   if (descriptor >= 0) {
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
     truncated = ftruncate(descriptor, 8192) == 0;
     foreign = mmap(NULL, TEST_PAGE_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED,
                    descriptor, 0);
@@ -1057,10 +1059,10 @@ static void check_foreign_object_preserved(const char *internal) {
   void *foreign = MAP_FAILED;
   int preserved = 0;
   if (descriptor >= 0) {
-    foreign =
-        mmap(NULL, TEST_PAGE_BYTES, PROT_READ, MAP_SHARED, descriptor, 0);
+    foreign = mmap(NULL, TEST_PAGE_BYTES, PROT_READ, MAP_SHARED, descriptor, 0);
   }
   if (foreign != MAP_FAILED) {
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
     preserved = memcmp(foreign, "FOREIGN", 7) == 0;
     (void)munmap(foreign, TEST_PAGE_BYTES);
   }
@@ -1153,6 +1155,7 @@ static void test_allocation_rollback(void) {
   CHECK(channel != NULL);
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): linear scenario composition; extracting helpers would hide the tested sequence
 static void test_abi_gate(void) {
   char name[TEST_NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-core", "abi");
@@ -1245,6 +1248,7 @@ static int kernel_abi_attach_rejects(const char *name,
   return *err == MPMC_SHM_VERSION_MISMATCH;
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): linear scenario composition; extracting helpers would hide the tested sequence
 static void test_kernel_abi_compatibility_vector(void) {
   char name[TEST_NAME_BYTES];
   mpmc_test_name(name, sizeof(name), "shm-core", "abi-base");
@@ -1357,8 +1361,7 @@ static void test_layout_golden(void) {
       mpmc_shm_test_compute_layout(3, 64, &ignored);
   const mpmc_shm_status zero_size =
       mpmc_shm_test_compute_layout(2, 0, &ignored);
-  const mpmc_shm_status null_layout =
-      mpmc_shm_test_compute_layout(2, 64, NULL);
+  const mpmc_shm_status null_layout = mpmc_shm_test_compute_layout(2, 64, NULL);
   for (size_t i = 0; i < CASE_COUNT; ++i) {
     CHECK(computed[i] == MPMC_SHM_OK);
     check_layout_geometry(&cases[i], &layouts[i]);

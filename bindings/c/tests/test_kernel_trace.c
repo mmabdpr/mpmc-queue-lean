@@ -182,6 +182,7 @@ static const char *oracle_pop(struct oracle_state *state, uint64_t limit,
 static void check_oracle_push_rejections(struct oracle_state *state,
                                          const uint64_t *values) {
   /* capacity 2, limit 10: the model expects OK, so FULL must be rejected. */
+  // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
   const char *error = oracle_push(state, (push_operation){2, 10, 7},
                                   (kernel_observation){MPMC_KERNEL_FULL, 0, 0});
   const uint64_t write_index = state->w;
@@ -197,6 +198,7 @@ static void check_oracle_push_rejections(struct oracle_state *state,
 static void check_oracle_push_ok(struct oracle_state *state,
                                  const uint64_t *values) {
   /* A matching OK advances the oracle. */
+  // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
   const char *error = oracle_push(state, (push_operation){2, 10, 7},
                                   (kernel_observation){MPMC_KERNEL_OK, 0, 0});
   const uint64_t write_index = state->w;
@@ -210,6 +212,7 @@ static void check_oracle_push_ok(struct oracle_state *state,
 static void check_oracle_bad_sequence(struct oracle_state *state,
                                       const uint64_t *values) {
   /* A wrong sequence must not write the value or advance W. */
+  // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
   const char *error = oracle_push(state, (push_operation){2, 10, 9},
                                   (kernel_observation){MPMC_KERNEL_OK, 0, 2});
   const uint64_t write_index = state->w;
@@ -223,10 +226,12 @@ static void check_oracle_bad_sequence(struct oracle_state *state,
 static void check_oracle_pop_rejections(struct oracle_state *state) {
   /* A pop status mismatch must not advance R. */
   const char *empty_error =
+      // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
       oracle_pop(state, 10, (kernel_observation){MPMC_KERNEL_EMPTY, 0, 0});
   const uint64_t read_after_empty = state->r;
   /* A wrong popped value must not advance R. */
   const char *value_error =
+      // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
       oracle_pop(state, 10, (kernel_observation){MPMC_KERNEL_OK, 9, 0});
   const uint64_t read_after_value = state->r;
 
@@ -239,6 +244,7 @@ static void check_oracle_pop_rejections(struct oracle_state *state) {
 static void check_oracle_pop_ok(struct oracle_state *state) {
   /* A matching pop advances the oracle. */
   const char *error =
+      // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
       oracle_pop(state, 10, (kernel_observation){MPMC_KERNEL_OK, 7, 0});
   const uint64_t read_index = state->r;
 
@@ -250,13 +256,16 @@ static void check_oracle_boundaries(struct oracle_state *state) {
   /* The full and exhausted boundaries are checked before any mutation. */
   state->r = 0;
   const char *full_error =
+      // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
       oracle_push(state, (push_operation){1, 10, 11},
                   (kernel_observation){MPMC_KERNEL_OK, 0, 1});
   const uint64_t write_after_full = state->w;
   state->w = ORACLE_SEQUENCE;
-  const char *exhausted_error =
-      oracle_push(state, (push_operation){1, 10, 12},
-                  (kernel_observation){MPMC_KERNEL_OK, 0, 10});
+  const char *exhausted_error = oracle_push(
+      // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
+      state, (push_operation){1, 10, 12},
+      // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
+      (kernel_observation){MPMC_KERNEL_OK, 0, 10});
   const uint64_t write_after_exhausted = state->w;
 
   CHECK(full_error != NULL);
@@ -266,6 +275,7 @@ static void check_oracle_boundaries(struct oracle_state *state) {
 }
 
 static void check_invalid_parse(void) {
+  // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
   bool accepted[6] = {true, true, true, true, true, true};
   static const char *const invalid[] = {"",   "+1",  "-1",
                                         " 1", "12x", "18446744073709551616"};

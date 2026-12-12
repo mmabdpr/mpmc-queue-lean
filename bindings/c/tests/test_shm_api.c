@@ -128,8 +128,7 @@ static void check_invalid_config_sizes(const mpmc_shm_config *base,
   const mpmc_shm_status zero_slot_status = *err;
   mpmc_shm_config large_slot = *base;
   large_slot.slot_size = MPMC_SHM_MAX_SLOT_SIZE + 1;
-  const mpmc_shm *large_slot_channel =
-      mpmc_shm_connect(name, &large_slot, err);
+  const mpmc_shm *large_slot_channel = mpmc_shm_connect(name, &large_slot, err);
   const mpmc_shm_status large_slot_status = *err;
   CHECK(zero_size_channel == NULL);
   CHECK(zero_size_status == MPMC_SHM_INVALID_CONFIG);
@@ -249,6 +248,7 @@ static void check_hello_send_recv(mpmc_shm *channel, mpmc_shm_message *msg) {
   const int data_present = msg->data != NULL;
   int payload_ok = 0;
   if (msg->data != NULL) {
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
     payload_ok = memcmp(msg->data, "hello", 5) == 0;
   }
   CHECK_STATUS(sent, MPMC_SHM_OK);
@@ -366,6 +366,7 @@ static void check_full_rejection(mpmc_shm *channel) {
   CHECK_STATUS(reserved, MPMC_SHM_NO_BUFFER);
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): linear scenario composition; extracting helpers would hide the tested sequence
 static void drain_payload_slots(mpmc_shm *channel, uint64_t count) {
   mpmc_shm_status received[SLOTS_SMALL];
   int length_ok[SLOTS_SMALL];
@@ -377,8 +378,11 @@ static void drain_payload_slots(mpmc_shm *channel, uint64_t count) {
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
     memset(&msg, 0, sizeof(msg));
     received[i] = mpmc_shm_try_recv(channel, &msg);
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
     length_ok[i] = msg.len == 32;
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
     head_ok[i] = msg.len == 32 && msg.data[0] == (uint8_t)('a' + i);
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers): the literal is the value under test
     tail_ok[i] = msg.len == 32 && msg.data[31] == (uint8_t)('a' + i);
     released[i] = mpmc_shm_release(channel, &msg);
   }
@@ -557,8 +561,7 @@ static void check_invalid_publish(struct shm_pair pair) {
   const int owner_preserved =
       ticket.owner == original.owner && ticket.slot == original.slot;
   ticket.slot = 4; /* out of range for four slots */
-  const mpmc_shm_status out_of_range =
-      mpmc_shm_publish(pair.first, &ticket, 0);
+  const mpmc_shm_status out_of_range = mpmc_shm_publish(pair.first, &ticket, 0);
   const int rejected_owner = ticket.owner == pair.first;
   const int rejected_slot = ticket.slot == 4;
   ticket = original;
@@ -710,6 +713,7 @@ static void check_config_rejections(const char *name,
   CHECK(large_status == MPMC_SHM_MISMATCH);
 }
 
+// NOLINTNEXTLINE(readability-function-cognitive-complexity): linear scenario composition; extracting helpers would hide the tested sequence
 static void check_second_handle(const char *name, const mpmc_shm_config *cfg4,
                                 mpmc_shm *first, mpmc_shm_status *err) {
   mpmc_shm *second = mpmc_shm_connect(name, cfg4, err);
@@ -802,8 +806,8 @@ static struct late_reservation reserve_late(mpmc_shm *channel) {
   struct late_reservation late;
   // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement
   memset(&late, 0, sizeof(late));
-  const mpmc_shm_status reserved = mpmc_shm_try_reserve(
-      channel, &late.buffer, &late.capacity, &late.ticket);
+  const mpmc_shm_status reserved =
+      mpmc_shm_try_reserve(channel, &late.buffer, &late.capacity, &late.ticket);
   const int reservation_ok = late.buffer != NULL && late.capacity == 64;
   if (reservation_ok) {
     // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): glibc header model / no Annex-K replacement

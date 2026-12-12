@@ -2133,7 +2133,7 @@ LINUX_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = {
     # parameter stay unmapped under the glibc model.  Verified against the
     # reviewed baseline of four neighbouring files with the same toolchain.
     "bindings/c/tests/test_shm_internals.c": (
-        (141, 24, 'no header providing "clockid_t" is directly included'),
+        (140, 24, 'no header providing "clockid_t" is directly included'),
     ),
     "bindings/c/tests/test_shm_requeue.c": (
         (346, 9, 'no header providing "WIFEXITED" is directly included'),
@@ -2148,16 +2148,16 @@ LINUX_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = {
         (310, 34, 'no header providing "UINT32_C" is directly included'),
     ),
     "bindings/cpp/tests/test_shm_cpp.cpp": (
-        (31, 1, "included header wait.h is not used directly"),
+        (37, 1, "included header wait.h is not used directly"),
     ),
     "bindings/cpp/tests/test_shm_fluent.cpp": (
-        (40, 1, "included header types.h is not used directly"),
-        (289, 24, 'no header providing "UINT64_C" is directly included'),
-        (299, 23, 'no header providing "UINT32_C" is directly included'),
-        (1733, 27, 'no header providing "pid_t" is directly included'),
-        (1738, 9, 'no header providing "WIFEXITED" is directly included'),
-        (1741, 11, 'no header providing "WEXITSTATUS" is directly included'),
-        (2879, 42, 'no header providing "UINT16_C" is directly included'),
+        (47, 1, "included header types.h is not used directly"),
+        (296, 24, 'no header providing "UINT64_C" is directly included'),
+        (306, 23, 'no header providing "UINT32_C" is directly included'),
+        (1839, 27, 'no header providing "pid_t" is directly included'),
+        (1844, 23, 'no header providing "WIFEXITED" is directly included'),
+        (1846, 34, 'no header providing "WEXITSTATUS" is directly included'),
+        (3100, 17, 'no header providing "UINT16_C" is directly included'),
     ),
     "examples/c/02_worker_pool.c": (
         (139, 22, 'no header providing "pthread_t" is directly included'),
