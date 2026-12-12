@@ -55,6 +55,28 @@ To write formatter changes locally, run `lake exe lean-fmt format` and
 - The inventory includes the generated
   `bindings/c/include/mpmc/detail/kernel.inc`; the generator emits the
   canonical 80-column layout itself, so the file has no formatter exception.
+- The three container-backed lanes (`gcc_compile.sh`, `linux_clang_tidy.sh`,
+  and `linux_run.sh`) share one podman/docker machine per host. They all exec
+  `tools/quality/lane_lock.sh`, which takes an exclusive `flock` on one
+  host-wide lockfile before the lane touches the runtime, so parallel
+  worktrees queue instead of killing each other with daemon-level errors.
+- The lockfile is `$MPMC_LANE_LOCK_FILE`, else `$QUALITY_TOOLS_DIR`, else
+  `$XDG_RUNTIME_DIR`, else `$HOME/.cache/mpmc-quality`; it is never inside the
+  worktree, so every worktree of the repository on this host contends on the
+  same file. A lane that has to queue prints one line naming the peer (lane,
+  pid, worktree) and waits up to `MPMC_LANE_LOCK_TIMEOUT` seconds (default
+  1800). The lock is held on an inherited file descriptor for the lane's
+  lifetime, so the kernel releases it on success, failure, `SKIP (77)`, and
+  signals alike.
+- A lane that cannot take the lock within the timeout reports an environment
+  error and exits 75. That is distinct from a test failure (exit 1) and from a
+  skip (exit 77): `tools/quality.sh` prints `quality: environment error: ...`
+  and exits 75. The fix is to rerun the lane alone once the peer exits; the
+  timeout is never evidence against the change.
+- `tools/quality/lane_lock.sh --selftest` proves both directions without a
+  container: two lanes contend so one waits and both pass, and a held lock
+  times out with exit 75 and the environment-error message. `quality.sh` runs
+  it before the container lanes.
 - `tools/quality/gcc_compile.sh` compiles the tracked first-party C and C++
   sources and harnesses, excluding the CBMC proof harnesses owned by
   `tools/verify_cbmc.sh`, with

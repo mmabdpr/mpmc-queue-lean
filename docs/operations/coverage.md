@@ -361,7 +361,7 @@ has exactly one disposition:
 - **Integration**: an end-to-end build, install, pack, or release driver run by the named workflow.
 - **Benchmark**: an opt-in measurement driver with no correctness claim.
 
-The 19 tracked scripts are enumerated below. `tools/coverage.sh shell` prints
+The 20 tracked scripts are enumerated below. `tools/coverage.sh shell` prints
 this table and fails if the tracked `tools/*.sh` and `tools/**/*.sh` paths no
 longer match the listed rows, so a new script cannot arrive without a
 disposition. There is no blanket `tools/*.sh` exclusion and no shell threshold.
@@ -381,6 +381,7 @@ disposition. There is no blanket `tools/*.sh` exclusion and no shell threshold.
 | `tools/package_smoke.sh`            | Executable test | Packaging integration test in the Linux and macOS workflows.                              |
 | `tools/quality.sh`                  | Gate runner     | The Quality workflow runs it directly.                                                    |
 | `tools/quality/gcc_compile.sh`      | Gate runner     | `tools/quality.sh` runs it; it compiles first-party C/C++ with a pinned GCC 13 image.     |
+| `tools/quality/lane_lock.sh`        | Gate runner     | `tools/quality.sh` runs its `--selftest`; the container lanes exec it to serialize.       |
 | `tools/quality/linux_clang_tidy.sh` | Gate runner     | `tools/quality.sh` runs it; it analyzes first-party C/C++ against the Linux header model. |
 | `tools/quality/linux_run.sh`        | Gate runner     | `tools/quality.sh` runs it; it executes the C and C++ tests in pinned GCC 13.             |
 | `tools/quality/install_tools.sh`    | Gate runner     | The Quality workflow setup step runs it directly.                                         |

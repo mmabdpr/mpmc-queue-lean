@@ -39,6 +39,15 @@ set -euo pipefail
 root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$root"
 
+# The container lanes share one podman/docker machine per host, so every lane
+# takes the same host-wide flock before it touches the runtime.  The wrapper
+# holds the lock on an inherited descriptor for the lane's lifetime and exits
+# 75 (environment error) if a peer does not finish within the timeout.
+if [[ ${MPMC_LANE_LOCK_HELD:-} != 1 ]]; then
+  exec bash "$root/tools/quality/lane_lock.sh" --lane gcc_compile \
+    --worktree "$root" -- bash "${BASH_SOURCE[0]}" "$@"
+fi
+
 gcc_image=docker.io/library/gcc:13
 # Immutable multi-arch index digest for the reviewed image.  Pulling this
 # reference lets the runtime select linux/amd64 or linux/arm64 for the host.

@@ -441,6 +441,16 @@ fi
 root=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$root"
 
+# The container lanes share one podman/docker machine per host, so every lane
+# takes the same host-wide flock before it touches the runtime.  The wrapper
+# holds the lock on an inherited descriptor for the lane's lifetime and exits
+# 75 (environment error) if a peer does not finish within the timeout.  The
+# in-container re-execution is not a host lane and skips the lock.
+if [[ ${MPMC_LANE_LOCK_HELD:-} != 1 ]]; then
+  exec bash "$root/tools/quality/lane_lock.sh" --lane linux_run \
+    --worktree "$root" -- bash "${BASH_SOURCE[0]}" "$@"
+fi
+
 gcc_image=docker.io/library/gcc:13
 # Immutable multi-arch index digest, identical to the GCC compile lane.
 gcc_index_digest=sha256:923dc680fad02d5dd652b722bd0db26a616aa017d6674389bcaa6141c2e0e872

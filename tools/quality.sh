@@ -311,6 +311,13 @@ if ! output=$(block_disable_scan 2>&1); then
   exit 1
 fi
 
+printf '== container lane lock\n'
+if ! output=$(bash tools/quality/lane_lock.sh --selftest 2>&1); then
+  printf '%s\n' "$output"
+  printf '%s\n' 'quality: the container-lane lock selftest failed' >&2
+  exit 1
+fi
+
 # The hosted GCC 13 build is the backstop for GCC-only diagnostics; this lane
 # reproduces it locally with the same flags.  A host without podman reports a
 # visible skip (exit 77) instead of passing silently, because the macOS and
@@ -325,6 +332,9 @@ printf '%s\n' "$gcc_compile_output"
 if ((gcc_compile_status == 77)); then
   gcc_compile_skipped=1
   printf '%s\n' 'quality: GCC 13 compile lane skipped (see message above)' >&2
+elif ((gcc_compile_status == 75)); then
+  printf '%s\n' 'quality: environment error: the GCC 13 compile lane could not acquire the host container-lane lock; rerun it alone after the peer lane finishes' >&2
+  exit 75
 elif ((gcc_compile_status != 0)); then
   printf '%s\n' 'quality: GCC 13 compile lane failed' >&2
   exit 1
@@ -357,6 +367,9 @@ printf '%s\n' "$linux_run_output"
 if ((linux_run_status == 77)); then
   linux_run_skipped=1
   printf '%s\n' 'quality: Linux amd64 test lane skipped (see message above)' >&2
+elif ((linux_run_status == 75)); then
+  printf '%s\n' 'quality: environment error: the Linux amd64 test lane could not acquire the host container-lane lock; rerun it alone after the peer lane finishes' >&2
+  exit 75
 elif ((linux_run_status != 0)); then
   printf '%s\n' 'quality: Linux amd64 test lane failed' >&2
   exit 1
@@ -378,6 +391,9 @@ printf '%s\n' "$linux_clang_tidy_output"
 if ((linux_clang_tidy_status == 77)); then
   linux_clang_tidy_skipped=1
   printf '%s\n' 'quality: Linux clang-tidy lane skipped (see message above)' >&2
+elif ((linux_clang_tidy_status == 75)); then
+  printf '%s\n' 'quality: environment error: the Linux clang-tidy lane could not acquire the host container-lane lock; rerun it alone after the peer lane finishes' >&2
+  exit 75
 elif ((linux_clang_tidy_status != 0)); then
   printf '%s\n' 'quality: Linux clang-tidy lane failed' >&2
   exit 1
