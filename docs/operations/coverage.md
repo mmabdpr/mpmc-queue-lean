@@ -144,19 +144,19 @@ Unit rows are the preferred baseline. Process rows report cross-process tests
 separately; the Rust unit row excludes `cross_process` tests, while the C and
 C# process rows are isolated test selections.
 
-| Area         | Scope                                  | Command                    | Lines                | Branches           |
-| ------------ | -------------------------------------- | -------------------------- | -------------------- | ------------------ |
+| Area         | Scope                                  | Command                    | Lines                | Branches            |
+| ------------ | -------------------------------------- | -------------------------- | -------------------- | ------------------- |
 | C unit       | `bindings/c/include`, `bindings/c/src` | `tools/coverage.sh c`      | 100.00% (2817/2817)  | 100.00% (1362/1362) |
 | C raw        | same paths, suppressions not applied   | `tools/coverage.sh c`      | 98.29% (2817/2866)   | 97.56% (1362/1396)  |
 | C process    | `shm_process` only                     | `tools/coverage.sh c`      | 48.98% (1293/2640)   | 28.75% (376/1308)   |
-| C++ unit     | `bindings/cpp/include`                 | `tools/coverage.sh cpp`    | 82.71% (1263/1527)   | 72.04% (389/540)   |
-| Rust unit    | `bindings/rust/src`                    | `tools/coverage.sh rust`   | 100.00% (1594/1594)  | not emitted        |
-| Rust process | `cross_process` tests only             | `tools/coverage.sh rust`   | 11.86% (189/1594)    | not emitted        |
-| C# unit      | `bindings/csharp/Mpmc.Lean`            | `tools/coverage.sh csharp` | 77.82% (1133/1456)   | 64.47% (381/591)   |
-| C# process   | `ProcessTests` only                    | `tools/coverage.sh csharp` | 16.35% (238/1456)    | 12.18% (72/591)    |
-| Python       | `tools/*.py`                           | `tools/coverage.sh python` | 82.49% (11491/13930) | 86.48% (2987/3454) |
-| Lean         | `Mpmc/**`, `verification/**`           | `tools/coverage.sh lean`   | not measured         | not measured       |
-| Shell        | 19 tracked `tools/**/*.sh` scripts     | `tools/coverage.sh shell`  | per-script policy    | per-script policy  |
+| C++ unit     | `bindings/cpp/include`                 | `tools/coverage.sh cpp`    | 82.71% (1263/1527)   | 72.04% (389/540)    |
+| Rust unit    | `bindings/rust/src`                    | `tools/coverage.sh rust`   | 100.00% (1594/1594)  | not emitted         |
+| Rust process | `cross_process` tests only             | `tools/coverage.sh rust`   | 11.86% (189/1594)    | not emitted         |
+| C# unit      | `bindings/csharp/Mpmc.Lean`            | `tools/coverage.sh csharp` | 77.82% (1133/1456)   | 64.47% (381/591)    |
+| C# process   | `ProcessTests` only                    | `tools/coverage.sh csharp` | 16.35% (238/1456)    | 12.18% (72/591)     |
+| Python       | `tools/*.py`                           | `tools/coverage.sh python` | 82.49% (11491/13930) | 86.48% (2987/3454)  |
+| Lean         | `Mpmc/**`, `verification/**`           | `tools/coverage.sh lean`   | not measured         | not measured        |
+| Shell        | 19 tracked `tools/**/*.sh` scripts     | `tools/coverage.sh shell`  | per-script policy    | per-script policy   |
 
 The C rows were remeasured on 2026-12-12 after the coverage gaps closed. The
 Rust rows were remeasured after the in-crate unit tests landed; the Python row
@@ -181,14 +181,14 @@ runs; reruns stay within two lines and one branch of the same total.
 
 ### C per-file
 
-| File                                       | Raw lines          | Raw branches       | In-scope lines     | In-scope branches  |
-| ------------------------------------------ | ------------------ | ------------------ | ------------------ | ------------------ |
-| `bindings/c/include/mpmc.h`                | 100.00% (30/30)    | 100.00% (14/14)    | 100.00% (30/30)    | 100.00% (14/14)    |
-| `bindings/c/include/mpmc/detail/atomics.h` | 100.00% (107/107)  | 94.44% (17/18)     | 100.00% (107/107)  | 100.00% (17/17)    |
-| `bindings/c/include/mpmc/detail/impl.h`    | 89.54% (137/153)   | 100.00% (64/64)    | 100.00% (137/137)  | 100.00% (64/64)    |
-| `bindings/c/include/mpmc/shm.h`            | 100.00% (5/5)      | none               | 100.00% (5/5)      | none               |
-| `bindings/c/src/mpmc.c`                    | 100.00% (30/30)    | 100.00% (14/14)    | 100.00% (30/30)    | 100.00% (14/14)    |
-| `bindings/c/src/mpmc_shm.c`                | 98.70% (2508/2541) | 97.43% (1253/1286) | 100.00% (2508/2508) | 100.00% (1253/1253) |
+| File                                       | Raw lines              | Raw branches           | In-scope lines          | In-scope branches       |
+| ------------------------------------------ | ---------------------- | ---------------------- | ----------------------- | ----------------------- |
+| `bindings/c/include/mpmc.h`                | 100.00% (30/30)        | 100.00% (14/14)        | 100.00% (30/30)         | 100.00% (14/14)         |
+| `bindings/c/include/mpmc/detail/atomics.h` | 100.00% (107/107)      | 94.44% (17/18)         | 100.00% (107/107)       | 100.00% (17/17)         |
+| `bindings/c/include/mpmc/detail/impl.h`    | 89.54% (137/153)       | 100.00% (64/64)        | 100.00% (137/137)       | 100.00% (64/64)         |
+| `bindings/c/include/mpmc/shm.h`            | 100.00% (5/5)          | none                   | 100.00% (5/5)           | none                    |
+| `bindings/c/src/mpmc.c`                    | 100.00% (30/30)        | 100.00% (14/14)        | 100.00% (30/30)         | 100.00% (14/14)         |
+| `bindings/c/src/mpmc_shm.c`                | 98.70% (2508/2541)     | 97.43% (1253/1286)     | 100.00% (2508/2508)     | 100.00% (1253/1253)     |
 | **TOTAL**                                  | **98.29% (2817/2866)** | **97.56% (1362/1396)** | **100.00% (2817/2817)** | **100.00% (1362/1362)** |
 
 Raw counts are the report before applying `tools/coverage/suppressions.txt`;
@@ -424,8 +424,8 @@ system-wide packages. C, C++, and Rust use the same LLVM tools, so a mismatched
 - LLVM 23.1.7 and 18.1.8 ignore the `LCOV_EXCL_*` markers, so exact suppressions
   and generated exclusions are enforced by `tools/coverage_summary.py`; its
   `--suppressions-selftest` covers valid, stale, unreasoned, and blanket cases.
-- The language-wide percentage thresholds are not enabled. `tools/coverage.sh
-  selftest` still proves that `--min-lines` and `--min-branches` reject an
+- The language-wide percentage thresholds are not enabled. The `selftest`
+  subcommand still proves that `--min-lines` and `--min-branches` reject an
   uncovered item. The C lane enforces the complete in-scope file set through
   the missed gate described above, so any new unsuppressed C miss fails the
   lane even with the generic threshold at zero.
