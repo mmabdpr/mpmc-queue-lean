@@ -179,15 +179,21 @@ To write formatter changes locally, run `lake exe lean-fmt format` and
 - The one classification exception is the arm64-only LSE gate. On linux/amd64
   its Bazel target is incompatible: the fail-closed seam and the LSE
   instructions are arm64-only. On linux/arm64 GCC 13 rejects the
-  shared-memory atomics by design, so this GCC lane cannot build the gate (or
-  the shared-memory cases it links); the hosted Linux arm64 Clang job compiles
-  and runs `//bindings/c/tests:lse_gate` and is the proof for that direction.
-  The skip message names the target architecture and the matching reason.
+  shared-memory atomics at compile time by design (the header `#error`), so
+  this GCC lane cannot compile the gate or the shared-memory translation unit
+  it includes; the hosted Linux arm64 Clang job compiles and runs
+  `//bindings/c/tests:lse_gate` and is the proof for that direction. The skip
+  message names the target architecture and the matching reason.
 - The gate wires only the linux/amd64 run. `MPMC_LINUX_RUN_ARCH=arm64` selects
-  the pinned arm64 image on an arm64 host, but aarch64 GCC 13 rejects the
-  Clang-only shared-memory translation units, so that path does not complete;
-  the hosted arm64 Clang jobs remain authoritative for linux/arm64 test
-  execution.
+  the pinned arm64 image on an arm64 host, but that path does not complete for
+  two reasons. First, aarch64 GCC outlines the 16-byte atomics into libatomic
+  `__atomic_*_16` helpers, while the lane links `-latomic` only when the
+  machine is `x86_64`; the first in-process basic case therefore fails to link
+  with undefined `__atomic_*_16` symbols before any shared-memory case runs.
+  Second, the shared-memory atomics are still rejected at compile time by the
+  header `#error`: aarch64 GCC is refused because its outlined atomics and
+  runtime LSE dispatch are unsupported. The hosted arm64 Clang jobs remain
+  authoritative for linux/arm64 test execution.
 - On a host whose architecture differs from linux/amd64 and whose runtime has
   no amd64 emulation, the pinned image cannot start at all and the runtime
   reports an exec-format or platform-mismatch error. The lane then prints a
