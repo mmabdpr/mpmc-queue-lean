@@ -294,6 +294,7 @@ QUALITY_SCRIPT_VALIDATORS = frozenset({"check_analyzer_set"})
 # closed instead of silently widening or shrinking the gate.
 EXPECTED_QUALITY_SHELL_SCRIPTS = (
     "tools/quality/gcc_compile.sh",
+    "tools/quality/lane_lock.sh",
     "tools/quality/linux_clang_tidy.sh",
     "tools/quality/linux_run.sh",
 )

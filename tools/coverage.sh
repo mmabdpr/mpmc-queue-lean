@@ -612,6 +612,7 @@ tools/package_rust.sh|integration|exercised by the Linux, macOS, and release wor
 tools/package_smoke.sh|executable test|packaging integration test run by the Linux and macOS workflows
 tools/quality.sh|gate runner|executed by the Quality workflow
 tools/quality/gcc_compile.sh|gate runner|executed by tools/quality.sh and therefore the Quality workflow
+tools/quality/lane_lock.sh|gate runner|selftest run by tools/quality.sh; exec wrapper serializes the container lanes
 tools/quality/linux_clang_tidy.sh|gate runner|executed by tools/quality.sh and therefore the Quality workflow
 tools/quality/linux_run.sh|gate runner|executed by tools/quality.sh and therefore the Quality workflow
 tools/quality/install_tools.sh|gate runner|executed by the Quality workflow setup step
