@@ -9,8 +9,9 @@ The source/config gate runs on Linux x86_64, native Linux arm64, and macOS 15.
 Two Linux C/C++ static-analysis lanes (x86_64 and arm64) and a native macOS lane
 cover clang-tidy in CI. A local lane reproduces the Linux header model in a
 pinned container so a Darwin-only run cannot hide platform-specific findings.
-Build, sanitizer, CBMC, Lean, Rust, and .NET checks remain in their existing
-language jobs.
+A second pinned lane executes the C and C++ test binaries on linux/amd64, so
+behavior, not only compilation, is checked locally. Build, sanitizer, CBMC,
+Lean, Rust, and .NET checks remain in their existing language jobs.
 
 ## Run locally
 
@@ -130,6 +131,30 @@ To write formatter changes locally, run `lake exe lean-fmt format` and
   analyzes the baseline actions only, not the separate `arm64-lse` Bazel
   configuration. The hosted `Quality (source and config, Linux arm64)` job
   remains authoritative for those differences.
+- `tools/quality/linux_run.sh` builds and executes every C and C++ test
+  target in the same pinned `gcc:13` image under linux/amd64. It reuses the
+  multi-arch index and per-arch config pins, runs with `--network=none`, and
+  mounts the source tree read-only. On an arm64 host with amd64 emulation it
+  executes the pinned amd64 manifest and verifies `uname -m` is `x86_64`
+  before running any case.
+- On a host whose architecture differs from linux/amd64 and whose runtime has
+  no amd64 emulation, the pinned image cannot start at all and the runtime
+  reports an exec-format or platform-mismatch error. The lane then prints a
+  loud, named `SKIP (77)` and the final gate summary names the skipped Linux
+  amd64 test lane; the hosted `Quality (source and config, Linux x86_64)` job
+  remains the proof that the tests execute on linux/amd64. The lane never
+  falls back to running arm64.
+- Emulation that is present but broken is a hard failure, never a skip: a
+  probe that starts but reports an unexpected `uname -m`, a changed image or
+  config, an unreachable engine, or any failing case fails the gate. Any probe
+  failure on a host that is already the target architecture is also a hard
+  failure.
+- The lane mounts tmpfs at `/root` and `/tmp` so the shared-memory tests keep
+  their anchor on a local filesystem even when the container runtime's root is
+  FUSE-backed. The hosted Linux jobs provide ext4 or overlayfs and remain
+  authoritative for filesystem behavior. A host without a container runtime
+  reports a visible skip (exit 77) and the final gate summary names the
+  skipped Linux amd64 test lane.
 - It runs the Rust advisory and REUSE gates, then checks shell, Actions, YAML,
   Starlark, Markdown, text, Python (including `PY` heredocs and `python3 -c`
   arguments in tracked shell inputs and workflows), TOML, every tracked CMake

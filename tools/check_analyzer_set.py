@@ -170,6 +170,7 @@ class ConfiguredGates:
     quality_tools: tuple[str, ...]
     quality_scripts: tuple[str, ...]
     quality_invocations: tuple[str, ...] = ()
+    quality_shell_scripts: tuple[str, ...] = ()
 
     @property
     def codeql_languages(self) -> tuple[str, ...]:
@@ -287,6 +288,18 @@ QUALITY_SCRIPT_TOOLS = {
     "check_yaml_shell": "check-yaml-shell",
 }
 QUALITY_SCRIPT_VALIDATORS = frozenset({"check_analyzer_set"})
+# ``tools/quality.sh`` also runs shell gate runners whose exit status it
+# captures explicitly; the command parser skips those assignment lines.  The
+# runners are fixed here so a dropped lane or an unknown new runner still fails
+# closed instead of silently widening or shrinking the gate.
+EXPECTED_QUALITY_SHELL_SCRIPTS = (
+    "tools/quality/gcc_compile.sh",
+    "tools/quality/linux_clang_tidy.sh",
+    "tools/quality/linux_run.sh",
+)
+QUALITY_SHELL_SCRIPT = re.compile(
+    r"\bbash[ \t]+(?P<path>tools/quality/[A-Za-z0-9_-]+\.sh)(?=[ \t]|$)"
+)
 CODEQL_JOBS = re.compile(r"^(?P<indent>[ \t]*)jobs:(?:[ \t]+#.*)?[ \t]*$")
 CODEQL_ANALYZE = re.compile(r"^(?P<indent>[ \t]*)analyze:(?:[ \t]+#.*)?[ \t]*$")
 CODEQL_STRATEGY = re.compile(r"^(?P<indent>[ \t]*)strategy:(?:[ \t]+#.*)?[ \t]*$")
@@ -909,6 +922,16 @@ def _quality_effective_lines(text: str) -> tuple[str, ...]:
     return tuple(lines)
 
 
+def _parse_quality_shell_scripts(text: str) -> tuple[str, ...]:
+    """Return every ``tools/quality/*.sh`` gate runner invoked by quality.sh."""
+    scripts: list[str] = []
+    for line in _quality_effective_lines(text):
+        scripts.extend(
+            match.group("path") for match in QUALITY_SHELL_SCRIPT.finditer(line)
+        )
+    return tuple(dict.fromkeys(scripts))
+
+
 def _parse_quality_invocations(text: str) -> tuple[str, ...]:
     """Return every production shell command candidate in ``tools/quality.sh``."""
     lanes: list[str] = []
@@ -1119,11 +1142,15 @@ def configured_gates(
     if not scripts:
         msg = "tools/quality.sh runs no Python checker lanes"
         raise ManifestError(msg)
+    shell_scripts = _parse_quality_shell_scripts(quality_text)
+    if not shell_scripts:
+        msg = "tools/quality.sh runs no shell gate runners"
+        raise ManifestError(msg)
     audit_errors = _quality_audit_lane_errors(quality_text)
     if audit_errors:
         raise ManifestError("; ".join(audit_errors))
     invocations = _parse_quality_invocations(quality_text)
-    return ConfiguredGates(cells, tuple(tools), scripts, invocations)
+    return ConfiguredGates(cells, tuple(tools), scripts, invocations, shell_scripts)
 
 
 def _bound_quality_tool_errors(
@@ -1263,6 +1290,19 @@ def _quality_script_errors(
     return errors
 
 
+def _quality_shell_script_errors(gates: ConfiguredGates) -> list[str]:
+    """Require the fixed shell gate runners to be present and nothing else."""
+    scripts = set(gates.quality_shell_scripts)
+    expected = set(EXPECTED_QUALITY_SHELL_SCRIPTS)
+    return [
+        f"tools/quality.sh does not run required shell gate runner '{path}'"
+        for path in sorted(expected - scripts)
+    ] + [
+        f"tools/quality.sh runs unknown shell gate runner '{path}'"
+        for path in sorted(scripts - expected)
+    ]
+
+
 def _codeql_set_errors(gates: ConfiguredGates) -> list[str]:
     """Require the CodeQL matrix to be exactly the approved cell mapping."""
     configured = list(gates.codeql_cells)
@@ -1342,6 +1382,7 @@ def _binding_errors(
         + _codeql_binding_errors(languages, exclusions, gates)
         + _quality_lane_errors(languages, exclusions)
         + _quality_script_errors(languages, exclusions, gates)
+        + _quality_shell_script_errors(gates)
     )
 
 
@@ -1526,6 +1567,7 @@ def _selftest_gates() -> ConfiguredGates:
         quality_invocations=tuple(
             lane for lanes in EXPECTED_QUALITY_LANES.values() for lane in lanes
         ),
+        quality_shell_scripts=EXPECTED_QUALITY_SHELL_SCRIPTS,
     )
 
 
@@ -1787,6 +1829,41 @@ def _selftest_gate_guards(
                     "check_analyzer_set",
                     "check_config",
                     "check_embedded_python",
+                ),
+            ),
+        ),
+        failures,
+    )
+    _expect_error(
+        FixtureExpectation(
+            "removed shell gate runner",
+            base,
+            tracked,
+            "tools/quality.sh does not run required shell gate runner "
+            "'tools/quality/linux_run.sh'",
+            replace(
+                gates,
+                quality_shell_scripts=tuple(
+                    script
+                    for script in gates.quality_shell_scripts
+                    if script != "tools/quality/linux_run.sh"
+                ),
+            ),
+        ),
+        failures,
+    )
+    _expect_error(
+        FixtureExpectation(
+            "unknown shell gate runner",
+            base,
+            tracked,
+            "tools/quality.sh runs unknown shell gate runner "
+            "'tools/quality/mystery.sh'",
+            replace(
+                gates,
+                quality_shell_scripts=(
+                    *gates.quality_shell_scripts,
+                    "tools/quality/mystery.sh",
                 ),
             ),
         ),
@@ -2928,6 +3005,7 @@ def _selftest_gate_sources() -> tuple[str, str]:
         "  pip-audit\n"
         ")\n"
         "python3 tools/check_docs.py\n"
+        "bash tools/quality/gcc_compile.sh\n"
         "(\n"
         "  cd tools/quality\n"
         "  npm audit --audit-level=low --package-lock-only --ignore-scripts "
@@ -2968,6 +3046,12 @@ def _selftest_configured_gates(failures: list[str]) -> None:
             gates.quality_scripts,
             ("check_docs",),
         )
+        _expect_value(
+            failures,
+            "configured shell gate runners",
+            gates.quality_shell_scripts,
+            ("tools/quality/gcc_compile.sh",),
+        )
         no_jobs = root / "no-jobs.yml"
         no_jobs.write_text("name: empty\n", encoding="utf-8")
         _expect_raises(
@@ -3002,6 +3086,17 @@ def _selftest_configured_gates(failures: list[str]) -> None:
             "a quality script without Python checker lanes",
             lambda: configured_gates(workflow_path, no_scripts),
             "runs no Python checker lanes",
+        )
+        no_shell_scripts = root / "no-shell-scripts.sh"
+        no_shell_scripts.write_text(
+            quality.replace("bash tools/quality/gcc_compile.sh\n", ""),
+            encoding="utf-8",
+        )
+        _expect_raises(
+            failures,
+            "a quality script without shell gate runners",
+            lambda: configured_gates(workflow_path, no_shell_scripts),
+            "runs no shell gate runners",
         )
         bad_audit = root / "bad-audit.sh"
         bad_audit.write_text(
