@@ -254,6 +254,42 @@ template <typename F> void run_test(const char *name, F &&callback) {
   }
 }
 
+/*
+ * LLVM's instrumented runtime registers its profile writer with atexit, so a
+ * process that calls abort() normally loses its counters.  The child process
+ * in the debug close check dies by SIGABRT on purpose.  Interpose abort() so a
+ * short-lived helper process exits normally and writes the profile copy before
+ * the real process terminates by signal.  The waitpid keeps the write complete
+ * before the observer sees the signal.
+ */
+} // namespace
+
+extern "C" void abort() {
+  const pid_t writer = fork();
+  if (writer == 0) {
+    std::exit(0);
+  }
+  if (writer > 0) {
+    int helper_status = 0;
+    (void)waitpid(writer, &helper_status, 0);
+  }
+  std::signal(SIGABRT, SIG_DFL);
+  std::raise(SIGABRT);
+  std::_Exit(1);
+}
+
+namespace {
+
+void self_move_assign(mpmc::shm::channel &destination,
+                      mpmc::shm::channel &source) {
+  destination = std::move(source);
+}
+
+void self_move_assign(mpmc::shm::message &destination,
+                      mpmc::shm::message &source) {
+  destination = std::move(source);
+}
+
 void test_validation() {
   const mpmc::shm::config config =
       make_config(kStandardSlots, kStandardSlotBytes);
@@ -1128,6 +1164,156 @@ void test_two_handles_remove() {
   CHECK_STATUS(removed, mpmc::shm::status::not_found);
 }
 
+void test_helper_and_lifecycle_edges() {
+  const mpmc::shm::nonce base{7, 9};
+  const mpmc::shm::nonce same{7, 9};
+  const mpmc::shm::nonce other_low{8, 9};
+  const mpmc::shm::nonce other_high{7, 10};
+
+  const bool equal = base == same;
+  const bool different_low = base != other_low;
+  const bool different_high = base != other_high;
+
+  mpmc::shm::detail::live_count count;
+  mpmc::shm::detail::live_count_acquire(&count);
+  mpmc::shm::detail::live_count_acquire(nullptr);
+  mpmc::shm::detail::live_count_release(&count);
+  mpmc::shm::detail::live_count_release(nullptr);
+  mpmc::shm::detail::live_count_check_closed(&count);
+  mpmc::shm::detail::live_count_check_closed(nullptr);
+  const std::int64_t outstanding = count.outstanding.load();
+
+  const mpmc::shm::status invalid_recover =
+      mpmc::shm::channel::recover(std::string_view{});
+  const mpmc::shm::status missing_recover =
+      mpmc::shm::channel::recover(make_name("missing-recover"));
+  const mpmc::shm::status embedded_nul =
+      mpmc::shm::channel::remove(std::string_view("a\0b", 3));
+
+  CHECK(equal);
+  CHECK(different_low);
+  CHECK(different_high);
+  CHECK(outstanding == 0);
+  CHECK_STATUS(invalid_recover, mpmc::shm::status::invalid_name);
+  CHECK_STATUS(missing_recover, mpmc::shm::status::not_found);
+  CHECK_STATUS(embedded_nul, mpmc::shm::status::invalid_name);
+}
+
+void test_self_move_assignment() {
+  const std::string name = make_name("self-move");
+  mpmc::shm::channel channel =
+      mpmc::shm::channel::connect(name, make_config(kTwoSlots, kTinySlotBytes));
+  const std::uint64_t before = channel.capacity();
+  const mpmc::shm::status sent = channel.try_send("a", 1);
+
+  self_move_assign(channel, channel);
+
+  mpmc::shm::message message;
+  const mpmc::shm::status received = channel.try_recv(message);
+  const bool valid_before = message.valid();
+
+  self_move_assign(message, message);
+
+  const bool valid_after = message.valid();
+  const mpmc::shm::status released = message.release();
+  const std::uint64_t after = channel.capacity();
+
+  CHECK(before == kTwoSlots);
+  CHECK_STATUS(sent, mpmc::shm::status::ok);
+  CHECK_STATUS(received, mpmc::shm::status::ok);
+  CHECK(valid_before);
+  CHECK(valid_after);
+  CHECK_STATUS(released, mpmc::shm::status::ok);
+  CHECK(after == before);
+  cleanup(name);
+}
+
+void test_invalid_send_and_receive() {
+  const std::string name = make_name("invalid-edge");
+  const std::string moved_name = make_name("invalid-moved");
+  mpmc::shm::channel moved_source = mpmc::shm::channel::connect(
+      moved_name, make_config(kTwoSlots, kTinySlotBytes));
+  mpmc::shm::channel moved = std::move(moved_source);
+  bool invoked = false;
+  const mpmc::shm::status null_send = moved_source.send_with(
+      [&](std::uint8_t *, std::uint64_t) -> std::uint64_t {
+        invoked = true;
+        return 0;
+      });
+  mpmc::shm::message null_out;
+  const mpmc::shm::status null_receive = moved_source.try_recv(null_out);
+
+  mpmc::shm::channel channel =
+      mpmc::shm::channel::connect(name, make_config(kTwoSlots, kTinySlotBytes));
+  const mpmc::shm::status sent_first = channel.try_send("a", 1);
+  const mpmc::shm::status sent_second = channel.try_send("b", 1);
+  mpmc::shm::message occupied;
+  const mpmc::shm::status received_first = channel.try_recv(occupied);
+  const mpmc::shm::status duplicate = channel.try_recv(occupied);
+  const bool occupied_valid = occupied.valid();
+
+  mpmc::shm::channel reassigned = std::move(channel);
+  mpmc::shm::message moved_out;
+  const mpmc::shm::status moved_receive = channel.try_recv(moved_out);
+  const mpmc::shm::status drained_by_moved = reassigned.try_recv(moved_out);
+  const mpmc::shm::status occupied_release = occupied.release();
+  const mpmc::shm::status moved_release = moved_out.release();
+
+  CHECK(!invoked);
+  CHECK_STATUS(null_send, mpmc::shm::status::invalid);
+  CHECK_STATUS(null_receive, mpmc::shm::status::invalid);
+  CHECK_STATUS(sent_first, mpmc::shm::status::ok);
+  CHECK_STATUS(sent_second, mpmc::shm::status::ok);
+  CHECK_STATUS(received_first, mpmc::shm::status::ok);
+  CHECK_STATUS(duplicate, mpmc::shm::status::invalid);
+  CHECK(occupied_valid);
+  CHECK_STATUS(moved_receive, mpmc::shm::status::invalid);
+  CHECK_STATUS(drained_by_moved, mpmc::shm::status::ok);
+  CHECK_STATUS(occupied_release, mpmc::shm::status::ok);
+  CHECK_STATUS(moved_release, mpmc::shm::status::ok);
+  cleanup(name);
+  cleanup(moved_name);
+}
+
+void test_send_with_publish_after_fork() {
+  const std::string name = make_name("send-with-fork");
+  mpmc::shm::channel channel =
+      mpmc::shm::channel::connect(name, make_config(kTwoSlots, kTinySlotBytes));
+
+  pid_t pid = -1;
+  const mpmc::shm::status sent = channel.send_with(
+      [&](std::uint8_t *buffer, std::uint64_t capacity) -> std::uint64_t {
+        if (capacity == 0) {
+          return 0;
+        }
+        buffer[0] = static_cast<std::uint8_t>('f');
+        pid = fork();
+        return 1;
+      });
+
+  if (pid == 0) {
+    std::exit(sent == mpmc::shm::status::forked ? 0 : 1);
+  }
+
+  int child_status = 0;
+  const pid_t waited = pid > 0 ? waitpid(pid, &child_status, 0) : pid_t{-1};
+  const bool exited = WIFEXITED(child_status);
+  const int exit_code = exited ? WEXITSTATUS(child_status) : -1;
+  mpmc::shm::message received;
+  const mpmc::shm::status received_status = channel.try_recv(received);
+  const bool payload_ok =
+      received.data() != nullptr && received.size() == 1 && received[0] == 'f';
+
+  CHECK(pid > 0);
+  CHECK(waited == pid);
+  CHECK(exited);
+  CHECK(exit_code == 0);
+  CHECK_STATUS(sent, mpmc::shm::status::ok);
+  CHECK_STATUS(received_status, mpmc::shm::status::ok);
+  CHECK(payload_ok);
+  cleanup(name);
+}
+
 #if !defined(NDEBUG)
 static void test_debug_close_with_live_message() {
   const std::string name = make_name("debug-close");
@@ -1183,6 +1369,10 @@ auto main() -> int {
   run_test("channel_move", test_channel_move);
   run_test("wraparound", test_wraparound);
   run_test("two_handles_remove", test_two_handles_remove);
+  run_test("helper_and_lifecycle_edges", test_helper_and_lifecycle_edges);
+  run_test("self_move_assignment", test_self_move_assignment);
+  run_test("invalid_send_and_receive", test_invalid_send_and_receive);
+  run_test("send_with_publish_after_fork", test_send_with_publish_after_fork);
 #if !defined(NDEBUG)
   run_test("debug_close_with_live_message", test_debug_close_with_live_message);
 #endif
