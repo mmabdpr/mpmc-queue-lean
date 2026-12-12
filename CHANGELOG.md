@@ -10,10 +10,11 @@ SPDX-License-Identifier: CPAL-1.0
 - Fix the Linux/GCC source-archive link of the Rust examples: re-link libc
   after the C archive so glibc's merged pthread symbols resolve, and add a
   GCC 13 CI lane that builds and tests the Rust examples.
-- Apply coverage suppressions only through exact per-line or per-branch
-  records and an exact generated-file list. The runner rejects globs, missing
-  reasons, duplicate, stale, and already-covered records, so a suppression
-  cannot silently hide a missing test or shrink the covered set.
+- Prohibit C coverage suppressions: a line or branch no test can reach is
+  deleted as dead code or made reachable by a testability refactor and covered
+  by a real test. The coverage lane fails closed while
+  `tools/coverage/suppressions.txt` exists, so a suppression cannot silently
+  hide a missing test or shrink the covered set.
 
 ## 0.3.0
 

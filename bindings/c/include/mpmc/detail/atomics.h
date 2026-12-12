@@ -247,7 +247,11 @@ static inline int mpmc_cell_lock_free(void) {
   }
 #endif
   mpmc_cell probe = {0, 0};
-  return __atomic_is_lock_free(sizeof(probe), &probe) ? 1 : 0;
+#if defined(__cplusplus)
+  return static_cast<int>(__atomic_is_lock_free(sizeof(probe), &probe));
+#else
+  return __atomic_is_lock_free(sizeof(probe), &probe);
+#endif
 }
 #endif /* MPMC_SHM_ATOMICS */
 #endif /* MPMC_CBMC */

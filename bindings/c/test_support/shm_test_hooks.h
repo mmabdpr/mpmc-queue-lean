@@ -26,6 +26,11 @@ extern "C" {
  * success, -1 if the data queue is full/exhausted or the handle is invalid. */
 int mpmc_shm_test_inject_descriptor(mpmc_shm *channel, uint64_t descriptor);
 
+/* Install a callback invoked in mpmc_shm_try_recv after the data queue
+ * reports empty on a retired handle, immediately before its single re-probe.
+ * A test uses it to publish a descriptor between the two probes. */
+void mpmc_shm_test_set_retired_reprobe_hook(void (*hook)(mpmc_shm *));
+
 uint64_t mpmc_shm_test_mapping_base(const mpmc_shm *channel);
 uint64_t mpmc_shm_test_mapping_bytes(const mpmc_shm *channel);
 

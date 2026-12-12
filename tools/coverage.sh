@@ -16,7 +16,6 @@ quality_tools=${QUALITY_TOOLS_DIR:-$root/.quality-tools}
 python_bin=${PYTHON:-python3}
 summary_tool="$root/tools/coverage_summary.py"
 missed_gate="$root/tools/coverage_missed_gate.py"
-suppressions="$root/tools/coverage/suppressions.txt"
 c_gaps="$root/tools/coverage/c-gaps.txt"
 generated_policy="$root/tools/coverage/generated.txt"
 
@@ -70,6 +69,17 @@ run() {
 
 require_command() {
   command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"
+}
+
+# R-0020: a coverage suppression is prohibited.  Any suppression file, even an
+# empty or stale one, fails the lane closed so a future record cannot be added
+# silently.  The root is a parameter so the selftest can exercise the check in
+# a temporary tree.
+require_no_c_suppressions() {
+  local suppressions_root=$1
+  if [[ -e $suppressions_root/tools/coverage/suppressions.txt ]]; then
+    die "c: tools/coverage/suppressions.txt must not exist; C coverage suppressions are prohibited; delete the file and cover every line and branch"
+  fi
 }
 
 clean_dir() {
@@ -136,6 +146,7 @@ resolve_llvm() {
 c_flags=(
   -std=c11 -O0 -gline-tables-only
   -fprofile-instr-generate -fcoverage-mapping
+  -DMPMC_COVERAGE_PROFILE=1
   -Wall -Wextra -Wpedantic
   -I"$root/bindings/c/include"
   -I"$root/bindings/c/test_support"
@@ -291,6 +302,7 @@ c_case() {
 
 run_c() {
   resolve_llvm
+  require_no_c_suppressions "$root"
   clean_dir c
   mkdir -p "$out/c/bin" "$out/c/profraw" "$out/c/lcov"
   local name mode sources arguments extra
@@ -341,19 +353,17 @@ EOF
     --lcov "${lcovs[@]}" \
     --include '^bindings/c/(include|src)/' \
     --generated-policy "$generated_policy" \
-    --suppressions "$suppressions" \
     --require-data --min-lines 0 \
     --json "$out/c/summary.json" --text "$out/c/summary.txt"
   "$python_bin" "$summary_tool" --label c-unit --root "$root" \
     --lcov "${unit_lcovs[@]}" \
     --include '^bindings/c/(include|src)/' \
     --generated-policy "$generated_policy" \
-    --suppressions "$suppressions" \
     --require-data --min-lines 0 \
     --json "$out/c/unit-summary.json" --text "$out/c/unit-summary.txt"
   # The isolated process report compiles mpmc_shm.c without MPMC_SHM_TESTING,
-  # so the crash-hook suppression records do not exist in that lcov stream.
-  # It still applies the exact generated-file policy.
+  # so the crash-hook test seams do not exist in that lcov stream.  It still
+  # applies the exact generated-file policy.
   "$python_bin" "$summary_tool" --label c-process --root "$root" \
     --lcov "$out/c/lcov/shm_process.info" \
     --include '^bindings/c/(include|src)/' \
@@ -361,14 +371,13 @@ EOF
     --require-data --min-lines 0 \
     --json "$out/c/process-summary.json" \
     --text "$out/c/process-summary.txt"
-  # The whole-tree line threshold stays at zero because the C tree is not yet
-  # complete.  The declared gap set is the claim that is enforced: after the
-  # reviewed suppressions, no line or branch inside those exact ranges may be
-  # missed.  Use every report, including the isolated process run, so the
-  # maximum-hit accounting matches the union the summaries above report.
+  # The C lane keeps the generic line threshold at zero and enforces
+  # completeness through the declared gap set: no line or branch inside those
+  # exact ranges may be missed, and there is no suppression mechanism.  Use
+  # every report, including the isolated process run, so the maximum-hit
+  # accounting matches the union the summaries above report.
   "$python_bin" "$missed_gate" --root "$root" \
     --lcov "${lcovs[@]}" \
-    --suppressions "$suppressions" \
     --gap-set "$c_gaps"
 }
 
@@ -573,7 +582,7 @@ EOF
     run "$python_bin" "$root/tools/summarize_large_compare.py" --selftest
     run "$python_bin" "$root/tools/bench_large_compare.py" --selftest
     run "$python_bin" "$root/tools/coverage_summary.py" --selftest
-    run "$python_bin" "$root/tools/coverage_summary.py" --suppressions-selftest
+    run "$python_bin" "$root/tools/coverage_summary.py" --policy-selftest
     run "$python_bin" "$root/tools/release.py" --selftest
     run "$root/tools/test_bench_summary.sh"
   )
@@ -699,13 +708,29 @@ selftest() {
     die "selftest: an uncovered branch passed the 100% branch threshold"
   fi
   log "selftest: uncovered branch failed as expected"
+  # R-0020: the C lane must fail closed while a suppression file exists.  A
+  # temporary root proves the check itself cannot be removed silently.
+  local suppression_root="$dir/suppression-root"
+  mkdir -p "$suppression_root/tools/coverage"
+  : >"$suppression_root/tools/coverage/suppressions.txt"
+  local suppression_status=0
+  local suppression_output
+  suppression_output=$(require_no_c_suppressions "$suppression_root" 2>&1) ||
+    suppression_status=$?
+  if ((suppression_status == 0)); then
+    die "selftest: a suppressions.txt file passed the C fail-closed check"
+  fi
+  if [[ $suppression_output != *"tools/coverage/suppressions.txt must not exist"* ]]; then
+    die "selftest: the C fail-closed check did not name the suppression file: $suppression_output"
+  fi
+  log "selftest: C coverage suppression file failed closed as expected"
   "$python_bin" "$summary_tool" --label selftest --root "$root" \
     --lcov "$dir/lcov/full.info" \
     --include '^tools/coverage/selftest/' \
     --min-lines 100 --min-branches 100 \
     --json "$dir/full.json" --text "$dir/full.txt"
   "$python_bin" "$summary_tool" --selftest
-  "$python_bin" "$summary_tool" --suppressions-selftest
+  "$python_bin" "$summary_tool" --policy-selftest
   "$python_bin" "$missed_gate" --selftest
   log "selftest: ok"
 }

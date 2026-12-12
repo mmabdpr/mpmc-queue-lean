@@ -86,10 +86,11 @@ At the pinned nightly the crate reports:
 | `bindings/rust/src/shm.rs` | 100.00% (1507/1507) | 100.00% (96/96)   |
 | Total                      | 100.00% (1594/1594) | 100.00% (104/104) |
 
-There are no Rust suppressions. A future unreachable edge needs one exact
-`path:line:branch` record with a concrete reason, following the policy in
-[`coverage.md`](coverage.md); the lane rejects stale or over-broad records.
-Never lower the 100% gate or exclude a file to hide a missed branch.
+There are no Rust suppressions, and the no-suppression policy in
+[`coverage.md`](coverage.md) prohibits them. A future unreachable edge means
+the code is dead or its shape blocks a test: delete it or refactor for
+testability and cover it with a real test. Never lower the 100% gate or
+exclude a file to hide a missed branch.
 
 The lane runs the same `cargo test --all-targets --locked -- --skip
 cross_process` selection as the unit line measurement. The dedicated
