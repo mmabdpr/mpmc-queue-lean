@@ -361,16 +361,22 @@ EOF
     lane_arch=arm64
   fi
   local lse_gate_tu=bindings/c/tests/test_lse_gate.c
+  # `machine` is validated at entry as x86_64 or aarch64 (the entry case fails
+  # hard on anything else), so this case has no reachable catch-all arm.
   local lse_gate_skip_reason
   case "$machine" in
     x86_64)
       lse_gate_skip_reason='arm64-only Bazel target is incompatible on linux/amd64, which has no LSE fail-closed seam'
       ;;
     aarch64)
-      lse_gate_skip_reason='the gate links the shared-memory atomics that aarch64 GCC rejects by design (Clang-only); the hosted Linux arm64 Clang job is the proof'
+      lse_gate_skip_reason='the gate compiles the Clang-only shared-memory atomics, which aarch64 GCC rejects at compile time (#error); the hosted Linux arm64 Clang job is the proof'
       ;;
-    *) fail "unexpected in-container architecture $machine" ;;
   esac
+  # Emit the named skip here, before the case list starts running, so it is
+  # visible on every path: a failing arm64 case would otherwise exit before a
+  # skip printed after the loop.
+  printf 'linux_run: lse_gate: skipped on linux/%s (%s)\n' \
+    "$lane_arch" "$lse_gate_skip_reason"
 
   local test_tu matched
   for test_tu in "${tracked_test_tus[@]}"; do
@@ -406,13 +412,6 @@ EOF
     IFS='|' read -r name mode sources arguments extra <<<"$case_line"
     run_c_case "$name" "$mode" "$sources" "$arguments" "$extra"
   done
-
-  # The LSE fail-closed test is an arm64-only Bazel target.  This GCC lane
-  # builds neither path for it: linux/amd64 cannot execute the arm64 seam, and
-  # aarch64 GCC cannot compile the Clang-only shared-memory atomics it links.
-  # The reason names the actual target architecture instead of assuming amd64.
-  printf 'linux_run: lse_gate: skipped on linux/%s (%s)\n' \
-    "$lane_arch" "$lse_gate_skip_reason"
 
   local cxx_line
   for cxx_line in "${cxx_case_lines[@]}"; do
@@ -673,7 +672,18 @@ test_tu_inventory=$(git ls-files -- \
 if [[ -z $test_tu_inventory ]]; then
   fail 'the tracked test-translation-unit inventory is empty'
 fi
+# An untracked or Git-ignored test source cannot be classified.  The tracked
+# inventory above sees only committed files, and the reverse check only
+# rejects a case source that is not tracked, so a `.gitignore` entry could
+# otherwise hide a new test from this diagnostic.  Report both lists and stay
+# fail-closed on either.
 untracked_test_sources=$(git ls-files --others --exclude-standard -- \
+  'bindings/c/tests/*.c' 'bindings/c/tests/*.cc' \
+  'bindings/c/tests/*.cpp' 'bindings/c/tests/*.cxx' \
+  'bindings/cpp/tests/*.c' 'bindings/cpp/tests/*.cc' \
+  'bindings/cpp/tests/*.cpp' 'bindings/cpp/tests/*.cxx') ||
+  fail 'git ls-files failed; refusing to run with an unknown test inventory'
+ignored_test_sources=$(git ls-files --others --ignored --exclude-standard -- \
   'bindings/c/tests/*.c' 'bindings/c/tests/*.cc' \
   'bindings/c/tests/*.cpp' 'bindings/c/tests/*.cxx' \
   'bindings/cpp/tests/*.c' 'bindings/cpp/tests/*.cc' \
@@ -682,6 +692,12 @@ untracked_test_sources=$(git ls-files --others --exclude-standard -- \
 if [[ -n $untracked_test_sources ]]; then
   printf 'linux_run: untracked test sources cannot be classified:\n%s\n' \
     "$untracked_test_sources" >&2
+fi
+if [[ -n $ignored_test_sources ]]; then
+  printf 'linux_run: Git-ignored test sources cannot be classified:\n%s\n' \
+    "$ignored_test_sources" >&2
+fi
+if [[ -n $untracked_test_sources || -n $ignored_test_sources ]]; then
   fail 'add each new test translation unit to Git and to the case table before running this lane'
 fi
 export MPMC_LINUX_RUN_TEST_TUS="$test_tu_inventory"
