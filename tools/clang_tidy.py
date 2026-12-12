@@ -1924,8 +1924,8 @@ DARWIN_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = 
         (160, 7, 'no header providing "_Exit" is directly included'),
     ),
     "bindings/c/tests/test_shm_core.c": (
-        (43, 1, "included header types.h is not used directly"),
-        (223, 3, 'no header providing "pid_t" is directly included'),
+        (44, 1, "included header types.h is not used directly"),
+        (224, 3, 'no header providing "pid_t" is directly included'),
         (259, 45, 'no header providing "O_RDWR" is directly included'),
         (344, 35, 'no header providing "O_CREAT" is directly included'),
         (344, 45, 'no header providing "O_EXCL" is directly included'),
@@ -2124,10 +2124,6 @@ LINUX_INCLUDE_CLEANER_ALLOWLIST: dict[str, tuple[tuple[int, int, str], ...]] = {
     ),
     "bindings/c/tests/test_mixed.c": (
         (114, 60, 'no header providing "pthread_t" is directly included'),
-    ),
-    "bindings/c/tests/test_shm_core.c": (
-        (240, 7, 'no header providing "WIFEXITED" is directly included'),
-        (240, 34, 'no header providing "WEXITSTATUS" is directly included'),
     ),
     # Same harness; only the <sys/vfs.h> superblock probes and the clockid_t
     # parameter stay unmapped under the glibc model.  Verified against the
