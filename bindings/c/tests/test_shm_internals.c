@@ -4935,9 +4935,19 @@ static void test_lse_probe_direct_call(void) {
 #if defined(__APPLE__) && defined(__aarch64__)
   /* The test seam replaces mpmc_cell_lock_free, so the capability probe is
    * otherwise emitted only as an unused inline copy in this translation
-   * unit.  Call it directly so its Apple arm carries a real execution key. */
+   * unit.  Call it directly so its Apple arm carries a real execution key.
+   * The sysctl interposer first forces the failed probe; the second call
+   * observes the host's real capability, so both normalized results are
+   * asserted instead of merely range-checked. */
+  arm(FAULT_SYSCONF, EIO);
+
+  /* Act */
+  const int empty = mpmc_arm64_lse_available();
   const int available = mpmc_arm64_lse_available();
-  CHECK(available == 0 || available == 1);
+
+  /* Assert */
+  CHECK(empty == 0);
+  CHECK(available == 1);
 #endif
 }
 

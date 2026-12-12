@@ -1636,7 +1636,7 @@ static void test_hot_path_exhausted_consumer(void) {
   mpmc_shm_message message = {0};
   mpmc_shm_message requeue_message = {
       .owner = channel, .slot = 0, .len = 0, .data = NULL};
-  char payload[TEST_GEOMETRY_PAYLOAD];
+  char payload[TEST_GEOMETRY_PAYLOAD] = {0};
 
   /* Act */
   mpmc_shm_test_exhaust_data_queue(channel);
@@ -1711,9 +1711,7 @@ static void test_forked_hot_path_guards(void) {
   // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
   const pid_t waited = forked ? waitpid(pid, &child_status, 0) : -1;
   const int child_ok =
-      forked &&
-      // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/wait.h> to WIFEXITED or WEXITSTATUS
-      WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0;
+      forked && WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0;
 
   /* Assert */
   CHECK(forked);
@@ -1726,12 +1724,6 @@ static void test_forked_hot_path_guards(void) {
 
 static void test_hook_guard_null_channel(void) {
   /* Arrange */
-  char name[TEST_NAME_BYTES];
-  mpmc_shm *channel =
-      open_hot_path_channel("hook-guard-null", name, sizeof(name));
-  if (channel == NULL) {
-    return;
-  }
   char internal[TEST_INTERNAL_BYTES];
 
   /* Act */
@@ -1755,9 +1747,6 @@ static void test_hook_guard_null_channel(void) {
   CHECK(null_inject == -1);
   CHECK(null_name == MPMC_SHM_INVALID_NAME);
   CHECK(reset_attempts == 0);
-
-  mpmc_shm_close(channel);
-  (void)mpmc_shm_remove(name, NULL);
 }
 
 static void test_hook_guard_name_edges(void) {
