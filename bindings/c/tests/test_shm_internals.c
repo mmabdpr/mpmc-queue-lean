@@ -5203,7 +5203,7 @@ static void test_create_attempt_edges(void) {
   fixture_close(&fixture);
 
   mpmc_test_name(name, sizeof(name), "internals", "attvalidate");
-  const bool validate_fixture = fixture_open(&fixture, name) == 1;
+  const bool validate_opened = fixture_open(&fixture, name) == 1;
   zero_bytes(&faults.stat, sizeof(faults.stat));
   faults.stat.st_size = MPMC_SHM_HEADER_BYTES;
   faults.stat.st_uid = geteuid();
@@ -5269,7 +5269,7 @@ static void test_create_attempt_edges(void) {
   CHECK(reserve_status == MPMC_SHM_NO_SPACE);
   CHECK(witness_fixture);
   CHECK(witness_status == MPMC_SHM_IO);
-  CHECK(validate_fixture);
+  CHECK(validate_opened);
   CHECK(validate_status == MPMC_SHM_CORRUPT);
   CHECK(commit_fixture);
   CHECK(commit_status == MPMC_SHM_IO);
