@@ -34,9 +34,11 @@ tools/coverage.sh gate
 
 The gate measures C and C++ and exits non-zero when an in-scope line or
 branch is missed, or when `tools/coverage/suppressions.txt` exists. The `CI`
-job `Coverage (C and C++)` runs the selftest below and then the gate on the
-pinned LLVM 23.1.7 release; `tools/quality.sh` runs both locally. The `Rust
-branch coverage` job runs the separate `tools/coverage/rust_branch.sh` lane.
+job `Coverage (C and C++)` runs on `macos-15` arm64 — the platform the 100% C
+baseline was measured on — installs the pinned LLVM 23.1.7 release, and runs
+the selftest below and then the gate. `tools/quality.sh` runs both locally.
+The `Rust branch coverage` job runs the separate
+`tools/coverage/rust_branch.sh` lane.
 
 Run every measured language and print the Lean policy and the shell
 per-script dispositions:
@@ -59,15 +61,52 @@ tools/coverage.sh selftest
 
 The selftest drives the real `run_c` and `run_cpp` lanes against an
 uncovered-line fixture, an uncovered-branch fixture, and a fully covered
-control. Removing a threshold or the missed-item gate therefore fails the
-selftest instead of leaving a fixture-only test green. It also proves that a
-coverage suppression file fails closed, then runs the policy selftest
-`python3 tools/coverage_summary.py --policy-selftest` and the missed-item gate
-selftest `python3 tools/coverage_missed_gate.py --selftest`.
+control. The negative fixtures must fail with a diagnostic that names the
+missed kind (`:line` for C, `line coverage` for C++; `:branch` for C,
+`branch coverage` for C++). Removing a threshold or the missed-item gate
+therefore fails the selftest instead of leaving a fixture-only test green. The
+suppression case drives `run_gate` itself with a temporary root, so a removed
+or reordered fail-closed check in the gate also fails the selftest. The
+`COVERAGE_SELFTEST_*` overrides are read only by the selftest command, so a
+leaked variable cannot make `gate` measure the fixtures. The selftest then
+runs the policy selftest `python3 tools/coverage_summary.py
+--policy-selftest` and the missed-item gate selftest `python3
+tools/coverage_missed_gate.py --selftest`.
 
 Reports are written under `.coverage/<language>/` as `summary.txt` and
 `summary.json`. Set `COVERAGE_OUT` to move the artifact directory, and
 `QUALITY_TOOLS_DIR` to reuse another pinned tool directory.
+
+### Installing the pinned LLVM release
+
+The gate measures with the release pinned by `COVERAGE_LLVM_VERSION` in
+`tools/quality/toolchains.env`; any other `llvm-cov` major version is refused
+because it measures a different branch denominator. Install it before running
+`tools/coverage.sh gate` or `tools/quality.sh`:
+
+```sh
+# macOS on Apple arm64 (the baseline platform)
+brew install llvm@23
+export LLVM_BIN="$(brew --prefix llvm@23)/bin"
+```
+
+```sh
+# Linux; source tools/quality/toolchains.env first for the checksum.
+curl -fsSL --retry 5 -o /tmp/LLVM-23.1.7-Linux-X64.tar.zst \
+  "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/LLVM-23.1.7-Linux-X64.tar.zst"
+sha256sum --check <<<"$COVERAGE_LLVM_LINUX_X64_SHA256  /tmp/LLVM-23.1.7-Linux-X64.tar.zst"
+sudo mkdir -p /opt/LLVM-23.1.7-Linux-X64
+zstd -dc /tmp/LLVM-23.1.7-Linux-X64.tar.zst |
+  sudo tar -xf - -C /opt/LLVM-23.1.7-Linux-X64 --strip-components=1
+export LLVM_BIN=/opt/LLVM-23.1.7-Linux-X64/bin
+```
+
+Source `tools/quality/toolchains.env` first to read
+`COVERAGE_LLVM_LINUX_X64_SHA256`. LLVM publishes no macOS archive for this
+release, so the hosted job uses the Homebrew formula
+(`COVERAGE_LLVM_MACOS_FORMULA`); Homebrew verifies the bottle checksum and the
+job verifies the installed version. Without the pinned release,
+`tools/quality.sh` prints a named, visible skip and names the install command.
 
 `LLVM_BIN` selects a directory containing matching `clang`, `clang++`,
 `llvm-cov`, and `llvm-profdata`. `COVERAGE_CC`, `COVERAGE_CXX`, and `PYTHON`
@@ -155,10 +194,13 @@ generated state machine.
 
 ## Baseline
 
-Measured on 2026-12-12 on macOS arm64 with the pinned tools listed below.
-Unit rows are the preferred baseline. Process rows report cross-process tests
-separately; the Rust unit row excludes `cross_process` tests, while the C and
-C# process rows are isolated test selections.
+Measured on 2026-12-12 on an Apple arm64 macOS host with the pinned tools
+listed below. The `Coverage (C and C++)` job runs on `macos-15` arm64 with the
+same LLVM 23.1.7 release, because first-party feature probes compile out
+different branch outcomes on x86 and arm64. Unit rows are the preferred
+baseline. Process rows report cross-process tests separately; the Rust unit
+row excludes `cross_process` tests, while the C and C# process rows are
+isolated test selections.
 
 | Area         | Scope                                  | Command                    | Lines                | Branches            |
 | ------------ | -------------------------------------- | -------------------------- | -------------------- | ------------------- |

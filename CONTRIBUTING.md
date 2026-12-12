@@ -131,14 +131,35 @@ bazel-bin/bench/large_compare/large_compare run \
 
 ### Coverage
 
-- The `CI` job `Coverage (C and C++)` runs `tools/coverage.sh selftest` and
-  then `tools/coverage.sh gate` on the pinned LLVM 23.1.7 release. The gate
-  fails below 100.0% for C and C++ in-scope lines or branches and fails while
-  `tools/coverage/suppressions.txt` exists.
+- The `CI` job `Coverage (C and C++)` runs on `macos-15` arm64, the platform
+  the 100% C baseline was measured on. First-party feature probes compile out
+  different branch outcomes on x86 and arm64, so the job must not move to an
+  x86 runner. It installs LLVM 23.1.7, runs `tools/coverage.sh selftest` and
+  then `tools/coverage.sh gate`, and fails below 100.0% for C and C++ in-scope
+  lines or branches and while `tools/coverage/suppressions.txt` exists.
+- Upstream LLVM publishes no macOS release archive for 23.1.7, so the job
+  installs the same release from the pinned Homebrew formula
+  (`COVERAGE_LLVM_MACOS_FORMULA` in `tools/quality/toolchains.env`). It
+  retries the fetch and install, lets Homebrew verify the bottle checksum, and
+  then checks the installed `clang`, `llvm-cov`, and `llvm-profdata` versions;
+  a formula bump fails the job instead of silently measuring another release.
+- To run the gate locally, install the pinned release first:
+
+  ```sh
+  brew install llvm@23                                    # macOS
+  export LLVM_BIN="$(brew --prefix llvm@23)/bin"
+  ```
+
+  On Linux, download `LLVM-23.1.7-Linux-X64.tar.zst` from the `llvmorg-23.1.7`
+  release, verify `COVERAGE_LLVM_LINUX_X64_SHA256` from
+  `tools/quality/toolchains.env`, unpack it, and set `LLVM_BIN` to its `bin`
+  directory.
+
 - `tools/quality.sh` runs the same selftest and gate as a required local
-  check. It resolves the pinned release, refuses a different `llvm-cov` major
+  check. It resolves the pinned release, refuses any other `llvm-cov` major
   version, and prints a named, visible skip when the pinned toolchain is not
-  installed; the final summary names that lane.
+  installed; the final summary names that lane, and the skip message names the
+  install command above.
 - `tools/coverage.sh selftest` drives the real C and C++ lanes against an
   uncovered-line fixture, an uncovered-branch fixture, and a fully covered
   control, so removing a threshold or the missed-item gate fails the selftest.

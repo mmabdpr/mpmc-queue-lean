@@ -643,11 +643,16 @@ jobs:
 
   coverage:
     name: Coverage (C and C++)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # The 100% C baseline is measured on Apple arm64.  First-party branches
+    # depend on the target architecture: the x86 CPUID/CX16 probe is compiled
+    # out on arm64 and the arm64 LSE probe is compiled out on x86, and each
+    # probe carries outcomes only its own platform can execute.  Running the
+    # gate on x86 would therefore name branches that correct code cannot
+    # reach, so the job stays on the arm64 baseline platform.
+    runs-on: macos-15
+    timeout-minutes: 30
     env:
       COVERAGE_OUT: ${{ github.workspace }}/.coverage
-      LLVM_BIN: /opt/llvm-23.1.7/bin
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -662,28 +667,36 @@ jobs:
       # LLVM 23 folds template instantiations into one branch region per source
       # location, while the analysis archive (18.1.8) emits one region per
       # instantiation.  Mixing the two makes the branch gate measure a
-      # different program, so this lane downloads its own checksum-pinned
-      # archive instead of reusing the clang-tidy toolchain.
+      # different program.  LLVM publishes no macOS release archive, so the
+      # job installs the same release from the pinned Homebrew formula and
+      # checks the installed version instead of trusting the tap.
       - name: Install LLVM 23.1.7
+        env:
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: |
           source tools/quality/toolchains.env
-          sudo apt-get update
-          sudo apt-get install -y gcc g++ zstd
-          asset="LLVM-${COVERAGE_LLVM_VERSION}-Linux-X64.tar.zst"
-          sha=$COVERAGE_LLVM_LINUX_X64_SHA256
-          curl -fsSL --connect-timeout 20 --retry 5 --retry-delay 5 \
-            --retry-all-errors --retry-max-time 300 \
-            -o "$RUNNER_TEMP/$asset" \
-            "https://github.com/llvm/llvm-project/releases/download/llvmorg-${COVERAGE_LLVM_VERSION}/$asset"
-          printf '%s  %s\n' "$sha" "$RUNNER_TEMP/$asset" | sha256sum -c -
-          sudo mkdir -p "/opt/llvm-${COVERAGE_LLVM_VERSION}"
-          zstd -dc "$RUNNER_TEMP/$asset" |
-            sudo tar -xf - -C "/opt/llvm-${COVERAGE_LLVM_VERSION}" \
-              --strip-components=1
-          require_version "$LLVM_BIN/clang" "$COVERAGE_LLVM_VERSION" \
-            "$("$LLVM_BIN/clang" --version)"
-          require_version "$LLVM_BIN/llvm-cov" "$COVERAGE_LLVM_VERSION" \
-            "$("$LLVM_BIN/llvm-cov" --version)"
+          formula=$COVERAGE_LLVM_MACOS_FORMULA
+          attempt=0
+          # Bounded retries for transient network failures.  `brew fetch`
+          # downloads the bottle and verifies its SHA-256 against the formula
+          # before `brew install` consumes the cached archive.
+          until brew fetch "$formula" && brew install "$formula"; do
+            attempt=$((attempt + 1))
+            if ((attempt >= 5)); then
+              printf 'coverage: %s install failed after %s attempts\n' \
+                "$formula" "$attempt" >&2
+              exit 1
+            fi
+            sleep $((attempt * 15))
+          done
+          llvm_bin="$(brew --prefix "$formula")/bin"
+          require_version "$llvm_bin/clang" "$COVERAGE_LLVM_VERSION" \
+            "$("$llvm_bin/clang" --version)"
+          require_version "$llvm_bin/llvm-cov" "$COVERAGE_LLVM_VERSION" \
+            "$("$llvm_bin/llvm-cov" --version)"
+          require_version "$llvm_bin/llvm-profdata" "$COVERAGE_LLVM_VERSION" \
+            "$("$llvm_bin/llvm-profdata" --version)"
+          printf 'LLVM_BIN=%s\n' "$llvm_bin" >>"$GITHUB_ENV"
 
       # Prove the thresholds fail through the real lanes before the gate runs.
       # Dropping a threshold or the missed-item gate from tools/coverage.sh

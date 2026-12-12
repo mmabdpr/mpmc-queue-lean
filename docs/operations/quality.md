@@ -1816,6 +1816,11 @@ The source/config matrix jobs are `Quality (source and config, Linux x86_64)`,
 `C/C++ static analysis (x86_64)`, `C/C++ static analysis (arm64)`, and
 `C/C++ static analysis (macOS 15)`.
 
+The `CI` job `Coverage (C and C++)` runs the coverage selftest and the 100% C
+and C++ line and branch gate on `macos-15` arm64, the platform the baseline was
+measured on. It installs the pinned LLVM 23.1.7 release from
+`COVERAGE_LLVM_MACOS_FORMULA` and verifies the installed version.
+
 The source/config job also runs the Rust, npm, and Python dependency audits and
 the REUSE licence lint. Existing `Lean proofs and generated files`, `Rust ...`,
 and `C# static checks` jobs run the language-specific additions.

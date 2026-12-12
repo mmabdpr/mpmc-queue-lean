@@ -562,7 +562,7 @@ coverage_toolchain_output=$(
 if ((coverage_toolchain_status == 77)); then
   printf '%s\n' "$coverage_toolchain_output" >&2
   coverage_skipped=1
-  printf 'quality: coverage gate skipped: the pinned LLVM %s toolchain is not available; install it or set LLVM_BIN to its bin directory. The hosted Coverage (C and C++) CI job still enforces the gate.\n' \
+  printf 'quality: coverage gate skipped: the pinned LLVM %s toolchain is not available; install it (macOS: brew install llvm@23; Linux: the matching release archive) and set LLVM_BIN to its bin directory. See CONTRIBUTING.md Coverage. The hosted Coverage (C and C++) CI job still enforces the gate.\n' \
     "$coverage_llvm_version" >&2
 elif ((coverage_toolchain_status != 0)); then
   printf '%s\n' "$coverage_toolchain_output" >&2

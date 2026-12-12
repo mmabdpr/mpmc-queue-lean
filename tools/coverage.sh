@@ -25,6 +25,10 @@ cxx=
 llvm_cov=
 llvm_profdata=
 platform=$(uname -s)
+# Set only for the selftest command.  The COVERAGE_SELFTEST_* overrides are
+# read only while this flag is 1, so a leaked environment variable cannot make
+# the gate measure the fixtures instead of the product sources.
+selftest_active=0
 
 usage() {
   cat <<'EOF'
@@ -340,11 +344,18 @@ c_case() {
 
 run_c() {
   resolve_llvm
-  local c_root=${COVERAGE_SELFTEST_C_ROOT:-$root}
-  local c_include=${COVERAGE_SELFTEST_C_INCLUDE:-'^bindings/c/(include|src)/'}
-  local c_gap_set=${COVERAGE_SELFTEST_C_GAP_SET:-$c_gaps}
-  local c_generated=${COVERAGE_SELFTEST_C_GENERATED:-$generated_policy}
-  local selftest_sources=${COVERAGE_SELFTEST_C_SOURCES:-}
+  local c_root=$root
+  local c_include='^bindings/c/(include|src)/'
+  local c_gap_set=$c_gaps
+  local c_generated=$generated_policy
+  local selftest_sources=
+  if ((selftest_active)); then
+    c_root=${COVERAGE_SELFTEST_C_ROOT:-$c_root}
+    c_include=${COVERAGE_SELFTEST_C_INCLUDE:-$c_include}
+    c_gap_set=${COVERAGE_SELFTEST_C_GAP_SET:-$c_gap_set}
+    c_generated=${COVERAGE_SELFTEST_C_GENERATED:-$c_generated}
+    selftest_sources=${COVERAGE_SELFTEST_C_SOURCES:-}
+  fi
   require_no_c_suppressions "$c_root"
   clean_dir c
   mkdir -p "$out/c/bin" "$out/c/profraw" "$out/c/lcov"
@@ -472,9 +483,14 @@ cpp_case() {
 run_cpp() {
   resolve_llvm
   clean_dir cpp
-  local cpp_root=${COVERAGE_SELFTEST_CPP_ROOT:-$root}
-  local cpp_include=${COVERAGE_SELFTEST_CPP_INCLUDE:-'^bindings/cpp/include/'}
-  local selftest_source=${COVERAGE_SELFTEST_CPP_SOURCE:-}
+  local cpp_root=$root
+  local cpp_include='^bindings/cpp/include/'
+  local selftest_source=
+  if ((selftest_active)); then
+    cpp_root=${COVERAGE_SELFTEST_CPP_ROOT:-$cpp_root}
+    cpp_include=${COVERAGE_SELFTEST_CPP_INCLUDE:-$cpp_include}
+    selftest_source=${COVERAGE_SELFTEST_CPP_SOURCE:-}
+  fi
   if [[ -n $selftest_source ]]; then
     cpp_case selftest queue "$selftest_source"
   else
@@ -494,7 +510,11 @@ run_cpp() {
 # thresholds in run_cpp.  Both lanes exit non-zero and name the missed
 # file:line before this function returns.
 run_gate() {
-  require_no_c_suppressions "$root"
+  local gate_root=$root
+  if ((selftest_active)); then
+    gate_root=${COVERAGE_SELFTEST_GATE_ROOT:-$gate_root}
+  fi
+  require_no_c_suppressions "$gate_root"
   run_c
   run_cpp
   log "gate: C and C++ line and branch coverage is complete"
@@ -798,18 +818,33 @@ selftest() {
   # The negative fixtures must fail through the real lane code, so dropping a
   # threshold or a missed-item gate from run_c/run_cpp fails this selftest.
   for name in partial branch; do
+    local kind=line
     local lane_status=0
-    selftest_c "$name" "$c_root" "$dir" || lane_status=$?
+    local lane_stderr=
+    if [[ $name == branch ]]; then
+      kind=branch
+    fi
+    lane_stderr=$(selftest_c "$name" "$c_root" "$dir" 2>&1 >/dev/null) ||
+      lane_status=$?
     if ((lane_status == 0)); then
       die "selftest: the uncovered $name C fixture passed the C lane"
     fi
-    log "selftest: the uncovered $name C fixture failed the C lane with exit $lane_status as expected"
+    if [[ $lane_stderr != *"bindings/c/src/$name.c:"*":$kind"* ]]; then
+      printf '%s\n' "$lane_stderr" >&2
+      die "selftest: the $name C fixture failed without naming :$kind"
+    fi
+    log "selftest: the uncovered $name C fixture failed the C lane with exit $lane_status and named :$kind"
     lane_status=0
-    selftest_cpp "$name" "$cpp_root" || lane_status=$?
+    lane_stderr=$(selftest_cpp "$name" "$cpp_root" 2>&1 >/dev/null) ||
+      lane_status=$?
     if ((lane_status == 0)); then
       die "selftest: the uncovered $name C++ fixture passed the C++ lane"
     fi
-    log "selftest: the uncovered $name C++ fixture failed the C++ lane with exit $lane_status as expected"
+    if [[ $lane_stderr != *"$kind coverage"* ]]; then
+      printf '%s\n' "$lane_stderr" >&2
+      die "selftest: the $name C++ fixture failed without naming $kind coverage"
+    fi
+    log "selftest: the uncovered $name C++ fixture failed the C++ lane with exit $lane_status and named $kind coverage"
   done
   # The fully covered control fixture must pass both lanes unchanged.
   selftest_c full "$c_root" "$dir" ||
@@ -817,22 +852,27 @@ selftest() {
   selftest_cpp full "$cpp_root" ||
     die "selftest: the fully covered C++ fixture failed the C++ lane"
   log "selftest: the fully covered fixtures passed both lanes"
-  # R-0020: the C lane must fail closed while a suppression file exists.  A
-  # temporary root proves the check itself cannot be removed silently.
+  # R-0020: the gate must fail closed while a suppression file exists.  Drive
+  # the real run_gate entry point with a temporary root so removing or
+  # reordering the check inside the gate fails this selftest.
   local suppression_root="$dir/suppression-root"
   mkdir -p "$suppression_root/tools/coverage"
   : >"$suppression_root/tools/coverage/suppressions.txt"
   local suppression_status=0
   local suppression_output
-  suppression_output=$(require_no_c_suppressions "$suppression_root" 2>&1) ||
-    suppression_status=$?
+  suppression_output=$(
+    COVERAGE_SELFTEST_GATE_ROOT="$suppression_root" \
+      COVERAGE_SELFTEST_C_ROOT="$suppression_root" \
+      run_gate 2>&1 >/dev/null
+  ) || suppression_status=$?
   if ((suppression_status == 0)); then
-    die "selftest: a suppressions.txt file passed the C fail-closed check"
+    die "selftest: a suppressions.txt file passed the C fail-closed gate"
   fi
   if [[ $suppression_output != *"tools/coverage/suppressions.txt must not exist"* ]]; then
-    die "selftest: the C fail-closed check did not name the suppression file: $suppression_output"
+    printf '%s\n' "$suppression_output" >&2
+    die "selftest: the C fail-closed gate did not name the suppression file"
   fi
-  log "selftest: C coverage suppression file failed closed as expected"
+  log "selftest: the gate rejected a C coverage suppression file as expected"
   "$python_bin" "$summary_tool" --selftest
   "$python_bin" "$summary_tool" --policy-selftest
   "$python_bin" "$missed_gate" --selftest
@@ -848,6 +888,9 @@ toolchain_info() {
 }
 
 command=${1:-all}
+if [[ $command == selftest ]]; then
+  selftest_active=1
+fi
 case "$command" in
   all)
     rm -rf "$out"
