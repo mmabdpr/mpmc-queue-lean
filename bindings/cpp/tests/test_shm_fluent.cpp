@@ -19,8 +19,8 @@
  * assertion helpers used while arranging; a fixture invariant (for example a
  * default channel or a fresh pinned handle) may also assert before the
  * scenario act.  Visitor callbacks assert on the live borrow they receive,
- * and the timeout/deadline tables capture every probe outcome before the
- * final assertion block.
+ * and the timeout/deadline probe tables, including the exhaustive `*_edges`
+ * probes that mutate state between acts, assert after the final act.
  */
 #include "mpmc/shm.h"
 #include "mpmc/shm.hpp"
@@ -3988,6 +3988,7 @@ void test_plan_control_edges() {
     backoff = std::chrono::microseconds{kProbeBackoff};
     const auto not_yet = plan.wait_for_message(true, false, kProbeBoundary,
                                                under_budget, backoff, spins);
+    const unsigned spins_after_not_yet = spins;
 
     spins = 0;
     const auto first_spin = plan.wait_for_message(true, true, kProbeBoundary,
@@ -4053,7 +4054,7 @@ void test_plan_control_edges() {
     CHECK(out_of_budget.has_value());
     CHECK(*out_of_budget == fluent::drain_status::attempt_budget);
     CHECK(!not_yet.has_value());
-    CHECK(spins >= 1);
+    CHECK(spins_after_not_yet >= 1);
 
     CHECK(!first_spin.has_value());
     CHECK(spins_after_first == 1);

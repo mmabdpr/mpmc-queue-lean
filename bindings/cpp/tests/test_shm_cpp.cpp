@@ -14,11 +14,11 @@
  * rejection, move-only channel, wraparound, two handles/remove, and the
  * debug close-with-live-message abort.
  *
- * AAA exception: expect_error is a fault-table assertion helper, so each
- * validation probe is one self-contained fault case that asserts its own
- * outcome.  The wraparound and fork-abort scenarios are stress and
- * fault-injection cases: every round records its outcomes before the helper
- * asserts them, and the child process reports its abort through waitpid.
+ * AAA exception: expect_error is a self-contained fault-table helper, and
+ * the exhaustive `*_edges` probe table mutates helper/lifecycle state
+ * between probe acts before asserting.  The wraparound and fork-abort
+ * scenarios are stress/fault-injection cases that record outcomes before
+ * asserting, with the child process reporting its abort through waitpid.
  */
 #include "mpmc/shm.hpp"
 

@@ -559,8 +559,12 @@ public:
     return detail::crc32_bytes(data_, size_);
   }
 
-  template <std::integral T>
-  [[nodiscard]] auto load(std::size_t offset) const -> T {
+  /* Bounds-checked scalar load; throws std::out_of_range on a bad range and
+   * std::logic_error if the handle is invalid.  Deliberately not
+   * [[nodiscard]]: validation-only callers may ignore the loaded value
+   * without a warnings-as-errors break. */
+  // NOLINTNEXTLINE(modernize-use-nodiscard): validation-only callers may ignore the loaded value
+  template <std::integral T> auto load(std::size_t offset) const -> T {
     static_assert(!std::is_same_v<T, bool>, "bool is not a valid load type");
     require_readable();
     if (offset > size_ || sizeof(T) > size_ - offset) {
@@ -978,13 +982,14 @@ namespace detail {
 /* Scale a positive duration to non-negative clock ticks, saturating at
  * limit.  Integral durations use exact rational arithmetic when a 128-bit
  * intermediate is available; floating durations fall back to long double.
- * Returns false for a non-positive (or NaN) duration (already expired). */
+ * The caller has already rejected non-positive and NaN counts; this only
+ * scales and saturates, so it reports no status of its own. */
 template <typename Rep, typename Period>
 auto scaled_to_clock_ticks(
     std::chrono::duration<Rep, Period> value,
     std::make_unsigned_t<std::chrono::steady_clock::duration::rep> limit,
     std::make_unsigned_t<std::chrono::steady_clock::duration::rep>
-        &ticks) noexcept -> bool {
+        &ticks) noexcept -> void {
   using clock_duration = std::chrono::steady_clock::duration;
   using unsigned_rep = std::make_unsigned_t<typename clock_duration::rep>;
   const long double converted =
@@ -996,13 +1001,12 @@ auto scaled_to_clock_ticks(
   if (!std::isfinite(converted) ||
       converted >= static_cast<long double>(limit)) {
     ticks = limit;
-    return true;
+    return;
   }
   const long double rounded = std::ceil(converted);
   ticks = rounded >= static_cast<long double>(limit)
               ? limit
               : static_cast<unsigned_rep>(rounded);
-  return true;
 }
 
 template <typename Rep, typename Period>
@@ -1041,10 +1045,12 @@ auto duration_to_clock_ticks(
     ticks = rounded >= limit_wide ? limit : static_cast<unsigned_rep>(rounded);
     return true;
   } else {
-    return scaled_to_clock_ticks(value, limit, ticks);
+    scaled_to_clock_ticks(value, limit, ticks);
+    return true;
   }
 #else
-  return scaled_to_clock_ticks(value, limit, ticks);
+  scaled_to_clock_ticks(value, limit, ticks);
+  return true;
 #endif
 }
 
