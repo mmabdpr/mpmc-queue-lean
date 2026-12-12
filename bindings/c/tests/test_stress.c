@@ -8,6 +8,12 @@
  * The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
  * Abdollahpour. See LICENSE and NOTICE.
  */
+/*
+ * AAA exception: this is a stress test. Producer and consumer workers perform
+ * the exercised operations and validate each value as it is observed. Setup,
+ * thread startup, joining, and the final discrepancy checks stay outside the
+ * worker loop.
+ */
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif

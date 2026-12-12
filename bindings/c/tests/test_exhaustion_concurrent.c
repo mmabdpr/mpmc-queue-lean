@@ -60,6 +60,9 @@ static void *push_main(void *opaque) {
 }
 
 int main(void) {
+  /* Stress test: fixture creation and thread startup are the Arrange phase;
+   * the concurrent pushes, joins, and drain loop are the Act; the published
+   * and drained-value assertions run once all operations have finished. */
   /* Capacity exceeds LIMIT, so only the horizon stops pushes. */
   const mpmc_new_geometry geometry = {CAPACITY, LIMIT};
   mpmc_queue *queue = mpmc_new(geometry);
@@ -96,18 +99,8 @@ int main(void) {
     pthread_join(threads[i], NULL);
   }
 
-  const uint64_t published =
-      atomic_load_explicit(&successes, memory_order_acquire);
-  if (published != LIMIT) {
-    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
-    (void)fprintf(stderr, "exhaustion: published %llu, expected %d\n",
-                  (unsigned long long)published, LIMIT);
-    free(counts);
-    mpmc_destroy(queue);
-    return 1;
-  }
-
   uint64_t popped = 0;
+  bool bad_drained_value = false;
   for (;;) {
     uint64_t value = 0;
     if (!mpmc_pop(queue, &value)) {
@@ -115,16 +108,28 @@ int main(void) {
     }
     if (value >= total_attempts ||
         atomic_load_explicit(counts + value, memory_order_relaxed) != 1) {
-      (void)fputs("exhaustion: bad drained value\n", stderr);
-      free(counts);
-      mpmc_destroy(queue);
-      return 1;
+      bad_drained_value = true;
+      break;
     }
     ++popped;
   }
-  printf("exhaustion: %llu published, %llu drained\n",
-         (unsigned long long)published, (unsigned long long)popped);
+
+  const uint64_t published =
+      atomic_load_explicit(&successes, memory_order_acquire);
   free(counts);
   mpmc_destroy(queue);
+
+  if (published != LIMIT) {
+    // NOLINTNEXTLINE(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling): writes one fixed-format diagnostic to a stdio stream, not a caller buffer; Annex-K fprintf_s is unavailable on Linux and macOS
+    (void)fprintf(stderr, "exhaustion: published %llu, expected %d\n",
+                  (unsigned long long)published, LIMIT);
+    return 1;
+  }
+  if (bad_drained_value) {
+    (void)fputs("exhaustion: bad drained value\n", stderr);
+    return 1;
+  }
+  printf("exhaustion: %llu published, %llu drained\n",
+         (unsigned long long)published, (unsigned long long)popped);
   return popped == LIMIT ? 0 : 1;
 }

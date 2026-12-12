@@ -21,6 +21,11 @@
  * This translation unit links a MPMC_SHM_TESTING copy of src/mpmc_shm.c so it
  * can recover the exact sidecar paths for cleanup; it is not part of the
  * shipped library.
+ *
+ * AAA exception: this is a stress/protocol test. Each round arranges the
+ * children and pipes, performs the lifecycle operations, and then asserts the
+ * accumulated observations. Per-child pipe protocol checks stay beside their
+ * read or write because they gate the next protocol step.
  */
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
@@ -194,15 +199,17 @@ static void prepare_paths(const char *name, mpmc_shm *creator,
                           struct iteration_paths *paths) {
   char lock_name[NAME_BYTES];
   char live_name[NAME_BYTES];
-  CHECK(mpmc_shm_test_internal_name(name, paths->internal,
-                                    sizeof(paths->internal)) == MPMC_SHM_OK);
-  CHECK(mpmc_shm_test_sidecar_paths(
-            creator, paths->sidecar_dir, sizeof(paths->sidecar_dir), lock_name,
-            sizeof(lock_name), live_name, sizeof(live_name)) == MPMC_SHM_OK);
+  const mpmc_shm_status internal_status = mpmc_shm_test_internal_name(
+      name, paths->internal, sizeof(paths->internal));
+  const mpmc_shm_status sidecar_status = mpmc_shm_test_sidecar_paths(
+      creator, paths->sidecar_dir, sizeof(paths->sidecar_dir), lock_name,
+      sizeof(lock_name), live_name, sizeof(live_name));
   mpmc_test_format(paths->lock_path, sizeof(paths->lock_path), "%s/%s",
                    paths->sidecar_dir, lock_name);
   mpmc_test_format(paths->live_path, sizeof(paths->live_path), "%s/%s",
                    paths->sidecar_dir, live_name);
+  CHECK(internal_status == MPMC_SHM_OK);
+  CHECK(sidecar_status == MPMC_SHM_OK);
 }
 
 static void spawn_attachers(

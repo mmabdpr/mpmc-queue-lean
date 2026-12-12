@@ -15,6 +15,12 @@
  * until the global count reaches the total.  Unlike `test_stress`, no thread
  * is permanently a producer or a consumer, and the queue is run at capacity
  * two.  This exercises the "any mix" contract and competing cell CASes.
+ *
+ * AAA exception: this is a stress test. Workers perform the exercised
+ * operations; payload publication and duplicate-consumption checks stay in
+ * the worker loop because they must observe each value at consumption time.
+ * Configuration, allocation, thread startup, and the final result checks are
+ * outside the loop.
  */
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L

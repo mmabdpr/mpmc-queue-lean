@@ -68,18 +68,24 @@ static int check_lse_seq_cst_hooks(void) {
     return 0;
   }
   uint64_t word = 0;
-  if (mpmc_load_u64(&word, __ATOMIC_SEQ_CST) != 0) {
-    return 1;
-  }
+  const uint64_t initial = mpmc_load_u64(&word, __ATOMIC_SEQ_CST);
   const mpmc_cas_u64_expected zero = {0};
   const mpmc_cas_u64_desired one = {1};
-  if (mpmc_cas_u64(&word, zero, one, __ATOMIC_SEQ_CST) != 1 || word != 1) {
+  const uint64_t first_cas = mpmc_cas_u64(&word, zero, one, __ATOMIC_SEQ_CST);
+  const int first_value_ok = word == 1;
+  const uint64_t loaded = mpmc_load_u64(&word, __ATOMIC_SEQ_CST);
+  const uint64_t second_cas = mpmc_cas_u64(&word, zero, one, __ATOMIC_SEQ_CST);
+  const int second_value_ok = word == 1;
+  if (initial != 0) {
     return 1;
   }
-  if (mpmc_load_u64(&word, __ATOMIC_SEQ_CST) != 1) {
+  if (first_cas != 1 || !first_value_ok) {
     return 1;
   }
-  if (mpmc_cas_u64(&word, zero, one, __ATOMIC_SEQ_CST) != 0 || word != 1) {
+  if (loaded != 1) {
+    return 1;
+  }
+  if (second_cas != 0 || !second_value_ok) {
     return 1;
   }
   return 0;

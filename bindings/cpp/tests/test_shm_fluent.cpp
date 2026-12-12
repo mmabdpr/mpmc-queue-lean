@@ -14,6 +14,13 @@
  * bounds-checked reads and built-ins, pinning, retention, release idempotence,
  * recipe/pinned lifetime beyond the channel object, removed/forked failure,
  * callback exception cleanup, and cross-thread pinned destruction.
+ *
+ * AAA exception: expect_error plus send_text/send_bytes are self-contained
+ * assertion helpers used while arranging; a fixture invariant (for example a
+ * default channel or a fresh pinned handle) may also assert before the
+ * scenario act.  Visitor callbacks assert on the live borrow they receive,
+ * and the timeout/deadline tables capture every probe outcome before the
+ * final assertion block.
  */
 #include "mpmc/shm.h"
 #include "mpmc/shm.hpp"
@@ -347,14 +354,20 @@ void check_counts(const fluent::drain_result &result) {
 
 void check_invalid_default_channel() {
   const fluent::channel invalid;
-  CHECK(!invalid.valid());
-  CHECK(invalid.capacity() == 0);
-  CHECK(invalid.slot_size() == 0);
-  CHECK(invalid.generation() == shm::nonce{});
-  CHECK(invalid.outstanding() == 0);
+  const bool valid = invalid.valid();
+  const std::uint64_t capacity = invalid.capacity();
+  const std::uint64_t slot_size = invalid.slot_size();
+  const shm::nonce generation = invalid.generation();
+  const std::uint64_t outstanding = invalid.outstanding();
 
   const auto invalid_result = invalid.consume().try_for_each_borrowed(
       [](fluent::borrow_ref &) { return fluent::flow::next; });
+
+  CHECK(!valid);
+  CHECK(capacity == 0);
+  CHECK(slot_size == 0);
+  CHECK(generation == shm::nonce{});
+  CHECK(outstanding == 0);
   CHECK(invalid_result.status == fluent::drain_status::invalid);
   CHECK(invalid_result.attempts == 0);
 }
@@ -399,74 +412,104 @@ void check_connect_config_validation(const std::string &name) {
 void check_connect_identity(const std::string &name,
                             const shm::config &config) {
   const fluent::channel channel = fluent::channel::connect(name, config);
-  CHECK(channel.valid());
-  CHECK(channel.capacity() == 4);
-  CHECK(channel.slot_size() == 64);
-  // NOLINTNEXTLINE(readability-simplify-boolean-expr): CHECK() negates it.
-  CHECK(channel.generation().lo != 0 || channel.generation().hi != 0);
+  const bool valid = channel.valid();
+  const std::uint64_t capacity = channel.capacity();
+  const std::uint64_t slot_size = channel.slot_size();
+  const shm::nonce generation = channel.generation();
 
   /* A raw C++17 handle attaches to the same named channel. */
+  bool same_generation = false;
+  bool same_capacity = false;
+  bool same_slot_size = false;
   {
     const shm::channel raw = shm::channel::connect(name, config);
-    CHECK(channel.generation() == raw.generation());
-    CHECK(channel.capacity() == raw.capacity());
-    CHECK(channel.slot_size() == raw.slot_size());
+    same_generation = generation == raw.generation();
+    same_capacity = capacity == raw.capacity();
+    same_slot_size = slot_size == raw.slot_size();
     expect_error(shm::status::mismatch, [&] {
       (void)fluent::channel::connect(
           name, make_config(kLargeSlots, kDefaultSlotBytes));
     });
   }
+
+  CHECK(valid);
+  CHECK(capacity == 4);
+  CHECK(slot_size == 64);
+  // NOLINTNEXTLINE(readability-simplify-boolean-expr): CHECK() negates it.
+  CHECK(generation.lo != 0 || generation.hi != 0);
+  CHECK(same_generation);
+  CHECK(same_capacity);
+  CHECK(same_slot_size);
 }
 
 void check_try_connect(const std::string &name, const shm::config &config) {
   fluent::channel attached;
-  CHECK_STATUS(fluent::channel::try_connect(name, config, attached),
-               shm::status::ok);
-  CHECK(attached.valid());
-  CHECK_STATUS(fluent::channel::try_connect(name, config, attached),
-               shm::status::invalid);
+  const shm::status first =
+      fluent::channel::try_connect(name, config, attached);
+  const bool valid = attached.valid();
+  const shm::status second =
+      fluent::channel::try_connect(name, config, attached);
+
+  CHECK_STATUS(first, shm::status::ok);
+  CHECK(valid);
+  CHECK_STATUS(second, shm::status::invalid);
 }
 
 void check_channel_move(const std::string &name, const shm::config &config) {
   fluent::channel attached;
-  CHECK_STATUS(fluent::channel::try_connect(name, config, attached),
-               shm::status::ok);
+  const shm::status attached_status =
+      fluent::channel::try_connect(name, config, attached);
   const fluent::channel moved(std::move(attached));
   // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved, clang-analyzer-cplusplus.Move): documented moved-from state
-  CHECK(!attached.valid());
-  CHECK(attached.capacity() == 0);
-  CHECK(moved.valid());
-  CHECK(moved.capacity() == 4);
+  const bool attached_valid = attached.valid();
+  const std::uint64_t attached_capacity = attached.capacity();
+  const bool moved_valid = moved.valid();
+  const std::uint64_t moved_capacity = moved.capacity();
 
   fluent::channel bad;
-  CHECK_STATUS(fluent::channel::try_connect("", config, bad),
-               shm::status::invalid_name);
-  CHECK(!bad.valid());
+  const shm::status bad_status = fluent::channel::try_connect("", config, bad);
+  const bool bad_valid = bad.valid();
+
+  CHECK_STATUS(attached_status, shm::status::ok);
+  CHECK(!attached_valid);
+  CHECK(attached_capacity == 0);
+  CHECK(moved_valid);
+  CHECK(moved_capacity == 4);
+  CHECK_STATUS(bad_status, shm::status::invalid_name);
+  CHECK(!bad_valid);
 }
 
 void check_optional_connect(const std::string &name,
                             const shm::config &config) {
   const std::optional<fluent::channel> optional =
       fluent::channel::try_connect(name, config);
-  CHECK(optional.has_value());
-  if (optional.has_value()) {
-    CHECK(optional->valid());
-    CHECK(optional->capacity() == 4);
+  const bool has_value = optional.has_value();
+  const bool valid = has_value && optional->valid();
+  const std::uint64_t capacity = has_value ? optional->capacity() : 0;
+  const bool invalid_absent =
+      !fluent::channel::try_connect("", config).has_value();
+
+  CHECK(has_value);
+  if (has_value) {
+    CHECK(valid);
+    CHECK(capacity == 4);
   }
-  CHECK(!fluent::channel::try_connect("", config).has_value());
+  CHECK(invalid_absent);
 }
 
 void check_moved_channel_consume(const std::string &name,
                                  const shm::config &config) {
   fluent::channel attached;
-  CHECK_STATUS(fluent::channel::try_connect(name, config, attached),
-               shm::status::ok);
+  const shm::status status =
+      fluent::channel::try_connect(name, config, attached);
   const fluent::channel moved(std::move(attached));
   (void)moved;
   /* Moved-from channels fail closed through consume(). */
   // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved, clang-analyzer-cplusplus.Move): documented moved-from state
   const auto moved_result = attached.consume().try_for_each_borrowed(
       [](fluent::borrow_ref &) { return fluent::flow::next; });
+
+  CHECK_STATUS(status, shm::status::ok);
   CHECK(moved_result.status == fluent::drain_status::invalid);
 }
 
@@ -633,7 +676,6 @@ void verify_binary_bounds(const fluent::borrow_ref &borrow) {
   } catch (const std::out_of_range &) {
     at_threw = true;
   }
-  CHECK(at_threw);
 
   bool index_threw = false;
   try {
@@ -641,6 +683,8 @@ void verify_binary_bounds(const fluent::borrow_ref &borrow) {
   } catch (const std::out_of_range &) {
     index_threw = true;
   }
+
+  CHECK(at_threw);
   CHECK(index_threw);
 }
 
@@ -652,13 +696,14 @@ void verify_binary_payload(const fluent::borrow_ref &borrow,
 }
 
 void verify_empty_payload(const fluent::borrow_ref &borrow) {
-  CHECK(borrow.empty());
-  CHECK(borrow.hash() == fnv1a(std::span<const std::byte>{}));
-  CHECK(borrow.crc32() == 0);
-  CHECK(borrow.starts_with(std::span<const std::byte>{}));
+  const bool empty = borrow.empty();
+  const bool empty_hash = borrow.hash() == fnv1a(std::span<const std::byte>{});
+  const bool empty_crc = borrow.crc32() == 0;
+  const bool empty_prefix = borrow.starts_with(std::span<const std::byte>{});
   const std::array<std::byte, 1> one = {std::byte{0x00}};
-  CHECK(!borrow.starts_with(std::span<const std::byte>(one)));
-  CHECK(borrow.find(std::byte{0x00}) == fluent::borrow_ref::npos);
+  const bool one_byte_prefix =
+      borrow.starts_with(std::span<const std::byte>(one));
+  const bool absent = borrow.find(std::byte{0x00}) == fluent::borrow_ref::npos;
 
   bool empty_at_threw = false;
   try {
@@ -666,6 +711,13 @@ void verify_empty_payload(const fluent::borrow_ref &borrow) {
   } catch (const std::out_of_range &) {
     empty_at_threw = true;
   }
+
+  CHECK(empty);
+  CHECK(empty_hash);
+  CHECK(empty_crc);
+  CHECK(empty_prefix);
+  CHECK(!one_byte_prefix);
+  CHECK(absent);
   CHECK(empty_at_threw);
 }
 
@@ -848,14 +900,15 @@ void check_zero_budget(const fluent::channel &channel) {
           .take(kTakeMessages)
           .try_for_each_borrowed(
               [&](fluent::borrow_ref &) { return fluent::flow::next; });
-  CHECK(zero.status == fluent::drain_status::attempt_budget);
-  CHECK(zero.attempts == 0);
-  CHECK(zero.receives == 0);
-  CHECK(zero.matches == 0);
 
   const fluent::drain_result take_zero =
       channel.consume().take(0).for_each_borrowed(
           [&](fluent::borrow_ref &) { return fluent::flow::next; });
+
+  CHECK(zero.status == fluent::drain_status::attempt_budget);
+  CHECK(zero.attempts == 0);
+  CHECK(zero.receives == 0);
+  CHECK(zero.matches == 0);
   CHECK(take_zero.status == fluent::drain_status::completed);
   CHECK(take_zero.take_satisfied);
   CHECK(take_zero.attempts == 0);
@@ -1212,14 +1265,15 @@ void check_requeue_empty_payload(shm::channel &producer,
             CHECK(borrow.empty());
             return fluent::disposition::requeue;
           });
-  CHECK(empty_requeued.status == fluent::drain_status::requeued);
-  CHECK(empty_requeued.requeues == 1);
   const fluent::drain_result empty_drained =
       channel.consume().take(1).try_for_each_disposition(
           [&](fluent::disposition_borrow &borrow) {
             CHECK(borrow.empty());
             return fluent::disposition::ack;
           });
+
+  CHECK(empty_requeued.status == fluent::drain_status::requeued);
+  CHECK(empty_requeued.requeues == 1);
   CHECK(empty_drained.status == fluent::drain_status::completed);
   CHECK(empty_drained.releases == 1);
 }
@@ -1243,9 +1297,8 @@ void test_disposition_requeue_order() {
               seen.push_back(text_of(borrow));
               return fluent::disposition::requeue;
             });
-    verify_requeue_counts(requeued);
-    CHECK(seen.size() == 1);
-    CHECK(seen[0] == "A");
+    const bool saw_one = seen.size() == 1;
+    const bool saw_a = saw_one && seen[0] == "A";
 
     /* Requeue is a new publication event: B then A. */
     const fluent::drain_result drained =
@@ -1255,6 +1308,10 @@ void test_disposition_requeue_order() {
               seen.push_back(text_of(borrow));
               return fluent::disposition::ack;
             });
+
+    verify_requeue_counts(requeued);
+    CHECK(saw_one);
+    CHECK(saw_a);
     verify_requeue_drain(drained, seen);
 
     check_requeue_empty_payload(producer, channel);
@@ -1322,13 +1379,14 @@ void check_disposition_future_deadline(const fluent::channel &channel) {
           [&](fluent::disposition_borrow &) {
             return fluent::disposition::ack;
           });
-  CHECK(drained.status == fluent::drain_status::completed);
   const fluent::drain_result empty =
       channel.consume()
           .timeout(std::chrono::hours(1))
           .try_for_each_disposition([&](fluent::disposition_borrow &) {
             return fluent::disposition::ack;
           });
+
+  CHECK(drained.status == fluent::drain_status::completed);
   CHECK(empty.status == fluent::drain_status::empty);
   CHECK(empty.ok());
 }
@@ -1344,8 +1402,6 @@ void check_disposition_wait_saturation(const fluent::channel &channel) {
             CHECK(false);
             return fluent::disposition::ack;
           });
-  CHECK(nan_wait.status == fluent::drain_status::timed_out);
-  CHECK(nan_wait.attempts == 0);
 
   const fluent::drain_result infinite_wait =
       channel.consume()
@@ -1354,7 +1410,6 @@ void check_disposition_wait_saturation(const fluent::channel &channel) {
           .try_for_each_disposition([&](fluent::disposition_borrow &) {
             return fluent::disposition::ack;
           });
-  CHECK(infinite_wait.status == fluent::drain_status::empty);
 
   const fluent::drain_result huge_wait =
       channel.consume()
@@ -1362,7 +1417,6 @@ void check_disposition_wait_saturation(const fluent::channel &channel) {
           .try_for_each_disposition([&](fluent::disposition_borrow &) {
             return fluent::disposition::ack;
           });
-  CHECK(huge_wait.status == fluent::drain_status::empty);
 
   const fluent::drain_result max_wait =
       channel.consume()
@@ -1370,7 +1424,6 @@ void check_disposition_wait_saturation(const fluent::channel &channel) {
           .try_for_each_disposition([&](fluent::disposition_borrow &) {
             return fluent::disposition::ack;
           });
-  CHECK(max_wait.status == fluent::drain_status::empty);
 
   /* A period whose integer ratio to the clock period is not representable
    * still has a representable tick count and must compile. */
@@ -1382,6 +1435,12 @@ void check_disposition_wait_saturation(const fluent::channel &channel) {
           .try_for_each_disposition([&](fluent::disposition_borrow &) {
             return fluent::disposition::ack;
           });
+
+  CHECK(nan_wait.status == fluent::drain_status::timed_out);
+  CHECK(nan_wait.attempts == 0);
+  CHECK(infinite_wait.status == fluent::drain_status::empty);
+  CHECK(huge_wait.status == fluent::drain_status::empty);
+  CHECK(max_wait.status == fluent::drain_status::empty);
   CHECK(wide_wait.status == fluent::drain_status::empty);
 }
 
@@ -1476,37 +1535,53 @@ void check_deadline_exact_fit(
     std::chrono::steady_clock::duration::rep now,
     std::chrono::steady_clock::duration::rep max,
     std::chrono::steady_clock::duration::rep &absolute) {
-  CHECK(fluent::detail::relative_deadline(
-      now, max, std::chrono::nanoseconds(max - now), absolute));
-  CHECK(absolute == max);
-  CHECK(fluent::detail::relative_deadline(
-      now, max, std::chrono::nanoseconds(max - now + 1), absolute));
-  CHECK(absolute == max);
-  CHECK(fluent::detail::relative_deadline(
-      now, max, std::chrono::nanoseconds(max - 1023), absolute));
-  CHECK(absolute == max);
-  CHECK(fluent::detail::relative_deadline(
-      std::chrono::steady_clock::duration::rep{1800}, max,
-      std::chrono::nanoseconds(max - 1599), absolute));
-  CHECK(absolute == max);
+  using rep = std::chrono::steady_clock::duration::rep;
+  const bool exact = fluent::detail::relative_deadline(
+      now, max, std::chrono::nanoseconds(max - now), absolute);
+  const rep exact_absolute = absolute;
+  const bool over = fluent::detail::relative_deadline(
+      now, max, std::chrono::nanoseconds(max - now + 1), absolute);
+  const rep over_absolute = absolute;
+  const bool boundary = fluent::detail::relative_deadline(
+      now, max, std::chrono::nanoseconds(max - 1023), absolute);
+  const rep boundary_absolute = absolute;
+  const bool epoch = fluent::detail::relative_deadline(
+      rep{1800}, max, std::chrono::nanoseconds(max - 1599), absolute);
+  const rep epoch_absolute = absolute;
+
+  CHECK(exact);
+  CHECK(exact_absolute == max);
+  CHECK(over);
+  CHECK(over_absolute == max);
+  CHECK(boundary);
+  CHECK(boundary_absolute == max);
+  CHECK(epoch);
+  CHECK(epoch_absolute == max);
 }
 
 void check_deadline_limits(std::chrono::steady_clock::duration::rep now,
                            std::chrono::steady_clock::duration::rep max,
                            std::chrono::steady_clock::duration::rep &absolute) {
-  CHECK(fluent::detail::relative_deadline(
-      std::chrono::steady_clock::duration::rep{0}, max,
-      std::chrono::nanoseconds(max), absolute));
-  CHECK(absolute == max);
-  CHECK(fluent::detail::relative_deadline(
+  using rep = std::chrono::steady_clock::duration::rep;
+  const bool from_zero = fluent::detail::relative_deadline(
+      rep{0}, max, std::chrono::nanoseconds(max), absolute);
+  const rep from_zero_absolute = absolute;
+  const bool infinite = fluent::detail::relative_deadline(
       now, max,
       std::chrono::duration<double>(std::numeric_limits<double>::infinity()),
-      absolute));
-  CHECK(absolute == max);
-  CHECK(!fluent::detail::relative_deadline(
-      now, max, std::chrono::nanoseconds(0), absolute));
-  CHECK(!fluent::detail::relative_deadline(
-      now, max, std::chrono::nanoseconds(-1), absolute));
+      absolute);
+  const rep infinite_absolute = absolute;
+  const bool zero = fluent::detail::relative_deadline(
+      now, max, std::chrono::nanoseconds(0), absolute);
+  const bool negative = fluent::detail::relative_deadline(
+      now, max, std::chrono::nanoseconds(-1), absolute);
+
+  CHECK(from_zero);
+  CHECK(from_zero_absolute == max);
+  CHECK(infinite);
+  CHECK(infinite_absolute == max);
+  CHECK(!zero);
+  CHECK(!negative);
 }
 
 void check_deadline_negative_epoch(
@@ -1516,9 +1591,12 @@ void check_deadline_negative_epoch(
   /* A negative epoch count has more headroom than the delta maximum.  The
    * clamp must use the actual headroom, not the delta limit. */
   constexpr rep negative_now = -100;
-  CHECK(fluent::detail::relative_deadline(
-      negative_now, max, std::chrono::nanoseconds(max), absolute));
-  CHECK(absolute == max - 100);
+  const bool converted = fluent::detail::relative_deadline(
+      negative_now, max, std::chrono::nanoseconds(max), absolute);
+  const rep result = absolute;
+
+  CHECK(converted);
+  CHECK(result == max - 100);
 }
 
 #if defined(__SIZEOF_INT128__)
@@ -1530,20 +1608,29 @@ void check_deadline_negative_epoch_wide(
   constexpr rep negative_now = -100;
   using wide_clock =
       std::chrono::duration<u128, std::chrono::steady_clock::duration::period>;
-  CHECK(fluent::detail::relative_deadline(
-      negative_now, max, wide_clock{static_cast<u128>(max) + 99}, absolute));
-  CHECK(absolute == max - 1);
-  CHECK(fluent::detail::relative_deadline(
-      negative_now, max, wide_clock{static_cast<u128>(max) + 100}, absolute));
-  CHECK(absolute == max);
-  CHECK(fluent::detail::relative_deadline(
-      negative_now, max, wide_clock{static_cast<u128>(max) + 101}, absolute));
-  CHECK(absolute == max);
-  CHECK(fluent::detail::relative_deadline(
+  const bool below = fluent::detail::relative_deadline(
+      negative_now, max, wide_clock{static_cast<u128>(max) + 99}, absolute);
+  const rep below_absolute = absolute;
+  const bool exact = fluent::detail::relative_deadline(
+      negative_now, max, wide_clock{static_cast<u128>(max) + 100}, absolute);
+  const rep exact_absolute = absolute;
+  const bool above = fluent::detail::relative_deadline(
+      negative_now, max, wide_clock{static_cast<u128>(max) + 101}, absolute);
+  const rep above_absolute = absolute;
+  const bool infinite = fluent::detail::relative_deadline(
       negative_now, max,
       std::chrono::duration<double>(std::numeric_limits<double>::infinity()),
-      absolute));
-  CHECK(absolute == max);
+      absolute);
+  const rep infinite_absolute = absolute;
+
+  CHECK(below);
+  CHECK(below_absolute == max - 1);
+  CHECK(exact);
+  CHECK(exact_absolute == max);
+  CHECK(above);
+  CHECK(above_absolute == max);
+  CHECK(infinite);
+  CHECK(infinite_absolute == max);
 }
 #endif
 
@@ -1559,10 +1646,9 @@ void check_duration_ticks_wide(
   /* A negative signed intermediate would misread an unsigned maximum. */
   using wide_seconds = std::chrono::duration<u128, std::ratio<1>>;
   unsigned_rep unsigned_ticks = 0;
-  CHECK(fluent::detail::duration_to_clock_ticks(
+  const bool wide_ticks_ok = fluent::detail::duration_to_clock_ticks(
       wide_seconds{~static_cast<u128>(0)}, static_cast<unsigned_rep>(1000),
-      unsigned_ticks));
-  CHECK(unsigned_ticks == 1000);
+      unsigned_ticks);
 
   /* libstdc++ strict mode does not classify the GNU 128-bit types as
    * integral.  With a one-third-tick period, the exact ceiling is max - 1;
@@ -1570,9 +1656,9 @@ void check_duration_ticks_wide(
   using wide_ratio = std::chrono::duration<
       u128, std::ratio<clock_period::num, clock_period::den * 3>>;
   const u128 wide_count = static_cast<u128>(3) * static_cast<u128>(max) - 4;
-  CHECK(fluent::detail::relative_deadline(rep{1}, max, wide_ratio{wide_count},
-                                          absolute));
-  CHECK(absolute == max);
+  const bool wide_deadline_ok = fluent::detail::relative_deadline(
+      rep{1}, max, wide_ratio{wide_count}, absolute);
+  const rep wide_deadline_absolute = absolute;
 
   /* The strict-mode trait miss also applies to cv-qualified reps.  libc++
    * rejects a cv-qualified duration rep at class instantiation, so keep this
@@ -1580,9 +1666,18 @@ void check_duration_ticks_wide(
 #if defined(__GLIBCXX__)
   using wide_ratio_const = std::chrono::duration<
       const u128, std::ratio<clock_period::num, clock_period::den * 3>>;
-  CHECK(fluent::detail::relative_deadline(
-      rep{1}, max, wide_ratio_const{wide_count}, absolute));
-  CHECK(absolute == max);
+  const bool wide_const_ok = fluent::detail::relative_deadline(
+      rep{1}, max, wide_ratio_const{wide_count}, absolute);
+  const rep wide_const_absolute = absolute;
+#endif
+
+  CHECK(wide_ticks_ok);
+  CHECK(unsigned_ticks == 1000);
+  CHECK(wide_deadline_ok);
+  CHECK(wide_deadline_absolute == max);
+#if defined(__GLIBCXX__)
+  CHECK(wide_const_ok);
+  CHECK(wide_const_absolute == max);
 #endif
 #else
   (void)max;
@@ -1601,17 +1696,26 @@ void check_duration_ticks_custom(std::chrono::steady_clock::duration::rep max) {
   /* Integral custom periods use exact rational ceiling below saturation. */
   using third_tick = std::chrono::duration<
       rep, std::ratio<clock_period::num, clock_period::den * 3>>;
-  CHECK(fluent::detail::duration_to_clock_ticks(third_tick{3}, 100, ticks));
-  CHECK(ticks == 1);
-  CHECK(fluent::detail::duration_to_clock_ticks(third_tick{4}, 100, ticks));
-  CHECK(ticks == 2);
+  const bool three_ok =
+      fluent::detail::duration_to_clock_ticks(third_tick{3}, 100, ticks);
+  const unsigned_rep three_ticks = ticks;
+  const bool four_ok =
+      fluent::detail::duration_to_clock_ticks(third_tick{4}, 100, ticks);
+  const unsigned_rep four_ticks = ticks;
 
   /* A large custom period still saturates at the limit. */
   using thirds = std::chrono::duration<std::int64_t, std::ratio<1, 3>>;
-  CHECK(fluent::detail::duration_to_clock_ticks(
+  const bool saturated_ok = fluent::detail::duration_to_clock_ticks(
       thirds{std::numeric_limits<std::int64_t>::max()},
-      static_cast<unsigned_rep>(max), ticks));
-  CHECK(ticks == static_cast<unsigned_rep>(max));
+      static_cast<unsigned_rep>(max), ticks);
+  const unsigned_rep saturated_ticks = ticks;
+
+  CHECK(three_ok);
+  CHECK(three_ticks == 1);
+  CHECK(four_ok);
+  CHECK(four_ticks == 2);
+  CHECK(saturated_ok);
+  CHECK(saturated_ticks == static_cast<unsigned_rep>(max));
 }
 
 void test_timeout_deadline_saturation_arithmetic() {
@@ -1659,15 +1763,15 @@ void check_disposition_throw_followup(shm::channel &producer,
             seen += text_of(borrow);
             return fluent::disposition::ack;
           });
+  const fluent::drain_result none = channel.consume().try_for_each_disposition(
+      [&](fluent::disposition_borrow &) { return fluent::disposition::ack; });
+
   CHECK(result.status == fluent::drain_status::completed);
   CHECK(result.receives == 2);
   CHECK(result.releases == 2);
   CHECK(result.requeues == 0);
   CHECK(seen == "yz");
   check_counts(result);
-
-  const fluent::drain_result none = channel.consume().try_for_each_disposition(
-      [&](fluent::disposition_borrow &) { return fluent::disposition::ack; });
   CHECK(none.status == fluent::drain_status::empty);
 }
 
@@ -1709,8 +1813,7 @@ void test_disposition_invalid_enum_cleanup() {
     } catch (const std::invalid_argument &) {
       caught = true;
     }
-    CHECK(caught);
-    CHECK(channel.recycle_failures() == 0);
+    const std::uint64_t recycle_failures = channel.recycle_failures();
 
     /* A contract-violating enum is released once, never requeued. */
     std::string seen;
@@ -1720,6 +1823,9 @@ void test_disposition_invalid_enum_cleanup() {
               seen = text_of(borrow);
               return fluent::disposition::ack;
             });
+
+    CHECK(caught);
+    CHECK(recycle_failures == 0);
     CHECK(result.status == fluent::drain_status::completed);
     CHECK(result.receives == 1);
     CHECK(result.releases == 1);
@@ -1732,13 +1838,18 @@ void test_disposition_invalid_enum_cleanup() {
 // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <sys/types.h> to pid_t
 void expect_child_success(pid_t pid) {
   int child_status = 0;
-  CHECK(pid > 0);
-  CHECK(waitpid(pid, &child_status, 0) == pid);
+  const bool pid_ok = pid > 0;
+  const pid_t waited = pid_ok ? waitpid(pid, &child_status, 0) : pid_t{-1};
   // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/wait.h> to WIFEXITED
-  CHECK(WIFEXITED(child_status));
-  if (WIFEXITED(child_status)) {
-    // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/wait.h> to WEXITSTATUS
-    CHECK(WEXITSTATUS(child_status) == 0);
+  const bool exited = WIFEXITED(child_status);
+  // NOLINTNEXTLINE(misc-include-cleaner): Linux 18.1.8 glibc header model does not map <sys/wait.h> to WEXITSTATUS
+  const int exit_code = exited ? WEXITSTATUS(child_status) : -1;
+
+  CHECK(pid_ok);
+  CHECK(waited == pid);
+  CHECK(exited);
+  if (exited) {
+    CHECK(exit_code == 0);
   }
 }
 
@@ -1819,13 +1930,27 @@ auto spawn_requeue_crash_child(const std::string &name) -> pid_t {
 void check_requeue_after_crash(shm::channel &producer) {
   /* The completed requeue survives the owner's death: second then first. */
   mpmc::shm::message message;
-  CHECK_STATUS(producer.try_recv(message), shm::status::ok);
-  CHECK(std::string(message.begin(), message.end()) == "second");
-  CHECK_STATUS(message.release(), shm::status::ok);
-  CHECK_STATUS(producer.try_recv(message), shm::status::ok);
-  CHECK(std::string(message.begin(), message.end()) == "first");
-  CHECK_STATUS(message.release(), shm::status::ok);
-  CHECK_STATUS(producer.try_recv(message), shm::status::empty);
+  const shm::status first = producer.try_recv(message);
+  const bool first_is_second =
+      first == shm::status::ok &&
+      std::string(message.begin(), message.end()) == "second";
+  const shm::status first_release =
+      first == shm::status::ok ? message.release() : shm::status::invalid;
+  const shm::status second = producer.try_recv(message);
+  const bool second_is_first =
+      second == shm::status::ok &&
+      std::string(message.begin(), message.end()) == "first";
+  const shm::status second_release =
+      second == shm::status::ok ? message.release() : shm::status::invalid;
+  const shm::status third = producer.try_recv(message);
+
+  CHECK_STATUS(first, shm::status::ok);
+  CHECK(first_is_second);
+  CHECK_STATUS(first_release, shm::status::ok);
+  CHECK_STATUS(second, shm::status::ok);
+  CHECK(second_is_first);
+  CHECK_STATUS(second_release, shm::status::ok);
+  CHECK_STATUS(third, shm::status::empty);
 }
 
 void test_disposition_requeue_crash_after_success() {
@@ -1844,30 +1969,40 @@ void test_disposition_requeue_crash_after_success() {
 void test_generation_fenced_remove_and_backend() {
   const std::string name = make_name("generation");
   fluent::nonce old_generation;
+  shm::status removed = shm::status::invalid;
   {
     const fluent::channel channel = fluent::channel::connect(
         name, make_config(kDefaultSlots, kSmallSlotBytes));
     old_generation = channel.generation();
-    CHECK_STATUS(fluent::channel::remove_if_generation(name, old_generation),
-                 shm::status::ok);
+    removed = fluent::channel::remove_if_generation(name, old_generation);
   }
+  bool generation_changed = false;
+  shm::status stale_remove = shm::status::invalid;
+  shm::status replacement_remove = shm::status::invalid;
   {
     const fluent::channel replacement = fluent::channel::connect(
         name, make_config(kDefaultSlots, kSmallSlotBytes));
     const fluent::nonce new_generation = replacement.generation();
-    CHECK(new_generation != old_generation);
-    CHECK_STATUS(fluent::channel::remove_if_generation(name, old_generation),
-                 shm::status::mismatch);
-    CHECK_STATUS(fluent::channel::remove_if_generation(name, new_generation),
-                 shm::status::ok);
+    generation_changed = new_generation != old_generation;
+    stale_remove = fluent::channel::remove_if_generation(name, old_generation);
+    replacement_remove =
+        fluent::channel::remove_if_generation(name, new_generation);
   }
-  CHECK_STATUS(fluent::channel::remove_if_generation(name, old_generation),
-               shm::status::not_found);
-  CHECK_STATUS(fluent::channel::remove_if_generation("", old_generation),
-               shm::status::invalid_name);
-  CHECK(fluent::atomic_backend_class() != fluent::atomic_backend::unavailable);
-  CHECK(static_cast<int>(fluent::atomic_backend_class()) ==
-        static_cast<int>(mpmc_shm_atomic_backend_class()));
+  const shm::status missing =
+      fluent::channel::remove_if_generation(name, old_generation);
+  const shm::status invalid =
+      fluent::channel::remove_if_generation("", old_generation);
+  const fluent::atomic_backend backend = fluent::atomic_backend_class();
+  const auto native_backend = mpmc_shm_atomic_backend_class();
+
+  CHECK_STATUS(removed, shm::status::ok);
+  CHECK(generation_changed);
+  CHECK_STATUS(stale_remove, shm::status::mismatch);
+  CHECK_STATUS(replacement_remove, shm::status::ok);
+  CHECK_STATUS(missing, shm::status::not_found);
+  CHECK_STATUS(invalid, shm::status::invalid_name);
+  CHECK(backend != fluent::atomic_backend::unavailable);
+  CHECK(static_cast<int>(backend) == static_cast<int>(native_backend));
   cleanup(name);
 }
 
@@ -1893,7 +2028,7 @@ void check_borrow_throw_frees_slot(shm::channel &producer,
                                    const fluent::channel &channel) {
   /* The failed message was released: one free slot remains. */
   send_text(producer, "c");
-  CHECK_STATUS(producer.try_send("d", 1), shm::status::no_buffer);
+  const shm::status full = producer.try_send("d", 1);
 
   std::string seen;
   const fluent::drain_result result =
@@ -1904,6 +2039,8 @@ void check_borrow_throw_frees_slot(shm::channel &producer,
             seen += text_of(borrow);
             return fluent::flow::next;
           });
+
+  CHECK_STATUS(full, shm::status::no_buffer);
   CHECK(result.status == fluent::drain_status::empty);
   CHECK(result.receives == 2);
   CHECK(result.matches == 2);
@@ -1927,8 +2064,7 @@ void check_pin_throw(shm::channel &producer, const fluent::channel &channel) {
   } catch (const std::runtime_error &e) {
     pin_caught = std::string(e.what()) == "after pin";
   }
-  CHECK(pin_caught);
-  CHECK(channel.outstanding() == 0);
+  const std::uint64_t outstanding = channel.outstanding();
   send_text(producer, "after-pin-throw");
 
   std::string after;
@@ -1938,6 +2074,9 @@ void check_pin_throw(shm::channel &producer, const fluent::channel &channel) {
             after = text_of(borrow);
             return fluent::flow::next;
           });
+
+  CHECK(pin_caught);
+  CHECK(outstanding == 0);
   CHECK(after_result.status == fluent::drain_status::completed);
   CHECK(after == "after-pin-throw");
 }
@@ -1987,9 +2126,13 @@ void verify_held_pin_release(reentrant_visit_state &state,
   if (!state.held.has_value()) {
     return;
   }
-  CHECK(channel.outstanding() == 1);
-  CHECK_STATUS(state.held->release(), shm::status::ok);
-  CHECK(channel.outstanding() == 0);
+  const std::uint64_t held_outstanding = channel.outstanding();
+  const shm::status released = state.held->release();
+  const std::uint64_t released_outstanding = channel.outstanding();
+
+  CHECK(held_outstanding == 1);
+  CHECK_STATUS(released, shm::status::ok);
+  CHECK(released_outstanding == 0);
 }
 
 void verify_reentrant_visit(const fluent::drain_result &result,
@@ -2054,8 +2197,7 @@ void test_for_each_byte_visitor_throw() {
     } catch (const std::runtime_error &) {
       caught = true;
     }
-    CHECK(caught);
-    CHECK(channel.recycle_failures() == 0);
+    const std::uint64_t first_recycle_failures = channel.recycle_failures();
 
     send_text(producer, "again");
     const fluent::drain_result result =
@@ -2064,9 +2206,13 @@ void test_for_each_byte_visitor_throw() {
               CHECK(text_of(borrow) == "again");
               return fluent::flow::next;
             });
+    const std::uint64_t second_recycle_failures = channel.recycle_failures();
+
+    CHECK(caught);
+    CHECK(first_recycle_failures == 0);
     CHECK(result.status == fluent::drain_status::completed);
     CHECK(result.receives == 1);
-    CHECK(channel.recycle_failures() == 0);
+    CHECK(second_recycle_failures == 0);
   }
   cleanup(name);
 }
@@ -2074,26 +2220,28 @@ void test_for_each_byte_visitor_throw() {
 void verify_moved_from_borrow(fluent::borrow_ref &borrow) {
   /* After the transfer the borrow is invalid and reads fail. */
   // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved): documented moved-from state
-  CHECK(borrow.empty());
+  const bool empty = borrow.empty();
   bool hash_threw = false;
   try {
     (void)borrow.hash();
   } catch (const std::logic_error &) {
     hash_threw = true;
   }
-  CHECK(hash_threw);
   bool find_threw = false;
   try {
     (void)borrow.find(std::byte{0});
   } catch (const std::logic_error &) {
     find_threw = true;
   }
+
+  CHECK(empty);
+  CHECK(hash_threw);
   CHECK(find_threw);
 }
 
 void verify_borrow_no_second_pin(fluent::borrow_ref &borrow) {
   const std::optional<fluent::pinned_borrow> second = std::move(borrow).pin();
-  CHECK(!second.has_value());
+  const bool has_second = second.has_value();
 
   bool threw = false;
   try {
@@ -2102,6 +2250,8 @@ void verify_borrow_no_second_pin(fluent::borrow_ref &borrow) {
   } catch (const std::logic_error &) {
     threw = true;
   }
+
+  CHECK(!has_second);
   CHECK(threw);
 }
 
@@ -2147,15 +2297,21 @@ void move_retained_pin(std::optional<fluent::pinned_borrow> &held,
                        const fluent::channel &channel) {
   /* Moving the pinned handle does not change the retained count. */
   moved = std::move(held);
-  CHECK(moved.has_value());
-  if (!moved.has_value()) {
+  const bool moved_has_value = moved.has_value();
+  if (!moved_has_value) {
+    CHECK(moved_has_value);
     return;
   }
-  CHECK(moved->valid());
+  const bool moved_valid = moved->valid();
   // NOLINTNEXTLINE(bugprone-use-after-move, hicpp-invalid-access-moved, bugprone-unchecked-optional-access, clang-analyzer-cplusplus.Move): documented moved-from state
-  CHECK(!held->valid());
-  CHECK(channel.outstanding() == 1);
-  CHECK_STATUS(held->release(), shm::status::invalid);
+  const bool held_valid = held->valid();
+  const std::uint64_t outstanding = channel.outstanding();
+  const shm::status stale_release = held->release();
+
+  CHECK(moved_valid);
+  CHECK(!held_valid);
+  CHECK(outstanding == 1);
+  CHECK_STATUS(stale_release, shm::status::invalid);
 }
 
 void release_moved_pin(std::optional<fluent::pinned_borrow> &moved,
@@ -2163,11 +2319,17 @@ void release_moved_pin(std::optional<fluent::pinned_borrow> &moved,
   if (!moved.has_value()) {
     return;
   }
-  CHECK_STATUS(moved->release(), shm::status::ok);
-  CHECK(!moved->valid());
-  CHECK(channel.outstanding() == 0);
-  CHECK(moved->empty());
-  CHECK_STATUS(moved->release(), shm::status::invalid);
+  const shm::status released = moved->release();
+  const bool valid = moved->valid();
+  const std::uint64_t outstanding = channel.outstanding();
+  const bool empty = moved->empty();
+  const shm::status released_again = moved->release();
+
+  CHECK_STATUS(released, shm::status::ok);
+  CHECK(!valid);
+  CHECK(outstanding == 0);
+  CHECK(empty);
+  CHECK_STATUS(released_again, shm::status::invalid);
 }
 
 void check_pin_slot_reuse(shm::channel &producer,
@@ -2265,18 +2427,26 @@ void move_assign_retained(pinned_pair &pins, const fluent::channel &channel) {
     return;
   }
   *pins.first = std::move(*pins.second);
-  CHECK(channel.outstanding() == 1);
-  CHECK(pins.first->valid());
-  CHECK(!pins.second->valid());
-  CHECK(text_of(*pins.first) == "two");
+  const std::uint64_t moved_outstanding = channel.outstanding();
+  const bool first_valid = pins.first->valid();
+  const bool second_valid = pins.second->valid();
+  const bool first_is_two = text_of(*pins.first) == "two";
 
   pins.first.reset();
-  CHECK(channel.outstanding() == 0);
+  const std::uint64_t reset_outstanding = channel.outstanding();
+
+  CHECK(moved_outstanding == 1);
+  CHECK(first_valid);
+  CHECK(!second_valid);
+  CHECK(first_is_two);
+  CHECK(reset_outstanding == 0);
 }
 
 void check_temporary_pin(shm::channel &producer,
                          const fluent::channel &channel) {
   send_text(producer, "three");
+  std::uint64_t transfers = 0;
+  std::uint64_t held_outstanding = 0;
   {
     std::optional<fluent::pinned_borrow> temporary;
     const fluent::drain_result pinned =
@@ -2285,11 +2455,15 @@ void check_temporary_pin(shm::channel &producer,
               temporary = std::move(borrow).pin();
               return fluent::flow::next;
             });
-    CHECK(pinned.transfers == 1);
-    CHECK(channel.outstanding() == 1);
+    transfers = pinned.transfers;
+    held_outstanding = channel.outstanding();
   }
-  CHECK(channel.outstanding() == 0);
+  const std::uint64_t released_outstanding = channel.outstanding();
   send_text(producer, "four");
+
+  CHECK(transfers == 1);
+  CHECK(held_outstanding == 1);
+  CHECK(released_outstanding == 0);
 }
 
 void test_pin_move_assignment_and_destructor() {
@@ -2358,12 +2532,12 @@ void release_across_threads(pinned_pair &pins, const fluent::channel &channel,
     (void)second;
   });
   worker.join();
+  send_text(producer, "thread-3");
 
   CHECK_STATUS(released, shm::status::ok);
   CHECK(channel.outstanding() == 0);
   CHECK(!pins.first->valid());
   CHECK(!pins.second->valid());
-  send_text(producer, "thread-3");
 }
 
 void test_pinned_cross_thread_release() {
@@ -2397,6 +2571,9 @@ void test_pinned_cross_thread_release() {
 void test_pinned_outlives_channel() {
   const std::string name = make_name("pin-outlive");
   std::optional<fluent::pinned_borrow> survivor;
+  std::uint64_t transfers = 0;
+  bool pinned_has_value = false;
+  bool pinned_valid = false;
   {
     shm::channel producer = shm::channel::connect(
         name, make_config(kDefaultSlots, kSmallSlotBytes));
@@ -2410,18 +2587,28 @@ void test_pinned_outlives_channel() {
               survivor = std::move(borrow).pin();
               return fluent::flow::next;
             });
-    CHECK(result.transfers == 1);
-    CHECK(survivor.has_value());
-    CHECK(survivor->valid());
+    transfers = result.transfers;
+    pinned_has_value = survivor.has_value();
+    pinned_valid = pinned_has_value && survivor->valid();
   } /* the channel object and producer are gone; the state stays alive */
 
-  CHECK(survivor.has_value());
-  CHECK(survivor->valid());
-  CHECK(survivor->size() == 7);
-  CHECK(text_of(*survivor) == "outlive");
-  CHECK_STATUS(survivor->release(), shm::status::ok);
+  const bool survivor_has_value = survivor.has_value();
+  const bool survivor_valid = survivor_has_value && survivor->valid();
+  const std::size_t survivor_size = survivor_valid ? survivor->size() : 0;
+  const std::string survivor_text = survivor_valid ? text_of(*survivor) : "";
+  const shm::status released =
+      survivor_has_value ? survivor->release() : shm::status::invalid;
   survivor.reset();
   cleanup(name);
+
+  CHECK(transfers == 1);
+  CHECK(pinned_has_value);
+  CHECK(pinned_valid);
+  CHECK(survivor_has_value);
+  CHECK(survivor_valid);
+  CHECK(survivor_size == 7);
+  CHECK(survivor_text == "outlive");
+  CHECK_STATUS(released, shm::status::ok);
 }
 
 void test_recipe_outlives_channel() {
@@ -2509,17 +2696,24 @@ void check_pinned_compare(shm::channel &producer_a, shm::channel &producer_b,
             pinned = std::move(borrow).pin();
             return fluent::flow::next;
           });
-  CHECK(pinned_result.transfers == 1);
-  CHECK(pinned.has_value());
+  const bool pinned_valid = pinned.has_value();
+  bool equal = false;
   send_text(producer_b, "pin-compare");
   const fluent::drain_result compare_result =
       channel_b.consume().take(1).for_each_borrowed(
           [&](fluent::borrow_ref &borrow) {
-            CHECK(pinned->compare(borrow) == std::strong_ordering::equal);
+            equal = pinned_valid &&
+                    pinned->compare(borrow) == std::strong_ordering::equal;
             return fluent::flow::next;
           });
+  const shm::status released =
+      pinned_valid ? pinned->release() : shm::status::invalid;
+
+  CHECK(pinned_result.transfers == 1);
+  CHECK(pinned_valid);
+  CHECK(equal);
   CHECK(compare_result.status == fluent::drain_status::completed);
-  CHECK_STATUS(pinned->release(), shm::status::ok);
+  CHECK_STATUS(released, shm::status::ok);
 }
 
 void test_compare() {
@@ -2560,8 +2754,8 @@ void test_removed() {
         name, make_config(kDefaultSlots, kTinySlotBytes));
     send_text(producer, "kept");
 
-    CHECK_STATUS(shm::channel::remove(name), shm::status::ok);
-    CHECK_STATUS(producer.try_send("late", 4), shm::status::removed);
+    const shm::status removed = shm::channel::remove(name);
+    const shm::status late = producer.try_send("late", 4);
 
     std::string seen;
     const fluent::drain_result result = channel.consume().try_for_each_borrowed(
@@ -2569,6 +2763,9 @@ void test_removed() {
           seen = text_of(borrow);
           return fluent::flow::next;
         });
+
+    CHECK_STATUS(removed, shm::status::ok);
+    CHECK_STATUS(late, shm::status::removed);
     CHECK(result.status == fluent::drain_status::removed);
     CHECK(result.attempts == 2);
     CHECK(result.receives == 1);
@@ -2641,11 +2838,17 @@ void release_parent_pins(pid_t pid, pinned_pair &pins,
   if (!pins.first.has_value() || !pins.second.has_value()) {
     return;
   }
-  CHECK(pins.first->valid());
-  CHECK(pins.second->valid());
-  CHECK_STATUS(pins.first->release(), shm::status::ok);
-  CHECK_STATUS(pins.second->release(), shm::status::ok);
-  CHECK(channel.outstanding() == 0);
+  const bool first_valid = pins.first->valid();
+  const bool second_valid = pins.second->valid();
+  const shm::status first_release = pins.first->release();
+  const shm::status second_release = pins.second->release();
+  const std::uint64_t outstanding = channel.outstanding();
+
+  CHECK(first_valid);
+  CHECK(second_valid);
+  CHECK_STATUS(first_release, shm::status::ok);
+  CHECK_STATUS(second_release, shm::status::ok);
+  CHECK(outstanding == 0);
 }
 
 void test_forked_fails_closed() {
@@ -2672,7 +2875,7 @@ void test_forked_fails_closed() {
   }
 
   const volatile std::uint64_t *epoch = mpmc_shm_fork_epoch();
-  CHECK(epoch != nullptr);
+  const bool epoch_present = epoch != nullptr;
   const std::uint64_t parent_epoch = epoch != nullptr ? *epoch : 0;
 
   const pid_t pid = fork();
@@ -2685,6 +2888,7 @@ void test_forked_fails_closed() {
   pins.first.reset();
   pins.second.reset();
   cleanup(name);
+  CHECK(epoch_present);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2708,15 +2912,16 @@ void test_recipe_snapshot_survives_reset() {
           recipe.reset();
           return fluent::flow::next;
         });
-    CHECK(!recipe.has_value());
-    CHECK(result.status == fluent::drain_status::completed);
-    CHECK(result.releases == 1);
-    CHECK(seen == "one");
 
     /* The original handle recycled the slot. */
     for (int i = 0; i < 4; ++i) {
       send_text(producer, "fill");
     }
+
+    CHECK(!recipe.has_value());
+    CHECK(result.status == fluent::drain_status::completed);
+    CHECK(result.releases == 1);
+    CHECK(seen == "one");
   }
   cleanup(name);
 }
@@ -2745,13 +2950,14 @@ void test_recipe_rebind_does_not_change_handle() {
           *recipe = std::move(*replacement);
           return fluent::flow::next;
         });
-    CHECK(result.status == fluent::drain_status::completed);
-    CHECK(result.releases == 1);
-    CHECK(seen == "a");
 
     /* A's slot must be back on A's free queue, not abandoned through B. */
     send_text(producer_a, "a2");
     send_text(producer_a, "a3");
+
+    CHECK(result.status == fluent::drain_status::completed);
+    CHECK(result.releases == 1);
+    CHECK(seen == "a");
   }
   cleanup(name_a);
   cleanup(name_b);
@@ -2800,9 +3006,6 @@ void check_conjunction_invalid(shm::channel &producer,
             (void)borrow;
             return fluent::flow::next;
           });
-  CHECK(impossible.status == fluent::drain_status::invalid);
-  CHECK(impossible.attempts == 0);
-  CHECK(impossible.receives == 0);
 
   bool negative_threw = false;
   try {
@@ -2810,6 +3013,10 @@ void check_conjunction_invalid(shm::channel &producer,
   } catch (const std::invalid_argument &) {
     negative_threw = true;
   }
+
+  CHECK(impossible.status == fluent::drain_status::invalid);
+  CHECK(impossible.attempts == 0);
+  CHECK(impossible.receives == 0);
   CHECK(negative_threw);
 }
 
@@ -2873,21 +3080,25 @@ void test_stop_token_wakes_blocking_terminal() {
 }
 
 void verify_typed_borrow(fluent::borrow_ref &borrow) {
-  CHECK(borrow.load_le<std::uint32_t>(0) == UINT32_C(0x04030201));
-  CHECK(borrow.load_be<std::uint32_t>(0) == UINT32_C(0x01020304));
-  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdint.h> to UINT16_C
-  CHECK(borrow.load<std::uint16_t>(2) == UINT16_C(0x0403));
+  const auto little = borrow.load_le<std::uint32_t>(0);
+  const auto big = borrow.load_be<std::uint32_t>(0);
+  const auto half = borrow.load<std::uint16_t>(2);
   bool threw = false;
   try {
     (void)borrow.load<std::uint64_t>(0);
   } catch (const std::out_of_range &) {
     threw = true;
   }
-  CHECK(threw);
   std::uint64_t visited = 0;
   borrow.for_each_byte([&](std::byte value) {
     visited += std::to_integer<std::uint64_t>(value);
   });
+
+  CHECK(little == UINT32_C(0x04030201));
+  CHECK(big == UINT32_C(0x01020304));
+  // NOLINTNEXTLINE(misc-include-cleaner): macOS SDK header model does not map <stdint.h> to UINT16_C
+  CHECK(half == UINT16_C(0x0403));
+  CHECK(threw);
   CHECK(visited == 10);
 }
 
@@ -3030,16 +3241,12 @@ void check_lvalue_only_callbacks(const fluent::channel &channel,
             borrow.for_each_byte(lvalue_only_byte_visitor{&visits});
             return fluent::flow::next;
           });
-  CHECK(visit_result.status == fluent::drain_status::completed);
-  CHECK(visits == 2);
 
   std::uint64_t borrow_visits = 0;
   send_text(producer, "e");
   const fluent::drain_result borrow_result =
       channel.consume().take(1).try_for_each_borrowed(
           lvalue_only_borrow_action{&borrow_visits});
-  CHECK(borrow_result.status == fluent::drain_status::completed);
-  CHECK(borrow_visits == 1);
 
   std::uint64_t disposition_visits = 0;
   std::uint64_t disposition_bytes = 0;
@@ -3048,6 +3255,11 @@ void check_lvalue_only_callbacks(const fluent::channel &channel,
       channel.consume().take(1).try_for_each_disposition(
           lvalue_only_disposition_action{&disposition_visits,
                                          &disposition_bytes});
+
+  CHECK(visit_result.status == fluent::drain_status::completed);
+  CHECK(visits == 2);
+  CHECK(borrow_result.status == fluent::drain_status::completed);
+  CHECK(borrow_visits == 1);
   CHECK(disposition_result.status == fluent::drain_status::completed);
   CHECK(disposition_visits == 1);
   CHECK(disposition_bytes == 1);
@@ -3065,9 +3277,6 @@ void check_ref_qualified_callbacks(const fluent::channel &channel,
                 &byte_lvalue_visits, &byte_rvalue_visits});
             return fluent::flow::next;
           });
-  CHECK(qualified_visit.status == fluent::drain_status::completed);
-  CHECK(byte_lvalue_visits == 2);
-  CHECK(byte_rvalue_visits == 0);
 
   std::uint64_t action_lvalue_visits = 0;
   std::uint64_t action_rvalue_visits = 0;
@@ -3077,14 +3286,19 @@ void check_ref_qualified_callbacks(const fluent::channel &channel,
       channel.consume().take(2).try_for_each_borrowed(
           ref_qualified_borrow_action{&action_lvalue_visits,
                                       &action_rvalue_visits});
+
+  std::uint64_t send_calls = 0;
+  const shm::status sent =
+      producer.send_with(lvalue_only_send_callback{&send_calls});
+
+  CHECK(qualified_visit.status == fluent::drain_status::completed);
+  CHECK(byte_lvalue_visits == 2);
+  CHECK(byte_rvalue_visits == 0);
   CHECK(qualified_action.status == fluent::drain_status::stopped);
   CHECK(qualified_action.matches == 1);
   CHECK(action_lvalue_visits == 1);
   CHECK(action_rvalue_visits == 0);
-
-  std::uint64_t send_calls = 0;
-  CHECK_STATUS(producer.send_with(lvalue_only_send_callback{&send_calls}),
-               shm::status::ok);
+  CHECK_STATUS(sent, shm::status::ok);
   CHECK(send_calls == 1);
 }
 
