@@ -95,9 +95,10 @@ pattern. One exact line or branch per record, with a concrete reason.
 ### Declared C gap set
 
 `tools/coverage/c-gaps.txt` declares the exact in-scope ranges whose coverage
-is enforced. The C lane keeps `--min-lines 0` because the whole tree is not yet
-complete, then runs `tools/coverage_missed_gate.py` over every report in
-`.coverage/c/lcov`. The gate applies the reviewed suppressions and fails,
+is enforced. The C lane keeps the generic `--min-lines 0` because its claim is
+the declared in-scope set rather than a whole-tree threshold, then runs
+`tools/coverage_missed_gate.py` over every report in `.coverage/c/lcov`. The
+gate applies the reviewed suppressions and fails,
 naming the exact `file:line:kind`, when a line or branch in a declared range is
 still missed. Deleting or re-keying a suppression record therefore fails the
 lane instead of relying on a reviewer. Each record is `path:start-end:reason`;
@@ -106,17 +107,16 @@ suppressions must keep one exact `tools/coverage/suppressions.txt` record per
 missed line or branch; a fully covered range records only the range and its
 reason, so the two files are updated together.
 
-The current gap set declares the exact suppression lines in the
-`bindings/c/src/mpmc_shm.c` 478-3584 region that the internals suite
-exercises, plus the reviewed 3413-3862 range covering the public
-send/reserve/publish/cancel/recv/release/requeue hot path,
-`mpmc_shm_strerror`, and the `MPMC_SHM_TESTING` hooks. The suppression records
-cover the unflushed crash-hook `_exit` path, dead arithmetic and extent guards
-on the validated geometry, the wider-uid and `SIZE_MAX` arms that are
-unreachable on every supported 64-bit target, and the unreachable defensive pop
-arms plus the concurrent retired-handle re-probe in the hot path. The core and
-internals suites exercise the hot-path range directly, so only those five exact
-records cover its remaining defensive arms.
+The current gap set declares the complete extent of all six measured
+first-party C files: `mpmc.h`, `detail/atomics.h`, `detail/impl.h`, `shm.h`,
+`src/mpmc.c`, and `src/mpmc_shm.c`. Every reviewed suppression has one exact
+matching `path:line-line` record; every other line is in a complement range.
+The suppression records cover the unflushed crash-hook `_exit` path, dead
+arithmetic and extent guards on the validated geometry, unreachable
+wider-uid/`SIZE_MAX`/defensive-pop arms, the concurrent retired-handle
+re-probe, and the unobservable inline-copy comment lines in `impl.h`. A new
+unsuppressed miss anywhere in those files fails the lane, so the generated
+`kernel.inc` is the only measured-path exclusion.
 
 ### Generated code
 
@@ -139,15 +139,16 @@ generated state machine.
 
 ## Baseline
 
-Measured on 2026-12-10 on macOS 27.2.1 arm64 with the pinned tools listed
-below. Unit rows are the preferred baseline. Process rows report cross-process
-tests separately; the Rust unit row excludes `cross_process` tests, while the C
-and C# process rows are isolated test selections.
+Measured on 2026-12-12 on macOS arm64 with the pinned tools listed below.
+Unit rows are the preferred baseline. Process rows report cross-process tests
+separately; the Rust unit row excludes `cross_process` tests, while the C and
+C# process rows are isolated test selections.
 
 | Area         | Scope                                  | Command                    | Lines                | Branches           |
 | ------------ | -------------------------------------- | -------------------------- | -------------------- | ------------------ |
-| C unit       | `bindings/c/include`, `bindings/c/src` | `tools/coverage.sh c`      | 75.53% (2151/2848)   | 57.08% (818/1433)  |
-| C process    | `shm_process` only                     | `tools/coverage.sh c`      | 48.86% (1289/2638)   | 28.72% (386/1344)  |
+| C unit       | `bindings/c/include`, `bindings/c/src` | `tools/coverage.sh c`      | 100.00% (2817/2817)  | 100.00% (1362/1362) |
+| C raw        | same paths, suppressions not applied   | `tools/coverage.sh c`      | 98.29% (2817/2866)   | 97.56% (1362/1396)  |
+| C process    | `shm_process` only                     | `tools/coverage.sh c`      | 48.98% (1293/2640)   | 28.75% (376/1308)   |
 | C++ unit     | `bindings/cpp/include`                 | `tools/coverage.sh cpp`    | 82.71% (1263/1527)   | 72.04% (389/540)   |
 | Rust unit    | `bindings/rust/src`                    | `tools/coverage.sh rust`   | 100.00% (1594/1594)  | not emitted        |
 | Rust process | `cross_process` tests only             | `tools/coverage.sh rust`   | 11.86% (189/1594)    | not emitted        |
@@ -157,37 +158,45 @@ and C# process rows are isolated test selections.
 | Lean         | `Mpmc/**`, `verification/**`           | `tools/coverage.sh lean`   | not measured         | not measured       |
 | Shell        | 19 tracked `tools/**/*.sh` scripts     | `tools/coverage.sh shell`  | per-script policy    | per-script policy  |
 
-The C rows were remeasured after the suppression and generated-code policy
-landed, and the Rust rows after the in-crate unit tests landed. The Python row
-was remeasured after the release-helper fixtures landed. The remaining rows are
-the preceding full-run snapshot and move on the next
-`tools/coverage.sh all`.
+The C rows were remeasured on 2026-12-12 after the coverage gaps closed. The
+Rust rows were remeasured after the in-crate unit tests landed; the Python row
+after the release-helper fixtures landed. The remaining rows are the preceding
+full-run snapshot and move on the next `tools/coverage.sh all`.
+
+The C unit row is the **in-scope** claim: its denominator excludes the 49 exact
+line and 34 exact branch suppressions in `tools/coverage/suppressions.txt`.
+Raw coverage before those suppressions is the C raw row. `kernel.inc` is the
+only generated C path and is excluded by `tools/coverage/generated.txt`; no
+hand-written C file is skipped or ignored. The per-file table below gives both
+raw and in-scope numbers.
 
 The C process test contributes no line or branch that the unit suite does not
-already execute, so the full and unit C totals are equal. The C# unit run
-excludes the `ProcessTests` class; the process row is the isolated
+already execute, so the full and unit in-scope totals are equal. The C# unit
+run excludes the `ProcessTests` class; the process row is the isolated
 cross-process run.
 
 Two C# disposal and timeout races can move the total by two lines or one
-branch between runs. One concurrent C stress branch can also move between runs.
-The committed percentages come from the recorded single runs; reruns stay
-within two lines and one branch of the same total.
+branch between runs. The committed percentages come from the recorded single
+runs; reruns stay within two lines and one branch of the same total.
 
 ### C per-file
 
-| File                                       | Lines              | Branches          |
-| ------------------------------------------ | ------------------ | ----------------- |
-| `bindings/c/include/mpmc.h`                | 80.00% (24/30)     | 57.14% (8/14)     |
-| `bindings/c/include/mpmc/detail/atomics.h` | 94.23% (98/104)    | 66.67% (12/18)    |
-| `bindings/c/include/mpmc/detail/impl.h`    | 69.80% (104/149)   | 70.31% (45/64)    |
-| `bindings/c/include/mpmc/shm.h`            | 100.00% (5/5)      | none              |
-| `bindings/c/src/mpmc.c`                    | 100.00% (30/30)    | 100.00% (14/14)   |
-| `bindings/c/src/mpmc_shm.c`                | 74.70% (1890/2530) | 55.86% (739/1323) |
+| File                                       | Raw lines          | Raw branches       | In-scope lines     | In-scope branches  |
+| ------------------------------------------ | ------------------ | ------------------ | ------------------ | ------------------ |
+| `bindings/c/include/mpmc.h`                | 100.00% (30/30)    | 100.00% (14/14)    | 100.00% (30/30)    | 100.00% (14/14)    |
+| `bindings/c/include/mpmc/detail/atomics.h` | 100.00% (107/107)  | 94.44% (17/18)     | 100.00% (107/107)  | 100.00% (17/17)    |
+| `bindings/c/include/mpmc/detail/impl.h`    | 89.54% (137/153)   | 100.00% (64/64)    | 100.00% (137/137)  | 100.00% (64/64)    |
+| `bindings/c/include/mpmc/shm.h`            | 100.00% (5/5)      | none               | 100.00% (5/5)      | none               |
+| `bindings/c/src/mpmc.c`                    | 100.00% (30/30)    | 100.00% (14/14)    | 100.00% (30/30)    | 100.00% (14/14)    |
+| `bindings/c/src/mpmc_shm.c`                | 98.70% (2508/2541) | 97.43% (1253/1286) | 100.00% (2508/2508) | 100.00% (1253/1253) |
+| **TOTAL**                                  | **98.29% (2817/2866)** | **97.56% (1362/1396)** | **100.00% (2817/2817)** | **100.00% (1362/1362)** |
 
-The generated `bindings/c/include/mpmc/detail/kernel.inc` no longer appears:
-`tools/coverage/generated.txt` excludes that exact path. The `_exit` crash hook
-is the only suppressed item, and the runner rejects its records once the lines
-or branch change.
+Raw counts are the report before applying `tools/coverage/suppressions.txt`;
+in-scope counts apply the 83 exact records (49 line, 34 branch) for the
+unreachable or unobservable items matched in `tools/coverage/c-gaps.txt`. The
+generated `bindings/c/include/mpmc/detail/kernel.inc` is excluded by
+`tools/coverage/generated.txt`; every other first-party C file is in scope at
+its complete extent.
 
 ### C++ per-file
 
@@ -415,10 +424,11 @@ system-wide packages. C, C++, and Rust use the same LLVM tools, so a mismatched
 - LLVM 23.1.7 and 18.1.8 ignore the `LCOV_EXCL_*` markers, so exact suppressions
   and generated exclusions are enforced by `tools/coverage_summary.py`; its
   `--suppressions-selftest` covers valid, stale, unreasoned, and blanket cases.
-- The percentage baseline is not enforced in CI yet. The runner supports
-  `--min-lines` and `--min-branches`, and `tools/coverage.sh selftest` proves
-  that an uncovered line or branch fails those thresholds. The C lane also
-  enforces the declared gap set described above.
+- The language-wide percentage thresholds are not enabled. `tools/coverage.sh
+  selftest` still proves that `--min-lines` and `--min-branches` reject an
+  uncovered item. The C lane enforces the complete in-scope file set through
+  the missed gate described above, so any new unsuppressed C miss fails the
+  lane even with the generic threshold at zero.
 - Lean and shell remain policy exceptions: no line or branch percentage is
   reported. Lean executable definitions are covered by `mpmc-lean-tests`
   runtime assertions. Shell scripts have an exact per-script disposition above

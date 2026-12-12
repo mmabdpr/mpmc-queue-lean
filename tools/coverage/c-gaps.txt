@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
 # SPDX-License-Identifier: CPAL-1.0
 #
-# Explicit C coverage gap set.  The C lane measures the whole first-party tree,
-# but only the ranges below are claimed complete.  Each range is the exact line
-# of one reviewed suppression record inside the mpmc_shm.c 443-2555 region that
-# the internals suite exercises.  One record per line:
+# Explicit C coverage in-scope set.  The C lane measures the whole first-party
+# tree; this file declares every line that supports the 100% in-scope claim.
+#
+# Format, one record per line:
 #
 #   path:start-end:reason
 #
@@ -14,75 +14,151 @@
 # end     one positive decimal last line, greater than or equal to start
 # reason  required non-empty prose; why this range is in scope
 #
-# The ``tools/coverage.sh c`` lane applies the reviewed exact suppressions from
-# tools/coverage/suppressions.txt, then runs tools/coverage_missed_gate.py over
-# every report in .coverage/c/lcov.  A line or branch in one of these ranges
-# that is still missed after the reviewed suppressions is a hard failure, so a
-# deleted suppression record names its exact file:line:kind instead of relying
-# on a reviewer.  Ranges are exact and must not overlap.
+# The set covers the complete extent of every measured first-party C file:
+# mpmc.h, detail/atomics.h, detail/impl.h, shm.h, src/mpmc.c, and
+# src/mpmc_shm.c.  Each reviewed suppression in tools/coverage/suppressions.txt
+# has one exact matching path:line-line record below; every other line is
+# covered by a complement range.  A new missed line or branch anywhere in
+# these files fails the lane unless it is raw-covered or reviewed and
+# suppressed.  bindings/c/include/mpmc/detail/kernel.inc is excluded by
+# tools/coverage/generated.txt.
 #
-# Every record below is also one checked-in suppression record: the range
-# declares that this exact item is the only miss we accept in that spot, and
-# the suppression record is the reviewed reason.  Add both in the same change.
+# ``tools/coverage.sh c`` applies the reviewed exact suppressions, then runs
+# tools/coverage_missed_gate.py over every report in .coverage/c/lcov.  A line
+# or branch in a declared range that is still missed after suppressions is a
+# hard failure, so a deleted suppression names its exact file:line:kind
+# instead of relying on a reviewer.  Ranges are exact and must not overlap;
+# a record for an absent or skipped path also fails.
+bindings/c/include/mpmc.h:1-239:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/include/mpmc/detail/atomics.h:1-249:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/include/mpmc/detail/atomics.h:250-250:The false edge of __atomic_is_lock_free(sizeof(probe), &probe) is unreachable when the 16-byte cell is lock-free on this target.
+bindings/c/include/mpmc/detail/atomics.h:251-636:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/include/mpmc/detail/impl.h:1-253:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/include/mpmc/detail/impl.h:254-254:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:255-263:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/include/mpmc/detail/impl.h:264-264:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:265-401:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/include/mpmc/detail/impl.h:402-402:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:403-405:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/include/mpmc/detail/impl.h:406-406:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:407-410:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/include/mpmc/detail/impl.h:411-411:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:412-414:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/include/mpmc/detail/impl.h:415-415:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:416-419:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/include/mpmc/detail/impl.h:420-420:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:421-422:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/include/mpmc/detail/impl.h:423-423:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:424-424:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/include/mpmc/detail/impl.h:425-425:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:426-426:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/include/mpmc/detail/impl.h:427-427:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:428-429:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/include/mpmc/detail/impl.h:430-430:Blank line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:431-431:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:432-437:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/include/mpmc/detail/impl.h:438-438:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:439-439:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/include/mpmc/detail/impl.h:440-440:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:441-447:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/include/mpmc/detail/impl.h:448-448:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:449-452:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/include/mpmc/detail/impl.h:453-453:NOLINT comment line emitted only by unused inline copies; it contains no executable code, so no test can cover it.
+bindings/c/include/mpmc/detail/impl.h:454-483:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/include/mpmc/shm.h:1-369:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/src/mpmc.c:1-68:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/src/mpmc_shm.c:1-477:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:478-478:The crash-hook comparison is armed only by a test seam; the armed edge calls _exit before LLVM flushes its profile, so no run can report this edge as taken.
 bindings/c/src/mpmc_shm.c:479-479:The _exit call terminates the child before LLVM flushes its profile, so this line can never be reported as covered.
 bindings/c/src/mpmc_shm.c:480-480:The closing brace of the _exit block shares the unflushed-profile fate of the _exit call itself.
+bindings/c/src/mpmc_shm.c:481-487:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:488-488:The non-testing fallback of the fallocate seam expands to the constant zero, so the unfavourable side of this recorded branch is dead.
+bindings/c/src/mpmc_shm.c:489-796:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:797-797:The directive that guards the ENOTSUP case label carries a phantom zero-count region; the arm itself is covered (its case line is hit), so this directive line is the only recordable key and holds no executable code.
+bindings/c/src/mpmc_shm.c:798-845:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:846-846:slot_stride = align_up(slot_size,128) is never below slot_size, so this guard cannot fire.
 bindings/c/src/mpmc_shm.c:847-847:The slot-stride guard return is unreachable because align_up never rounds below its input.
 bindings/c/src/mpmc_shm.c:848-848:Closing brace of the unreachable slot-stride guard; it has no separate execution.
+bindings/c/src/mpmc_shm.c:849-851:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:852-852:slots <= 2^24 and slot_stride <= 2^30 + 128 bound slots * slot_stride <= 2^54, so the checked multiply cannot overflow.
 bindings/c/src/mpmc_shm.c:853-853:The multiply-overflow return is unreachable because slots * slot_stride <= 2^54.
 bindings/c/src/mpmc_shm.c:854-854:Closing brace of the unreachable multiply-overflow arm; it has no separate execution.
+bindings/c/src/mpmc_shm.c:855-855:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:856-856:data_off (2^16) + data_bytes (<= 2^54) cannot overflow uint64_t.
 bindings/c/src/mpmc_shm.c:857-857:The data-end overflow return is unreachable because data_off + data_bytes <= 2^54 + 2^16.
 bindings/c/src/mpmc_shm.c:858-858:Closing brace of the unreachable data-end overflow arm; it has no separate execution.
+bindings/c/src/mpmc_shm.c:859-859:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:860-860:dataq_off = align_up(data_end,128) is never below data_end, so the first comparison cannot be true.
 bindings/c/src/mpmc_shm.c:861-861:dataq_off (<= 2^54 + 2^16) + MPMC_SHM_GUARD_BYTES (2^11) cannot overflow uint64_t.
+bindings/c/src/mpmc_shm.c:862-862:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:863-863:The data-queue offset guard return is unreachable because align_up and the bounded addition cannot fail.
 bindings/c/src/mpmc_shm.c:864-864:Closing brace of the unreachable data-queue offset guard; it has no separate execution.
+bindings/c/src/mpmc_shm.c:865-867:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:868-868:mpmc_queue_bytes(slots) is nonzero for every validated slots in 1..2^24, so the zero test cannot be true.
 bindings/c/src/mpmc_shm.c:869-869:slots * MPMC_SLOT_BYTES (2^7) <= 2^24 * 2^7 = 2^31, so the checked multiply cannot overflow.
 bindings/c/src/mpmc_shm.c:870-870:MPMC_HEADER_BYTES (384) + queue_cells (<= 2^31) cannot overflow uint64_t.
+bindings/c/src/mpmc_shm.c:871-871:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:872-872:mpmc_queue_bytes is exactly MPMC_HEADER_BYTES + slots * MPMC_SLOT_BYTES for the validated geometry, so the equality always holds.
 bindings/c/src/mpmc_shm.c:873-873:The queue-size guard return is unreachable for the validated geometry.
 bindings/c/src/mpmc_shm.c:874-874:Closing brace of the unreachable queue-size arm; it has no separate execution.
+bindings/c/src/mpmc_shm.c:875-877:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:878-878:dataq_off (<= 2^54 + 2^16) + dataq_bytes (<= 2^31 + 384) cannot overflow uint64_t.
 bindings/c/src/mpmc_shm.c:879-879:The data-queue end return is unreachable because the bounded addition cannot overflow.
 bindings/c/src/mpmc_shm.c:880-880:Closing brace of the unreachable data-queue end arm; it has no separate execution.
+bindings/c/src/mpmc_shm.c:881-881:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:882-882:freeq_off = align_up(dataq_end,128) is never below dataq_end, so the first comparison cannot be true.
 bindings/c/src/mpmc_shm.c:883-883:freeq_off (<= 2^54 + 2^32) + MPMC_SHM_GUARD_BYTES (2^11) cannot overflow uint64_t.
+bindings/c/src/mpmc_shm.c:884-884:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:885-885:The free-queue offset guard return is unreachable because align_up and the bounded addition cannot fail.
 bindings/c/src/mpmc_shm.c:886-886:Closing brace of the unreachable free-queue offset guard; it has no separate execution.
 bindings/c/src/mpmc_shm.c:887-887:freeq_off (<= 2^54 + 2^32) + freeq_bytes (<= 2^31 + 384) cannot overflow uint64_t.
+bindings/c/src/mpmc_shm.c:888-888:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:889-889:The total-bytes return is unreachable because the bounded addition cannot overflow.
 bindings/c/src/mpmc_shm.c:890-890:Closing brace of the unreachable total-bytes arm; it has no separate execution.
+bindings/c/src/mpmc_shm.c:891-891:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:892-892:The bounded total (<= 2^54 + 2^32) stays below MPMC_SHM_MAX_BYTES and INT64_MAX (2^63 - 1).
+bindings/c/src/mpmc_shm.c:893-901:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:902-902:freeq_off is aligned above dataq_off + dataq_bytes, so the first extent comparison cannot be true.
 bindings/c/src/mpmc_shm.c:903-903:total_bytes ends at freeq_off + freeq_bytes, so the second extent comparison cannot be true.
 bindings/c/src/mpmc_shm.c:904-904:The final extent-consistency return is unreachable because each queue lies inside the checked total.
 bindings/c/src/mpmc_shm.c:905-905:Closing brace of the unreachable extent-consistency guard; it has no separate execution.
+bindings/c/src/mpmc_shm.c:906-1587:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:1588-1588:uid_t is 32 bits on every supported target, and every supported target is 64-bit because the 16-byte lock-free cell requires it, so geteuid() cannot exceed UINT32_MAX and the true arm of this wider-uid guard is dead.
 bindings/c/src/mpmc_shm.c:1589-1589:The wider-uid return is unreachable because geteuid() returns uid_t, which is 32 bits on every supported 64-bit target, so the value can never exceed UINT32_MAX.
 bindings/c/src/mpmc_shm.c:1590-1590:Closing brace of the unreachable wider-uid arm; it has no separate execution.
+bindings/c/src/mpmc_shm.c:1591-1715:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:1716-1716:SIZE_MAX equals UINT64_MAX on every supported target, which is 64-bit because the 16-byte lock-free cell requires it, so bytes > (uint64_t)SIZE_MAX is always false.
+bindings/c/src/mpmc_shm.c:1717-1806:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:1807-1807:With the earlier terms false, total_bytes is at least header_bytes and at most st_size, so header_bytes > st_size cannot hold; the fourth short-circuit term is dead.
+bindings/c/src/mpmc_shm.c:1808-2100:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:2101-2101:The free queue was just initialised empty with the same validated geometry, so mpmc_kernel_push cannot fail; the non-OK arm is defensive.
+bindings/c/src/mpmc_shm.c:2102-2102:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:2103-2103:The push-failure return is unreachable because the freshly initialised empty free queue always accepts the seed push.
 bindings/c/src/mpmc_shm.c:2104-2104:Closing brace of the unreachable push-failure arm; it has no separate execution.
+bindings/c/src/mpmc_shm.c:2105-2427:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:2428-2428:mpmc_shm_prefix_valid already rejected any prefix whose version differs, so this redundant guard can never take its true arm.
 bindings/c/src/mpmc_shm.c:2429-2429:mpmc_shm_prefix_valid already rejected any prefix whose prefix_bytes differs, so this redundant guard can never take its true arm.
 bindings/c/src/mpmc_shm.c:2430-2430:The version-mismatch return is unreachable because prefix_valid already rejected the prefix.
 bindings/c/src/mpmc_shm.c:2431-2431:Closing brace of the unreachable reclaim version-mismatch arm; it has no separate execution.
+bindings/c/src/mpmc_shm.c:2432-2505:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:2506-2506:mpmc_shm_prefix_valid already rejected any prefix whose version differs, so this redundant guard can never take its true arm.
 bindings/c/src/mpmc_shm.c:2507-2507:mpmc_shm_prefix_valid already rejected any prefix whose prefix_bytes differs, so this redundant guard can never take its true arm.
 bindings/c/src/mpmc_shm.c:2508-2508:The version-mismatch return is unreachable because prefix_valid already rejected the prefix.
 bindings/c/src/mpmc_shm.c:2509-2509:Closing brace of the unreachable attach version-mismatch arm; it has no separate execution.
+bindings/c/src/mpmc_shm.c:2510-2543:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:2544-2544:The anchor nonce was already compared against the prefix by prefix_identity_matches, so this redundant comparison cannot be nonzero.
 bindings/c/src/mpmc_shm.c:2545-2545:header_prefix_matches already proved header->live_nonce equals prefix->live_nonce, which prefix_identity_matches already proved equals the record nonce, so this comparison cannot be nonzero.
 bindings/c/src/mpmc_shm.c:2546-2546:header_prefix_matches already proved header->generation equals prefix->generation, so this comparison cannot be nonzero.
+bindings/c/src/mpmc_shm.c:2547-2552:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
 bindings/c/src/mpmc_shm.c:2553-2553:prefix_valid requires total_bytes <= size and header_prefix_matches requires header->total_bytes == prefix->total_bytes == layout->total_bytes, so size < layout->total_bytes cannot hold.
 bindings/c/src/mpmc_shm.c:2554-2554:The short-size return is unreachable because the authenticated total_bytes is already bounded by the mapped size and equals the layout total.
 bindings/c/src/mpmc_shm.c:2555-2555:Closing brace of the unreachable attach short-size arm; it has no separate execution.
-bindings/c/src/mpmc_shm.c:3413-3862:The public send/reserve/publish/cancel/try_recv/release/requeue hot path, the strerror table, and the MPMC_SHM_TESTING hooks are exercised directly by the core and internals suites; the only misses are the exact reviewed suppressions for unreachable defensive arms.
+bindings/c/src/mpmc_shm.c:2556-3469:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/src/mpmc_shm.c:3470-3470:The kernel pop returns only OK, EMPTY, or EXHAUSTED; try_reserve handles EMPTY and EXHAUSTED above, so the kernel_status != MPMC_KERNEL_OK edge is unreachable and only the slot-range edge is live.
+bindings/c/src/mpmc_shm.c:3471-3574:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/src/mpmc_shm.c:3575-3575:A retired handle's second identical data-queue pop can differ from the first only if a concurrent producer publishes between the two pops; the single-threaded harness has no such seam, so the non-EMPTY edge is not deterministically observable.
+bindings/c/src/mpmc_shm.c:3576-3581:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
+bindings/c/src/mpmc_shm.c:3582-3582:try_recv handles EMPTY (including the retired re-probe) and EXHAUSTED above, and the kernel pop has no other outcome, so the kernel_status != MPMC_KERNEL_OK edge is unreachable.
+bindings/c/src/mpmc_shm.c:3583-3583:The defensive CORRUPT return for a non-OK, non-EMPTY, non-EXHAUSTED pop outcome is unreachable because the kernel pop cannot return another code.
+bindings/c/src/mpmc_shm.c:3584-3584:Closing brace of the unreachable non-OK pop arm; it has no separate execution.
+bindings/c/src/mpmc_shm.c:3585-3890:Every line in this range is covered by the union of the C unit reports; declaring it keeps the whole first-party file in scope so a regression fails here.
