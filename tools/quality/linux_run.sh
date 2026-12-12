@@ -11,6 +11,15 @@
 # way its Bazel target selects its sources and defines, then runs every
 # executable case and fails on the first non-zero exit.
 #
+# The test translation units compile with the hosted compiler surface: the
+# strict warning set that bindings/c/copts.bzl enables behind
+# `--define=mpmc_strict_warnings=1`, including `-Wshadow` and `-Wundef`.  A
+# local that shadows a file-scope typedef is therefore a hard error here, as
+# it is in the hosted `C/C++ Linux x86_64 GCC 13` job.  Every tracked test
+# translation unit must appear in the case table; a new or renamed test source
+# fails the lane instead of silently escaping the warnings.  The arm64-only
+# LSE gate is the one explicitly classified exception on this amd64 lane.
+#
 # The image is pinned by the immutable multi-arch index digest and the
 # per-architecture manifest and config digests, exactly as the GCC compile
 # lane pins them.  The lane targets linux/amd64.  On an amd64 host the runtime
@@ -102,9 +111,32 @@ run_inside_container() {
   export TMPDIR="$work/tmp"
   cd "$root"
 
+  # The host enumerates the tracked test translation units and passes them
+  # through the environment; the read-only source mount carries no Git
+  # metadata, so this container cannot enumerate them itself.  An unset, empty,
+  # or whitespace-only inventory is a hard failure: the classification below
+  # must never pass by checking nothing.
+  test_inventory=${MPMC_LINUX_RUN_TEST_TUS:-}
+  if [[ -z ${test_inventory//[[:space:]]/} ]]; then
+    fail 'the tracked test-translation-unit inventory is empty'
+  fi
+  local -a tracked_test_tus=()
+  while IFS= read -r test_tu; do
+    [[ -n $test_tu ]] || continue
+    tracked_test_tus+=("$test_tu")
+  done <<<"$test_inventory"
+  if ((${#tracked_test_tus[@]} == 0)); then
+    fail 'the tracked test-translation-unit inventory is empty'
+  fi
+
+  # The strict warning set matches STRICT_COPTS in bindings/c/copts.bzl, which
+  # the hosted CI enables with --define=mpmc_strict_warnings=1.  -Wshadow and
+  # -Wundef are the ones the previous local flags missed.
   local -a c_flags=(
     -std=c11 -O2 -g
     -Wall -Wextra -Wpedantic -Werror
+    -Wshadow -Wundef -Wcast-qual -Wformat=2
+    -Wimplicit-fallthrough -Wdouble-promotion
     -pthread
     -I/src/bindings/c/include
     -I/src/bindings/c/test_support
@@ -227,11 +259,18 @@ run_inside_container() {
   # The case table mirrors the Bazel cc_test targets in bindings/c/tests.  A
   # `linked` case links only mpmc.c, `shm` links both production translation
   # units, `shm_testing` links mpmc_shm.c with the test hooks, `internals`
-  # textually includes the implementation, and `header` links nothing.
-  local name mode sources arguments extra
+  # textually includes the implementation, and `header` links nothing.  Parse
+  # it first so every source can be checked against the tracked inventory
+  # before any case runs.
+  local name mode sources arguments extra source
+  local -a case_lines=()
+  local -a case_sources=()
   while IFS='|' read -r name mode sources arguments extra; do
     [[ -n $name ]] || continue
-    run_c_case "$name" "$mode" "$sources" "$arguments" "${extra:-}"
+    case_lines+=("$name|$mode|$sources|$arguments|${extra:-}")
+    for source in $sources; do
+      case_sources+=("$source")
+    done
   done <<'EOF'
 basic|linked|bindings/c/tests/test_basic.c|
 stress|linked|bindings/c/tests/test_stress.c|2 2 200000 1024|
@@ -259,13 +298,11 @@ kernel_trace|linked|bindings/c/tests/test_kernel_trace.c|@kernel_traces|
 linked_c_no_mcx16|linked|bindings/c/tests/linked_smoke.c|
 EOF
 
-  # The LSE fail-closed test is an arm64-only Bazel target; this lane runs
-  # linux/amd64, where Bazel marks it incompatible and skips it.
-  printf 'linux_run: lse_gate: skipped (arm64-only Bazel target)\n'
-
   local -a cxx_flags=(
     -O2 -g
     -Wall -Wextra -Wpedantic -Werror
+    -Wshadow -Wundef -Wcast-qual -Wformat=2
+    -Wimplicit-fallthrough -Wdouble-promotion
     -pthread
     -I/src/bindings/c/include
     -I/src/bindings/cpp/include
@@ -298,10 +335,64 @@ EOF
     cxx_passed=$((cxx_passed + 1))
   }
 
-  run_cxx_case cpp bindings/cpp/tests/test_cpp.cpp c++17 0
-  run_cxx_case shm_cpp bindings/cpp/tests/test_shm_cpp.cpp c++17 0
-  run_cxx_case linked_cpp_no_mcx16 bindings/cpp/tests/test_cpp.cpp c++17 1
-  run_cxx_case shm_fluent_cpp bindings/cpp/tests/test_shm_fluent.cpp c++20 0
+  # The C++ cases are also part of the classified test inventory.
+  local cxx_case cxx_name cxx_source cxx_standard cxx_without_mcx16
+  local -a cxx_case_lines=()
+  for cxx_case in \
+    'cpp|bindings/cpp/tests/test_cpp.cpp|c++17|0' \
+    'shm_cpp|bindings/cpp/tests/test_shm_cpp.cpp|c++17|0' \
+    'linked_cpp_no_mcx16|bindings/cpp/tests/test_cpp.cpp|c++17|1' \
+    'shm_fluent_cpp|bindings/cpp/tests/test_shm_fluent.cpp|c++20|0'; do
+    IFS='|' read -r cxx_name cxx_source cxx_standard cxx_without_mcx16 <<<"$cxx_case"
+    cxx_case_lines+=("$cxx_case")
+    case_sources+=("$cxx_source")
+  done
+
+  # Fail closed on an unclassified test translation unit.  The arm64-only LSE
+  # gate is the one named exception on this linux/amd64 lane; a new or renamed
+  # test source must join the case table instead of silently escaping the
+  # strict warning surface.
+  local test_tu matched
+  for test_tu in "${tracked_test_tus[@]}"; do
+    matched=0
+    for source in "${case_sources[@]}"; do
+      if [[ $source == "$test_tu" ]]; then
+        matched=1
+        break
+      fi
+    done
+    if ((matched == 0)) && [[ $test_tu != bindings/c/tests/test_lse_gate.c ]]; then
+      fail "tracked test translation unit $test_tu is not classified by the linux/amd64 case table"
+    fi
+  done
+  for source in "${case_sources[@]}"; do
+    matched=0
+    for test_tu in "${tracked_test_tus[@]}"; do
+      if [[ $test_tu == "$source" ]]; then
+        matched=1
+        break
+      fi
+    done
+    if ((matched == 0)); then
+      fail "case source $source is not a tracked test translation unit"
+    fi
+  done
+
+  local case_line
+  for case_line in "${case_lines[@]}"; do
+    IFS='|' read -r name mode sources arguments extra <<<"$case_line"
+    run_c_case "$name" "$mode" "$sources" "$arguments" "$extra"
+  done
+
+  # The LSE fail-closed test is an arm64-only Bazel target; this lane runs
+  # linux/amd64, where Bazel marks it incompatible and skips it.
+  printf 'linux_run: lse_gate: skipped (arm64-only Bazel target)\n'
+
+  local cxx_line
+  for cxx_line in "${cxx_case_lines[@]}"; do
+    IFS='|' read -r cxx_name cxx_source cxx_standard cxx_without_mcx16 <<<"$cxx_line"
+    run_cxx_case "$cxx_name" "$cxx_source" "$cxx_standard" "$cxx_without_mcx16"
+  done
 
   # The fluent compile-fail target is a shell test, not a cc_test, but it is
   # the negative compilation half of the same C++ surface.
@@ -523,6 +614,17 @@ fi
 printf 'linux_run: executing C/C++ tests in gcc %s on linux/%s (uname -m=%s, index %s)\n' \
   "$version" "$target_arch" "$probe_machine" "$gcc_index_digest"
 
+# Enumerate the tracked test translation units the container must classify.
+# The read-only source mount carries no Git metadata, so the inventory is
+# computed here and passed through the environment.  A Git failure or an empty
+# list is a hard failure; the container repeats the emptiness check.
+test_tu_inventory=$(git ls-files -- 'bindings/c/tests/*.c' 'bindings/cpp/tests/*.cpp') ||
+  fail 'git ls-files failed; refusing to run an incomplete test inventory'
+if [[ -z $test_tu_inventory ]]; then
+  fail 'the tracked test-translation-unit inventory is empty'
+fi
+export MPMC_LINUX_RUN_TEST_TUS="$test_tu_inventory"
+
 # The shared-memory tests reject network, cluster, and FUSE superblocks: they
 # need a local filesystem for coherent mmap plus flock.  On a Linux host the
 # container root is ext4/overlayfs, which qualifies.  Rootless podman on macOS
@@ -534,6 +636,7 @@ printf 'linux_run: executing C/C++ tests in gcc %s on linux/%s (uname -m=%s, ind
 if ! "$runtime" run --rm --pull=never \
   --network=none --security-opt label=disable --shm-size=512m \
   --tmpfs /root:rw,exec,size=64m --tmpfs /tmp:rw,exec,size=1g \
+  --env MPMC_LINUX_RUN_TEST_TUS \
   -v "$root:/src:ro" -w /tmp \
   "$image_ref" bash /src/tools/quality/linux_run.sh --inside-container; then
   fail 'the linux/amd64 test lane failed; see the failing case above'
