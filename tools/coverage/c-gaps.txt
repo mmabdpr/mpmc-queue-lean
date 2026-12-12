@@ -28,7 +28,7 @@
 # overlap; a record for an absent or skipped path also fails.
 bindings/c/include/mpmc.h:1-239:Every line and branch in this complete file extent is covered by the union of the C unit reports; there is no suppression mechanism, so a regression fails here.
 bindings/c/include/mpmc/detail/atomics.h:1-640:Every line and branch in this complete file extent is covered by the union of the C unit reports; there is no suppression mechanism, so a regression fails here.
-bindings/c/include/mpmc/detail/impl.h:1-473:Every line and branch in this complete file extent is covered by the union of the C unit reports; there is no suppression mechanism, so a regression fails here.
+bindings/c/include/mpmc/detail/impl.h:1-475:Every line and branch in this complete file extent is covered by the union of the C unit reports; there is no suppression mechanism, so a regression fails here.
 bindings/c/include/mpmc/shm.h:1-369:Every line and branch in this complete file extent is covered by the union of the C unit reports; there is no suppression mechanism, so a regression fails here.
 bindings/c/src/mpmc.c:1-68:Every line and branch in this complete file extent is covered by the union of the C unit reports; there is no suppression mechanism, so a regression fails here.
 bindings/c/src/mpmc_shm.c:1-3864:Every line and branch in this complete file extent is covered by the union of the C unit reports; there is no suppression mechanism, so a regression fails here.
