@@ -641,6 +641,106 @@ jobs:
         if: matrix.name == 'Linux arm64 stable'
         run: tools/package_rust.sh
 
+  coverage:
+    name: Coverage (C and C++)
+    # The 100% C baseline is measured on Apple arm64.  First-party branches
+    # depend on the target architecture: the x86 CPUID/CX16 probe is compiled
+    # out on arm64 and the arm64 LSE probe is compiled out on x86, and each
+    # probe carries outcomes only its own platform can execute.  Running the
+    # gate on x86 would therefore name branches that correct code cannot
+    # reach, so the job stays on the arm64 baseline platform.
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      COVERAGE_OUT: ${{ github.workspace }}/.coverage
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Pin Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12.3'
+
+      # Coverage runs on the release that defines the measured denominator:
+      # LLVM 23 folds template instantiations into one branch region per source
+      # location, while the analysis archive (18.1.8) emits one region per
+      # instantiation.  Mixing the two makes the branch gate measure a
+      # different program.  LLVM publishes no macOS release archive, so the
+      # job installs the same release from the pinned Homebrew formula and
+      # checks the installed version instead of trusting the tap.
+      - name: Install LLVM 23.1.7
+        env:
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          source tools/quality/toolchains.env
+          formula=$COVERAGE_LLVM_MACOS_FORMULA
+          attempt=0
+          # Bounded retries for transient network failures.  `brew fetch`
+          # downloads the bottle and verifies its SHA-256 against the formula
+          # before `brew install` consumes the cached archive.
+          until brew fetch "$formula" && brew install "$formula"; do
+            attempt=$((attempt + 1))
+            if ((attempt >= 5)); then
+              printf 'coverage: %s install failed after %s attempts\n' \
+                "$formula" "$attempt" >&2
+              exit 1
+            fi
+            sleep $((attempt * 15))
+          done
+          llvm_bin="$(brew --prefix "$formula")/bin"
+          require_version "$llvm_bin/clang" "$COVERAGE_LLVM_VERSION" \
+            "$("$llvm_bin/clang" --version)"
+          require_version "$llvm_bin/clang++" "$COVERAGE_LLVM_VERSION" \
+            "$("$llvm_bin/clang++" --version)"
+          require_version "$llvm_bin/llvm-cov" "$COVERAGE_LLVM_VERSION" \
+            "$("$llvm_bin/llvm-cov" --version)"
+          require_version "$llvm_bin/llvm-profdata" "$COVERAGE_LLVM_VERSION" \
+            "$("$llvm_bin/llvm-profdata" --version)"
+          printf 'LLVM_BIN=%s\n' "$llvm_bin" >>"$GITHUB_ENV"
+
+      # Prove the thresholds fail through the real lanes before the gate runs.
+      # Dropping a threshold or the missed-item gate from tools/coverage.sh
+      # fails this step.  The fixtures write to their own artifact directory so
+      # a failed production run can never display or upload a fixture report as
+      # the product report.
+      - name: Prove the gate rejects uncovered fixtures
+        env:
+          COVERAGE_OUT: ${{ github.workspace }}/.coverage-selftest
+        run: bash tools/coverage.sh selftest
+
+      # The gate measures C and C++ from the same instrumented builds the
+      # baseline documents.  C fails closed on any suppression file, on a
+      # complete selected report below 100% lines or branches, and on a missed
+      # declared gap; C++ through the same 100% thresholds.  Both lanes exit
+      # non-zero and name the missed item.
+      - name: Run coverage gate
+        run: bash tools/coverage.sh gate
+
+      - name: Show coverage summary
+        if: always()
+        run: |
+          shopt -s nullglob
+          for report in "$COVERAGE_OUT"/c/summary.txt \
+            "$COVERAGE_OUT"/cpp/summary.txt; do
+            printf '\n== %s\n' "$report"
+            cat "$report"
+          done
+
+      - name: Upload coverage reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: |
+            ${{ github.workspace }}/.coverage/c/summary.txt
+            ${{ github.workspace }}/.coverage/c/summary.json
+            ${{ github.workspace }}/.coverage/cpp/summary.txt
+            ${{ github.workspace }}/.coverage/cpp/summary.json
+          if-no-files-found: error
+          retention-days: 7
+
   rust-coverage:
     name: Rust branch coverage
     runs-on: ubuntu-24.04

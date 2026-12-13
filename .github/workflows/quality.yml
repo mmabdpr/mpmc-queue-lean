@@ -33,6 +33,13 @@ jobs:
     name: Quality (source and config, ${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    env:
+      # The 100% coverage denominator is only reproducible on the Apple arm64
+      # baseline, and the source matrix does not install LLVM 23.1.7.  Delegate
+      # the measured lanes explicitly to the required Coverage (C and C++) and
+      # Rust branch coverage jobs; tools/quality.sh still runs the
+      # toolchain-independent suppression policy and shell dispositions here.
+      QUALITY_COVERAGE_DELEGATED: '1'
     strategy:
       fail-fast: false
       matrix:

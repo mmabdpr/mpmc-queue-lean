@@ -45,6 +45,8 @@ tools/quality/install_tools.sh  # once
 tools/quality.sh
 tools/clang_format.sh
 python3 tools/clang_tidy.py
+tools/coverage.sh gate          # C and C++ at 100% lines and branches
+tools/coverage.sh selftest      # proves the gate rejects uncovered fixtures
 ```
 
 ### Python tools and golden hashes
@@ -126,6 +128,64 @@ bazel-bin/bench/large_compare/large_compare run \
   hash-locked Python requirements with `--require-hashes`.
 - The same script audits every tracked `Cargo.lock` with pinned `cargo-audit`
   0.23.0 and runs the pinned REUSE 6.3.0 licence lint.
+
+### Coverage
+
+- The `CI` job `Coverage (C and C++)` runs on `macos-15` arm64, the platform
+  the 100% C baseline was measured on. First-party feature probes compile out
+  different branch outcomes on x86 and arm64, so the job must not move to an
+  x86 runner. It installs LLVM 23.1.7, runs `tools/coverage.sh selftest` and
+  then `tools/coverage.sh gate`, and fails below 100.0% for C and C++ in-scope
+  lines or branches and while `tools/coverage/suppressions.txt` exists.
+- Upstream LLVM publishes no macOS release archive for 23.1.7, so the job
+  installs the same release from the pinned Homebrew formula
+  (`COVERAGE_LLVM_MACOS_FORMULA` in `tools/quality/toolchains.env`). It
+  retries the fetch and install, lets Homebrew verify the bottle checksum, and
+  then checks the installed `clang`, `llvm-cov`, and `llvm-profdata` versions;
+  a formula bump fails the job instead of silently measuring another release.
+- To run the gate locally, install the pinned release first:
+
+  ```sh
+  brew install llvm@23                                    # macOS
+  export LLVM_BIN="$(brew --prefix llvm@23)/bin"
+  ```
+
+  On Linux, download `LLVM-23.1.7-Linux-X64.tar.zst` from the `llvmorg-23.1.7`
+  release, verify `COVERAGE_LLVM_LINUX_X64_SHA256` from
+  `tools/quality/toolchains.env`, unpack it, and set `LLVM_BIN` to its `bin`
+  directory.
+
+- `tools/quality.sh` runs the same selftest and gate as a required local
+  check, then the Rust branch lane (`tools/coverage/rust_branch.sh`), and the
+  pinned LLVM 23 release is its default local prerequisite: install it with
+  the recipe above before running the full gate. It resolves the pinned
+  release and requires `clang`, `clang++`, `llvm-cov`, and `llvm-profdata` to
+  report the exact release, refusing any other major or patch version. When
+  the pinned toolchain is missing, the full local run fails closed with a
+  named diagnostic that coverage did not run instead of passing with the gate
+  skipped. `COVERAGE_ALLOW_SKIP=1` is the only opt-out, for a host that
+  genuinely cannot install the pinned release; it keeps a loud, named skip in
+  the final summary, and the hosted `Coverage (C and C++)` job and the
+  `Rust branch coverage` job still enforce the gates.
+- `tools/coverage.sh selftest` drives the real C and C++ lanes against an
+  uncovered-line fixture, an uncovered-branch fixture, and a fully covered
+  control, so removing a threshold or the missed-item gate fails the selftest.
+  It also proves the complete C report fails on a miss outside every declared
+  gap range. CI runs the selftest with a separate `COVERAGE_OUT` so a failed
+  production run never publishes a fixture report.
+- The C lane enforces 100.00% lines and branches on the complete selected
+  first-party report, with no suppression records; the only excluded C path is
+  the generated `kernel.inc`. The declared `c-gaps.txt` ranges add named
+  `file:line:kind` diagnostics. C++ is 100.00% lines and branches.
+- The hosted `Quality` source jobs set `QUALITY_COVERAGE_DELEGATED=1`: the
+  source checks and the toolchain-independent suppression policy still run
+  there, while the measured 100% coverage runs in the dedicated
+  `Coverage (C and C++)` and `Rust branch coverage` jobs.
+- `CI` job `Rust branch coverage` enforces 100% lines and branches through
+  `tools/coverage/rust_branch.sh`.
+- C#, Python, Lean, and shell rows in
+  [Coverage baseline](docs/operations/coverage.md) are measured baselines or
+  reviewed policy, not 100% gates; the page states each disposition.
 
 ### C# and NuGet audit
 

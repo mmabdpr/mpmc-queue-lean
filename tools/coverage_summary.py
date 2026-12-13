@@ -485,11 +485,14 @@ def threshold_errors(
     min_branches: float,
     *,
     require_data: bool,
+    require_branches: bool = False,
 ) -> list[str]:
     """Return every threshold or data-presence violation."""
     errors = []
     if require_data and overall.lines_total == 0:
         errors.append("no measured lines")
+    if require_branches and overall.branches_total == 0:
+        errors.append("no measured branches")
     if overall.lines_total and overall.line_percent() < min_lines:
         errors.append(
             f"line coverage {overall.line_percent():.2f}% < {min_lines:.2f}%",
@@ -563,6 +566,7 @@ def _threshold_from_args(arguments: argparse.Namespace) -> int:
         arguments.min_lines,
         arguments.min_branches,
         require_data=arguments.require_data,
+        require_branches=arguments.require_branches,
     )
     for error in errors:
         sys.stderr.write(f"coverage_summary: {error}\n")
@@ -1060,6 +1064,45 @@ def _assert_cli_paths(root: Path) -> None:
         message="cli require-data did not fail",
     )
 
+    lines_only = root / "lines-only.info"
+    lines_only.write_text(
+        f"SF:{root}/bindings/c/src/widget.c\nDA:1,1\nDA:2,1\nend_of_record\n",
+        encoding="utf-8",
+    )
+    code, _, stderr = _run_main(
+        [
+            "--root",
+            str(root),
+            "--lcov",
+            str(lines_only),
+            "--min-lines",
+            "100",
+            "--min-branches",
+            "100",
+            "--require-branches",
+        ],
+    )
+    _require(
+        condition=code == 1 and "no measured branches" in stderr,
+        message="cli require-branches did not fail",
+    )
+    code, _, stderr = _run_main(
+        [
+            "--root",
+            str(root),
+            "--lcov",
+            str(lines_only),
+            "--min-lines",
+            "100",
+            "--min-branches",
+            "100",
+        ],
+    )
+    _require(
+        condition=code == 0,
+        message=f"cli without require-branches rejected ok data: {stderr}",
+    )
+
     bad_generated = root / "bad-generated.txt"
     bad_generated.write_text(
         "bindings/c/include/mpmc/detail/*.inc:generated\n",
@@ -1288,6 +1331,24 @@ def _selftest() -> int:
         if threshold_errors(overall, 50.0, 50.0, require_data=True):
             message = "coverage_summary selftest: threshold rejected ok data"
             raise SystemExit(message)
+        if threshold_errors(
+            Summary(2, 2, 0, 0),
+            100.0,
+            100.0,
+            require_data=True,
+            require_branches=True,
+        ) != ["no measured branches"]:
+            message = "coverage_summary selftest: missing branches were not rejected"
+            raise SystemExit(message)
+        if threshold_errors(
+            Summary(2, 2, 1, 1),
+            100.0,
+            100.0,
+            require_data=True,
+            require_branches=True,
+        ):
+            message = "coverage_summary selftest: branch requirement rejected ok data"
+            raise SystemExit(message)
         cobertura = root / "selftest.xml"
         cobertura.write_text(
             (
@@ -1344,6 +1405,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--min-lines", type=float, default=0.0)
     parser.add_argument("--min-branches", type=float, default=0.0)
     parser.add_argument("--require-data", action="store_true")
+    parser.add_argument(
+        "--require-branches",
+        action="store_true",
+        help="fail when the selected reports contain no branch data",
+    )
     parser.add_argument("--json")
     parser.add_argument("--text")
     return parser

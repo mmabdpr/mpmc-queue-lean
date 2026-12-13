@@ -5,8 +5,9 @@
 /*
  * Branch-only coverage fixture.  Every line executes, but the short-circuit
  * operand is never evaluated for a zero value, so a branch threshold must fail
- * even though the line threshold passes.
+ * even though the line threshold passes.  main has no conditional of its own,
+ * so the only missed branch is the short-circuit in nonzero.
  */
 int nonzero(int value) { return value != 0 && value > -1; }
 
-int main(void) { return nonzero(1) == 1 ? 0 : 1; }
+int main(void) { return nonzero(1) - 1; }
