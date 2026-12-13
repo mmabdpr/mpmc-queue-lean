@@ -17,6 +17,7 @@ python_bin=${PYTHON:-python3}
 summary_tool="$root/tools/coverage_summary.py"
 missed_gate="$root/tools/coverage_missed_gate.py"
 c_gaps="$root/tools/coverage/c-gaps.txt"
+cpp_gaps="$root/tools/coverage/cpp-gaps.txt"
 generated_policy="$root/tools/coverage/generated.txt"
 toolchains="$root/tools/quality/toolchains.env"
 
@@ -499,15 +500,43 @@ cpp_case() {
   export_profile cpp "$name" "$binary"
 }
 
+# The single fail-closed enforcement path for every C++ report set.  The
+# complete selected report must reach 100.0% lines and branches, and every
+# declared gap range is then checked for a named missed item.  The product lane
+# and the selftest fixtures both call this exact function, so deleting either
+# check cannot leave the other path green.
+enforce_cpp_report() {
+  local cpp_root=$1
+  local cpp_include=$2
+  local cpp_gap_set=$3
+  shift 3
+  local lcovs=("$@")
+  local summary_status=0
+  "$python_bin" "$summary_tool" --label cpp --root "$cpp_root" \
+    --lcov "${lcovs[@]}" --include "$cpp_include" \
+    --require-data --require-branches --min-lines 100 --min-branches 100 \
+    --json "$out/cpp/summary.json" --text "$out/cpp/summary.txt" ||
+    summary_status=$?
+  local gap_status=0
+  "$python_bin" "$missed_gate" --root "$cpp_root" --label cpp-gaps \
+    --language C++ --first-party-prefix bindings/cpp/include/ \
+    --lcov "${lcovs[@]}" --gap-set "$cpp_gap_set" || gap_status=$?
+  if ((summary_status != 0 || gap_status != 0)); then
+    return 1
+  fi
+}
+
 run_cpp() {
   resolve_llvm
   clean_dir cpp
   local cpp_root=$root
   local cpp_include='^bindings/cpp/include/'
+  local cpp_gap_set=$cpp_gaps
   local selftest_source=
   if ((selftest_active)); then
     cpp_root=${COVERAGE_SELFTEST_CPP_ROOT:-$cpp_root}
     cpp_include=${COVERAGE_SELFTEST_CPP_INCLUDE:-$cpp_include}
+    cpp_gap_set=${COVERAGE_SELFTEST_CPP_GAP_SET:-$cpp_gap_set}
     selftest_source=${COVERAGE_SELFTEST_CPP_SOURCE:-}
   fi
   if [[ -n $selftest_source ]]; then
@@ -518,16 +547,14 @@ run_cpp() {
     cpp_case shm_fluent_cpp fluent bindings/cpp/tests/test_shm_fluent.cpp
   fi
   local lcovs=("$out/cpp/lcov"/*.info)
-  "$python_bin" "$summary_tool" --label cpp --root "$cpp_root" \
-    --lcov "${lcovs[@]}" --include "$cpp_include" \
-    --require-data --require-branches --min-lines 100 --min-branches 100 \
-    --json "$out/cpp/summary.json" --text "$out/cpp/summary.txt"
+  enforce_cpp_report "$cpp_root" "$cpp_include" "$cpp_gap_set" "${lcovs[@]}"
 }
 
 # The merge gate: C fails through the fail-closed suppression check, the 100%
 # complete-report threshold, and the declared-gap missed diagnostics in run_c;
-# C++ fails through the 100% line and branch thresholds in run_cpp.  Both lanes
-# exit non-zero and name the missed file:line before this function returns.
+# C++ fails through the same 100% thresholds and its declared-gap missed
+# diagnostics in run_cpp.  Both lanes exit non-zero and name the missed
+# file:line before this function returns.
 run_gate() {
   local gate_root=$root
   if ((selftest_active)); then
@@ -806,10 +833,12 @@ selftest_c() {
 selftest_cpp() {
   local name=$1
   local cpp_root=$2
+  local dir=$3
   (
     COVERAGE_SELFTEST_CPP_ROOT="$cpp_root" \
-      COVERAGE_SELFTEST_CPP_SOURCE="$cpp_root/bindings/cpp/$name.cpp" \
+      COVERAGE_SELFTEST_CPP_SOURCE="$cpp_root/bindings/cpp/include/$name.cpp" \
       COVERAGE_SELFTEST_CPP_INCLUDE='^bindings/cpp/' \
+      COVERAGE_SELFTEST_CPP_GAP_SET="$dir/cpp-$name-gaps.txt" \
       run_cpp
   )
 }
@@ -823,16 +852,18 @@ selftest() {
   local dir="$out/selftest"
   local c_root="$dir/c"
   local cpp_root="$dir/cpp"
-  mkdir -p "$c_root/bindings/c/src" "$cpp_root/bindings/cpp"
+  mkdir -p "$c_root/bindings/c/src" "$cpp_root/bindings/cpp/include"
   : >"$dir/empty-generated.txt"
   local name
   for name in partial full branch; do
     cp "$root/tools/coverage/selftest/$name.c.txt" \
       "$c_root/bindings/c/src/$name.c"
     cp "$root/tools/coverage/selftest/$name.c.txt" \
-      "$cpp_root/bindings/cpp/$name.cpp"
+      "$cpp_root/bindings/cpp/include/$name.cpp"
     printf 'bindings/c/src/%s.c:1-9999:selftest fixture\n' "$name" \
       >"$dir/c-$name-gaps.txt"
+    printf 'bindings/cpp/include/%s.cpp:1-9999:selftest fixture\n' "$name" \
+      >"$dir/cpp-$name-gaps.txt"
   done
   # The negative fixtures must fail through the real lane code, so dropping a
   # threshold or a missed-item gate from run_c/run_cpp fails this selftest.
@@ -854,7 +885,7 @@ selftest() {
     fi
     log "selftest: the uncovered $name C fixture failed the C lane with exit $lane_status and named :$kind"
     lane_status=0
-    lane_stderr=$(selftest_cpp "$name" "$cpp_root" 2>&1 >/dev/null) ||
+    lane_stderr=$(selftest_cpp "$name" "$cpp_root" "$dir" 2>&1 >/dev/null) ||
       lane_status=$?
     if ((lane_status == 0)); then
       die "selftest: the uncovered $name C++ fixture passed the C++ lane"
@@ -863,7 +894,11 @@ selftest() {
       printf '%s\n' "$lane_stderr" >&2
       die "selftest: the $name C++ fixture failed without naming $kind coverage"
     fi
-    log "selftest: the uncovered $name C++ fixture failed the C++ lane with exit $lane_status and named $kind coverage"
+    if [[ $lane_stderr != *"bindings/cpp/include/$name.cpp:"*":$kind"* ]]; then
+      printf '%s\n' "$lane_stderr" >&2
+      die "selftest: the $name C++ fixture failed without naming :$kind"
+    fi
+    log "selftest: the uncovered $name C++ fixture failed the C++ lane with exit $lane_status and named :$kind"
   done
   # The complete selected report must fail even when the missed line sits
   # outside every declared gap range.  This is the regression guard for a
@@ -888,10 +923,32 @@ selftest() {
     die "selftest: the outside-gap C fixture failed without naming line coverage"
   fi
   log "selftest: the complete C report rejected a miss outside the declared gap set with exit $outside_gap_status"
+  # The same guard applies to the C++ report: a narrowed cpp-gaps.txt cannot
+  # hide a lowered total because the complete selected report still applies
+  # the 100% thresholds.
+  local cpp_outside_gap_status=0
+  local cpp_outside_gap_stderr=
+  printf 'bindings/cpp/include/partial.cpp:1-6:covered prologue only\n' \
+    >"$dir/cpp-outside-gap-gaps.txt"
+  cpp_outside_gap_stderr=$(
+    COVERAGE_SELFTEST_CPP_ROOT="$cpp_root" \
+      COVERAGE_SELFTEST_CPP_SOURCE="$cpp_root/bindings/cpp/include/partial.cpp" \
+      COVERAGE_SELFTEST_CPP_INCLUDE='^bindings/cpp/' \
+      COVERAGE_SELFTEST_CPP_GAP_SET="$dir/cpp-outside-gap-gaps.txt" \
+      run_cpp 2>&1 >/dev/null
+  ) || cpp_outside_gap_status=$?
+  if ((cpp_outside_gap_status == 0)); then
+    die "selftest: an uncovered C++ line outside the declared gap set passed the C++ lane"
+  fi
+  if [[ $cpp_outside_gap_stderr != *"line coverage"* ]]; then
+    printf '%s\n' "$cpp_outside_gap_stderr" >&2
+    die "selftest: the outside-gap C++ fixture failed without naming line coverage"
+  fi
+  log "selftest: the complete C++ report rejected a miss outside the declared gap set with exit $cpp_outside_gap_status"
   # The fully covered control fixture must pass both lanes unchanged.
   selftest_c full "$c_root" "$dir" ||
     die "selftest: the fully covered C fixture failed the C lane"
-  selftest_cpp full "$cpp_root" ||
+  selftest_cpp full "$cpp_root" "$dir" ||
     die "selftest: the fully covered C++ fixture failed the C++ lane"
   log "selftest: the fully covered fixtures passed both lanes"
   # R-0020: the gate must fail closed while a suppression file exists.  Drive

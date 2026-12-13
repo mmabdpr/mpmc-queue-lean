@@ -306,8 +306,8 @@ def summarize(records: dict[str, FileCoverage]) -> Summary:
     return Summary(lines_covered, lines_total, branches_covered, branches_total)
 
 
-def _is_exact_first_party_c_path(raw: str) -> bool:
-    """Return whether the path is an exact first-party C source path."""
+def _is_exact_first_party_path(raw: str, prefixes: tuple[str, ...]) -> bool:
+    """Return whether the path is an exact first-party source path."""
     if (
         not raw
         or raw.startswith("-")
@@ -318,12 +318,16 @@ def _is_exact_first_party_c_path(raw: str) -> bool:
     candidate = Path(raw)
     if candidate.is_absolute() or ".." in candidate.parts:
         return False
-    return candidate.as_posix() == raw and raw.startswith(_FIRST_PARTY_C_PREFIXES)
+    return candidate.as_posix() == raw and raw.startswith(prefixes)
 
 
-def _first_party_c_path(raw: str, root: Path) -> str | None:
+def _first_party_path(
+    raw: str,
+    root: Path,
+    prefixes: tuple[str, ...],
+) -> str | None:
     """Return the exact repository-relative path, or None when invalid."""
-    if not _is_exact_first_party_c_path(raw):
+    if not _is_exact_first_party_path(raw, prefixes):
         return None
     resolved = (root / Path(raw)).resolve()
     if not resolved.is_file():
@@ -333,6 +337,16 @@ def _first_party_c_path(raw: str, root: Path) -> str | None:
     except ValueError:
         return None
     return raw
+
+
+def _is_exact_first_party_c_path(raw: str) -> bool:
+    """Return whether the path is an exact first-party C source path."""
+    return _is_exact_first_party_path(raw, _FIRST_PARTY_C_PREFIXES)
+
+
+def _first_party_c_path(raw: str, root: Path) -> str | None:
+    """Return the exact repository-relative C path, or None when invalid."""
+    return _first_party_path(raw, root, _FIRST_PARTY_C_PREFIXES)
 
 
 def _parse_generated(
@@ -745,6 +759,28 @@ def _assert_path_edges(root: Path) -> None:
     _require(
         condition=_first_party_c_path("bindings/c/src/escape.c", root) is None,
         message="symlink escape was accepted as a first-party path",
+    )
+    cpp_header = root / "bindings/cpp/include/mpmc/widget.hpp"
+    cpp_header.parent.mkdir(parents=True, exist_ok=True)
+    cpp_header.write_text("", encoding="utf-8")
+    cpp_prefixes = ("bindings/cpp/include/",)
+    _require(
+        condition=_first_party_path(
+            "bindings/cpp/include/mpmc/widget.hpp",
+            root,
+            cpp_prefixes,
+        )
+        == "bindings/cpp/include/mpmc/widget.hpp",
+        message="exact C++ first-party path was rejected",
+    )
+    _require(
+        condition=_first_party_path(
+            "bindings/c/src/widget.c",
+            root,
+            cpp_prefixes,
+        )
+        is None,
+        message="C first-party path was accepted under C++ prefixes",
     )
 
 

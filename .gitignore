@@ -58,3 +58,4 @@ bazel-*
 
 # Coverage artifacts.
 /.coverage/
+/.coverage-selftest/

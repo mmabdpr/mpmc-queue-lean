@@ -1821,7 +1821,8 @@ The `CI` job `Coverage (C and C++)` runs the coverage selftest with its own
 the platform the baseline was measured on. It installs the pinned LLVM 23.1.7
 release from `COVERAGE_LLVM_MACOS_FORMULA` and verifies the installed version.
 The C gate applies the 100% threshold to the complete selected report and still
-prints the declared `c-gaps.txt` `file:line:kind` diagnostics. The `CI` job
+prints the declared `c-gaps.txt` `file:line:kind` diagnostics; the C++ gate
+does the same with `cpp-gaps.txt`. The `CI` job
 `Rust branch coverage` runs `tools/coverage/rust_branch.sh`.
 
 The hosted `Quality (source and config, ...)` jobs set

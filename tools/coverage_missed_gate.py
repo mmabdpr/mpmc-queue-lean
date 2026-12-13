@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: CPAL-1.0
 """Fail when a declared in-scope range has a missed item.
 
-The C coverage lane measures the whole first-party tree, but only an explicit
+The C and C++ coverage lanes measure first-party trees, but only an explicit
 checked-in subset is claimed complete.  This gate reads that gap set, reuses
 the exact lcov accounting in ``coverage_summary.py`` (branch key
 ``(line, block, branch)``, maximum hits over every report, and ``BRDA:...,-``
@@ -30,16 +30,27 @@ if TYPE_CHECKING:
 
 _GAP_FIELDS = 3
 _DECIMAL_LINE = re.compile(r"[1-9][0-9]*")
+_DEFAULT_LABEL = "c-gaps"
+_DEFAULT_FIRST_PARTY_PREFIXES = ("bindings/c/include/", "bindings/c/src/")
 
 
 @dataclass(frozen=True)
 class GapRange:
-    """One explicitly declared in-scope range of a first-party C source."""
+    """One explicitly declared in-scope range of a first-party source."""
 
     path: str
     start: int
     end: int
     reason: str
+
+
+@dataclass(frozen=True)
+class GapPolicy:
+    """Declared gap-set file and the path policy it is validated against."""
+
+    path: Path
+    prefixes: tuple[str, ...]
+    language: str
 
 
 @dataclass(frozen=True, order=True)
@@ -72,49 +83,56 @@ def _parse_range(raw_range: str) -> tuple[int, int] | None:
 
 def _parse_gap_record(
     text: str,
-    policy: Path,
     number: int,
     root: Path,
+    policy: GapPolicy,
 ) -> tuple[GapRange | None, list[str]]:
     errors: list[str] = []
     fields = text.split(":", maxsplit=_GAP_FIELDS - 1)
     if len(fields) != _GAP_FIELDS:
-        return None, [f"{policy}:{number}: expected path:start-end:reason"]
+        return None, [f"{policy.path}:{number}: expected path:start-end:reason"]
     raw_path, raw_range, raw_reason = fields
     reason = raw_reason.strip()
     range_lines = _parse_range(raw_range)
     if (
-        coverage_summary._first_party_c_path(  # noqa: SLF001 - reuse the exact path policy
+        coverage_summary._first_party_path(  # noqa: SLF001 - reuse the exact path policy
             raw_path,
             root,
+            policy.prefixes,
         )
         is None
     ):
         errors.append(
-            f"{policy}:{number}: {raw_path!r} is not an existing exact "
-            "first-party C source or header path",
+            f"{policy.path}:{number}: {raw_path!r} is not an existing exact "
+            f"first-party {policy.language} source or header path",
         )
     if range_lines is None:
         errors.append(
-            f"{policy}:{number}: {raw_range!r} is not one start-end range of "
-            "positive decimal lines",
+            f"{policy.path}:{number}: {raw_range!r} is not one start-end range "
+            "of positive decimal lines",
         )
     if not reason:
-        errors.append(f"{policy}:{number}: a non-empty reason is required")
+        errors.append(f"{policy.path}:{number}: a non-empty reason is required")
     if errors or range_lines is None:
         return None, errors
     return GapRange(raw_path, range_lines[0], range_lines[1], reason), errors
 
 
-def parse_gaps(path: Path, root: Path) -> tuple[list[GapRange], list[str]]:
+def parse_gaps(
+    path: Path,
+    root: Path,
+    prefixes: tuple[str, ...] = _DEFAULT_FIRST_PARTY_PREFIXES,
+    language: str = "C",
+) -> tuple[list[GapRange], list[str]]:
     """Parse and validate the checked-in ``path:start-end:reason`` gap set."""
     gaps: list[GapRange] = []
     errors: list[str] = []
+    policy = GapPolicy(path, prefixes, language)
     for number, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         text = raw.strip()
         if not text or text.startswith("#"):
             continue
-        gap, record_errors = _parse_gap_record(text, path, number, root)
+        gap, record_errors = _parse_gap_record(text, number, root, policy)
         errors.extend(record_errors)
         if gap is None:
             continue
@@ -162,9 +180,13 @@ def find_misses(
     return sorted(misses), errors
 
 
-def _report(misses: Sequence[Miss], errors: Sequence[str]) -> int:
+def _report(
+    misses: Sequence[Miss],
+    errors: Sequence[str],
+    label: str = _DEFAULT_LABEL,
+) -> int:
     for error in errors:
-        sys.stderr.write(f"coverage: c-gaps: {error}\n")
+        sys.stderr.write(f"coverage: {label}: {error}\n")
     for miss in misses:
         detail = (
             f" (block {miss.block} branch {miss.branch})"
@@ -172,11 +194,11 @@ def _report(misses: Sequence[Miss], errors: Sequence[str]) -> int:
             else ""
         )
         sys.stderr.write(
-            f"coverage: c-gaps: {miss.path}:{miss.line}:{miss.kind}{detail} "
+            f"coverage: {label}: {miss.path}:{miss.line}:{miss.kind}{detail} "
             "is a missed item in a declared in-scope range\n",
         )
         sys.stderr.write(
-            "coverage: c-gaps: fix: cover it; coverage suppressions are "
+            f"coverage: {label}: fix: cover it; coverage suppressions are "
             "not permitted\n",
         )
     return 1 if misses or errors else 0
@@ -188,6 +210,22 @@ def _parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--root", default=".")
     parser.add_argument("--lcov", action="extend", nargs="+", default=[])
     parser.add_argument("--gap-set")
+    parser.add_argument("--label", default=_DEFAULT_LABEL)
+    parser.add_argument(
+        "--first-party-prefix",
+        action="append",
+        dest="first_party_prefixes",
+        help=(
+            "exact repository-relative prefix a declared path must start with; "
+            "repeat for multiple prefixes (default: the first-party C prefixes)"
+        ),
+    )
+    parser.add_argument(
+        "--language",
+        default="C",
+        choices=("C", "C++"),
+        help="language named in a rejected declared path diagnostic",
+    )
     return parser.parse_args(argv)
 
 
@@ -246,6 +284,7 @@ def _assert_gap_parser(root: Path) -> None:
     )
     cases = (
         ("bindings/c/src/*.c:1-1:glob\n", "exact first-party C"),
+        ("bindings/cpp/include/mpmc/widget.hpp:1-1:cpp\n", "exact first-party C"),
         ("bindings/c/src/widget.c:3-2:reversed\n", "start-end range"),
         ("bindings/c/src/widget.c:0-1:zero\n", "start-end range"),
         ("bindings/c/src/widget.c:1-1:\n", "non-empty reason"),
@@ -261,6 +300,45 @@ def _assert_gap_parser(root: Path) -> None:
         _require(
             condition=any(expected in error for error in errors),
             message=f"invalid gap set was accepted: {text!r}",
+        )
+
+
+def _assert_cpp_gap_parser(root: Path) -> None:
+    header = root / "bindings/cpp/include/mpmc/widget.hpp"
+    header.parent.mkdir(parents=True, exist_ok=True)
+    header.write_text("", encoding="utf-8")
+    policy = root / "cpp-gaps.txt"
+    policy.write_text(
+        "bindings/cpp/include/mpmc/widget.hpp:1-3:measured range\n"
+        "bindings/cpp/include/mpmc/widget.hpp:4-4:one line\n",
+        encoding="utf-8",
+    )
+    gaps, errors = parse_gaps(
+        policy,
+        root,
+        prefixes=("bindings/cpp/include/",),
+        language="C++",
+    )
+    _require(condition=not errors, message=f"valid C++ gap set rejected: {errors}")
+    _require(
+        condition=[(gap.start, gap.end) for gap in gaps] == [(1, 3), (4, 4)],
+        message="valid C++ gap set did not parse both ranges",
+    )
+    cases = (
+        ("bindings/c/src/widget.c:1-1:c\n", "first-party C++"),
+        ("bindings/cpp/include/*.hpp:1-1:glob\n", "exact first-party C++"),
+    )
+    for text, expected in cases:
+        policy.write_text(text, encoding="utf-8")
+        _, errors = parse_gaps(
+            policy,
+            root,
+            prefixes=("bindings/cpp/include/",),
+            language="C++",
+        )
+        _require(
+            condition=any(expected in error for error in errors),
+            message=f"invalid C++ gap set was accepted: {text!r}",
         )
 
 
@@ -293,6 +371,7 @@ def _selftest() -> int:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         _assert_gap_parser(root)
+        _assert_cpp_gap_parser(root)
         _assert_find_misses(root)
     sys.stdout.write("coverage_missed_gate selftest: ok\n")
     return 0
@@ -315,11 +394,19 @@ def main(argv: Sequence[str]) -> int:
             records,
             coverage_summary.parse_lcov(Path(path), root),
         )
-    gaps, gap_errors = parse_gaps(Path(arguments.gap_set), root)
+    prefixes = tuple(
+        arguments.first_party_prefixes or _DEFAULT_FIRST_PARTY_PREFIXES,
+    )
+    gaps, gap_errors = parse_gaps(
+        Path(arguments.gap_set),
+        root,
+        prefixes=prefixes,
+        language=arguments.language,
+    )
     if gap_errors:
-        return _report([], gap_errors)
+        return _report([], gap_errors, arguments.label)
     misses, data_errors = find_misses(records, gaps)
-    return _report(misses, data_errors)
+    return _report(misses, data_errors, arguments.label)
 
 
 if __name__ == "__main__":
