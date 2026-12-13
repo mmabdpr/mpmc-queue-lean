@@ -170,13 +170,15 @@ bazel-bin/bench/large_compare/large_compare run \
 - `tools/coverage.sh selftest` drives the real C and C++ lanes against an
   uncovered-line fixture, an uncovered-branch fixture, and a fully covered
   control, so removing a threshold or the missed-item gate fails the selftest.
-  It also proves the complete C report fails on a miss outside every declared
-  gap range. CI runs the selftest with a separate `COVERAGE_OUT` so a failed
-  production run never publishes a fixture report.
+  It also proves the complete C and C++ reports fail on a miss outside every
+  declared gap range. CI runs the selftest with a separate `COVERAGE_OUT` so a
+  failed production run never publishes a fixture report.
 - The C lane enforces 100.00% lines and branches on the complete selected
   first-party report, with no suppression records; the only excluded C path is
   the generated `kernel.inc`. The declared `c-gaps.txt` ranges add named
-  `file:line:kind` diagnostics. C++ is 100.00% lines and branches.
+  `file:line:kind` diagnostics. The C++ lane applies the same 100.00% line and
+  branch thresholds to `bindings/cpp/include`, and the declared
+  `cpp-gaps.txt` ranges add named diagnostics there too.
 - The hosted `Quality` source jobs set `QUALITY_COVERAGE_DELEGATED=1`: the
   source checks and the toolchain-independent suppression policy still run
   there, while the measured 100% coverage runs in the dedicated

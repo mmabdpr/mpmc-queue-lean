@@ -35,8 +35,8 @@ tools/coverage.sh gate
 The gate measures C and C++ from the complete selected first-party report and
 exits non-zero when either total is below 100.0% lines or branches, when a
 declared gap range has a missed item, or when `tools/coverage/suppressions.txt`
-exists. The C diagnostics name the exact `file:line:kind`, while the report
-threshold covers any miss outside a declared range.
+exists. Both lanes print the declared `file:line:kind` diagnostics, while the
+report threshold covers any miss outside a declared range.
 
 The `CI` job `Coverage (C and C++)` runs on `macos-15` arm64 — the platform the
 100% C baseline was measured on — installs the pinned LLVM 23.1.7 release, and
@@ -74,16 +74,17 @@ tools/coverage.sh selftest
 
 The selftest drives the real `run_c` and `run_cpp` lanes against an
 uncovered-line fixture, an uncovered-branch fixture, and a fully covered
-control. The negative fixtures must fail with a diagnostic that names the
-missed kind (`:line` for C, `line coverage` for C++; `:branch` for C,
-`branch coverage` for C++). Removing a threshold or the missed-item gate
-therefore fails the selftest instead of leaving a fixture-only test green.
+control. The negative fixtures must fail with a `file:line:kind` diagnostic
+(`:line` or `:branch`) and with the aggregate `line coverage` or
+`branch coverage` threshold message. Removing a threshold or a missed-item
+gate therefore fails the selftest instead of leaving a fixture-only test
+green.
 
 The suppression case drives `run_gate` itself with a temporary root, so a
 removed or reordered fail-closed check in the gate also fails the selftest.
-The selftest also drives the complete-report threshold with a declared gap set
-that excludes the missed line, so a lowered total fails even when no range
-names it.
+The selftest also drives the complete-report threshold for both C and C++ with
+a declared gap set that excludes the missed line, so a lowered total fails
+even when no range names it.
 
 The `COVERAGE_SELFTEST_*` overrides are read only by the selftest command, so a
 leaked variable cannot make `gate` measure the fixtures. CI runs the selftest
@@ -199,6 +200,23 @@ The current gap set declares the complete extent of all six measured
 first-party C files: `mpmc.h`, `detail/atomics.h`, `detail/impl.h`, `shm.h`,
 `src/mpmc.c`, and `src/mpmc_shm.c`. Any new miss anywhere in those files fails
 the lane, so the generated `kernel.inc` is the only measured-path exclusion.
+
+### Declared C++ gap set
+
+`tools/coverage/cpp-gaps.txt` declares the complete extent of every measured
+first-party C++ header in the same `path:start-end:reason` format.
+`tools/coverage.sh cpp` enforces 100.0% lines and branches on the complete
+selected report with `coverage_summary.py`, then runs
+`tools/coverage_missed_gate.py` with the `bindings/cpp/include/` path prefix
+and the `cpp-gaps` label over every report in `.coverage/cpp/lcov`. A miss
+inside a declared range fails both checks and names its exact
+`file:line:kind`; a miss outside every range still fails the 100% report
+threshold. There is no suppression input and no exclusion.
+
+The current gap set declares the complete extent of both measured first-party
+C++ files: `mpmc/shm.hpp` and `mpmc/shm_fluent.hpp`. A new header under
+`bindings/cpp/include` remains measured by the 100% report threshold, so it
+cannot lower the lane total without failing.
 
 ### Generated code
 
@@ -525,12 +543,13 @@ different patch of the same major—measures a different branch denominator.
   `tools/coverage/suppressions.txt` exists, and every missed line or branch
   must be deleted or covered by a real test.
 - The C and C++ lanes are merge gates: `tools/coverage.sh gate` enforces
-  100.0% lines and branches on the complete selected C report, runs the
-  declared-gap missed gate for named `file:line:kind` diagnostics, and applies
-  the same 100% thresholds to C++. Both exit non-zero and name the miss (or
-  fail when no branch data is measured). `tools/coverage.sh selftest` drives
-  those same lanes against uncovered fixtures, including a miss outside the
-  declared gap set, so removing a threshold fails the selftest.
+  100.0% lines and branches on the complete selected C and C++ reports, runs
+  each declared-gap missed gate for named `file:line:kind` diagnostics, and
+  fails when `tools/coverage/suppressions.txt` exists. Both exit non-zero and
+  name the miss (or fail when no branch data is measured).
+  `tools/coverage.sh selftest` drives those same lanes against uncovered
+  fixtures for both languages, including a miss outside the declared gap set,
+  so removing a threshold fails the selftest.
   `tools/quality.sh` runs that selftest and gate locally and then the Rust
   branch lane. C#, Python, Lean, and shell keep the dispositions above:
   measured baselines, reviewed policy, or per-script classification rather

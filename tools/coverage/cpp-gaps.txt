@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 Mohammad Mahdi Abdollahpour
+# SPDX-License-Identifier: CPAL-1.0
+#
+# Explicit C++ coverage in-scope set.  The C++ lane measures
+# bindings/cpp/include; this file declares every line that supports the 100%
+# in-scope claim.
+#
+# Format, one record per line:
+#
+#   path:start-end:reason
+#
+# path    exact repository-relative first-party C++ path under
+#         bindings/cpp/include; no globs, ranges in the path, or generated files
+# start   one positive decimal first line of the in-scope range
+# end     one positive decimal last line, greater than or equal to start
+# reason  required non-empty prose; why this range is in scope
+#
+# The set covers the complete extent of every measured first-party C++ file:
+# mpmc/shm.hpp and mpmc/shm_fluent.hpp.  Each file has exactly one full-extent
+# range.  There is no suppression mechanism and no exception record: a missed
+# line or branch anywhere in these files fails the lane.
+#
+# ``tools/coverage.sh cpp`` runs tools/coverage_missed_gate.py over every
+# report in .coverage/cpp/lcov.  Any missed line or branch in a declared range
+# is a hard failure naming its exact file:line:kind.  Ranges are exact and
+# must not overlap; a record for an absent or skipped path also fails.
+bindings/cpp/include/mpmc/shm.hpp:1-548:Every line and branch in this complete file extent is covered by the union of the C++ unit reports; there is no suppression mechanism, so a regression fails here.
+bindings/cpp/include/mpmc/shm_fluent.hpp:1-2210:Every line and branch in this complete file extent is covered by the union of the C++ unit reports; there is no suppression mechanism, so a regression fails here.
