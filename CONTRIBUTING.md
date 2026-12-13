@@ -156,20 +156,31 @@ bazel-bin/bench/large_compare/large_compare run \
   directory.
 
 - `tools/quality.sh` runs the same selftest and gate as a required local
-  check, and the pinned LLVM 23 release is its default local prerequisite:
-  install it with the recipe above before running the full gate. It resolves
-  the pinned release and refuses any other `llvm-cov` major version. When the
-  pinned toolchain is missing, the full local run fails closed with a named
-  diagnostic that coverage did not run instead of passing with the gate
+  check, then the Rust branch lane (`tools/coverage/rust_branch.sh`), and the
+  pinned LLVM 23 release is its default local prerequisite: install it with
+  the recipe above before running the full gate. It resolves the pinned
+  release and requires `clang`, `clang++`, `llvm-cov`, and `llvm-profdata` to
+  report the exact release, refusing any other major or patch version. When
+  the pinned toolchain is missing, the full local run fails closed with a
+  named diagnostic that coverage did not run instead of passing with the gate
   skipped. `COVERAGE_ALLOW_SKIP=1` is the only opt-out, for a host that
   genuinely cannot install the pinned release; it keeps a loud, named skip in
-  the final summary, and the hosted `Coverage (C and C++)` job still enforces
-  the gate.
+  the final summary, and the hosted `Coverage (C and C++)` job and the
+  `Rust branch coverage` job still enforce the gates.
 - `tools/coverage.sh selftest` drives the real C and C++ lanes against an
   uncovered-line fixture, an uncovered-branch fixture, and a fully covered
   control, so removing a threshold or the missed-item gate fails the selftest.
-- The C lane is raw 100.00% with no suppression records; the only excluded C
-  path is the generated `kernel.inc`. C++ is 100.00% lines and branches.
+  It also proves the complete C report fails on a miss outside every declared
+  gap range. CI runs the selftest with a separate `COVERAGE_OUT` so a failed
+  production run never publishes a fixture report.
+- The C lane enforces 100.00% lines and branches on the complete selected
+  first-party report, with no suppression records; the only excluded C path is
+  the generated `kernel.inc`. The declared `c-gaps.txt` ranges add named
+  `file:line:kind` diagnostics. C++ is 100.00% lines and branches.
+- The hosted `Quality` source jobs set `QUALITY_COVERAGE_DELEGATED=1`: the
+  source checks and the toolchain-independent suppression policy still run
+  there, while the measured 100% coverage runs in the dedicated
+  `Coverage (C and C++)` and `Rust branch coverage` jobs.
 - `CI` job `Rust branch coverage` enforces 100% lines and branches through
   `tools/coverage/rust_branch.sh`.
 - C#, Python, Lean, and shell rows in

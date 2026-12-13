@@ -542,11 +542,26 @@ if ! disposition_output=$(bash tools/coverage.sh shell 2>&1); then
   exit 1
 fi
 
+printf '== coverage policy\n'
+# R-0020 is toolchain-independent: a suppressions.txt file must fail the gate
+# even when the measured lane is delegated to CI or explicitly skipped locally.
+if ! coverage_policy_output=$(bash tools/coverage.sh policy 2>&1); then
+  printf '%s\n' "$coverage_policy_output" >&2
+  printf '%s\n' 'quality: coverage suppression policy failed' >&2
+  exit 1
+fi
+
 printf '== coverage gate\n'
 # The 100% C and C++ merge gate is a required local check.  The pinned LLVM
 # release defines the measured branch denominator, so a host without it reports
 # a visible, named skip (exit 77) instead of silently measuring with another
 # toolchain; the hosted Coverage (C and C++) job is the authoritative check.
+# A hosted source-quality job sets QUALITY_COVERAGE_DELEGATED=1 because the
+# measured denominator is only reproducible on the Apple arm64 baseline; that
+# job still runs the toolchain-independent policy above, and the required
+# Coverage (C and C++) and Rust branch coverage jobs run the measurement.
+coverage_delegated=0
+coverage_skipped=0
 coverage_llvm_version=$(sed -n 's/^COVERAGE_LLVM_VERSION=//p' \
   tools/quality/toolchains.env | tail -1)
 if [[ -z $coverage_llvm_version ]]; then
@@ -554,37 +569,56 @@ if [[ -z $coverage_llvm_version ]]; then
     'quality: tools/quality/toolchains.env has no COVERAGE_LLVM_VERSION' >&2
   exit 1
 fi
-coverage_skipped=0
-coverage_toolchain_status=0
-coverage_toolchain_output=$(
-  COVERAGE_TOOLCHAIN_CHECK=1 bash tools/coverage.sh toolchain 2>&1
-) || coverage_toolchain_status=$?
-if ((coverage_toolchain_status == 77)); then
-  printf '%s\n' "$coverage_toolchain_output" >&2
-  if [[ ${COVERAGE_ALLOW_SKIP:-0} != 1 ]]; then
-    printf 'quality: coverage gate failed: the pinned LLVM %s toolchain is not available, so coverage did NOT run; install it (macOS: brew install llvm@23; Linux: the matching release archive) and set LLVM_BIN to its bin directory. See CONTRIBUTING.md Coverage. To run the remaining local checks on a host that cannot install it, set COVERAGE_ALLOW_SKIP=1; the hosted Coverage (C and C++) CI job still enforces the gate.\n' \
-      "$coverage_llvm_version" >&2
-    exit 1
-  fi
-  coverage_skipped=1
-  printf 'quality: COVERAGE DID NOT RUN (COVERAGE_ALLOW_SKIP=1): the pinned LLVM %s toolchain is not available, so line and branch coverage were not measured locally; install it (macOS: brew install llvm@23; Linux: the matching release archive) and set LLVM_BIN to its bin directory. See CONTRIBUTING.md Coverage. Unset COVERAGE_ALLOW_SKIP to fail closed. The hosted Coverage (C and C++) CI job still enforces the gate.\n' \
+if [[ ${QUALITY_COVERAGE_DELEGATED:-0} == 1 ]]; then
+  coverage_delegated=1
+  printf 'quality: coverage measurement delegated to the hosted Coverage (C and C++) and Rust branch coverage jobs; this source job does not install LLVM %s\n' \
     "$coverage_llvm_version" >&2
-elif ((coverage_toolchain_status != 0)); then
-  printf '%s\n' "$coverage_toolchain_output" >&2
-  printf '%s\n' 'quality: coverage toolchain check failed' >&2
-  exit 1
 else
-  printf '%s\n' "$coverage_toolchain_output"
-  for coverage_command in selftest gate; do
-    coverage_status=0
-    coverage_output=$(bash tools/coverage.sh "$coverage_command" 2>&1) ||
-      coverage_status=$?
-    printf '%s\n' "$coverage_output"
-    if ((coverage_status != 0)); then
-      printf 'quality: coverage %s failed\n' "$coverage_command" >&2
+  coverage_toolchain_status=0
+  coverage_toolchain_output=$(
+    COVERAGE_TOOLCHAIN_CHECK=1 bash tools/coverage.sh toolchain 2>&1
+  ) || coverage_toolchain_status=$?
+  if ((coverage_toolchain_status == 77)); then
+    printf '%s\n' "$coverage_toolchain_output" >&2
+    if [[ ${COVERAGE_ALLOW_SKIP:-0} != 1 ]]; then
+      printf 'quality: coverage gate failed: the pinned LLVM %s toolchain is not available, so coverage did NOT run; install it (macOS: brew install llvm@23; Linux: the matching release archive) and set LLVM_BIN to its bin directory. See CONTRIBUTING.md Coverage. To run the remaining local checks on a host that cannot install it, set COVERAGE_ALLOW_SKIP=1; the hosted Coverage (C and C++) and Rust branch coverage CI jobs still enforce the gates.\n' \
+        "$coverage_llvm_version" >&2
       exit 1
     fi
-  done
+    coverage_skipped=1
+    printf 'quality: COVERAGE DID NOT RUN (COVERAGE_ALLOW_SKIP=1): the pinned LLVM %s toolchain is not available, so the C/C++ and Rust line and branch coverage gates were not measured locally; install it (macOS: brew install llvm@23; Linux: the matching release archive) and set LLVM_BIN to its bin directory. See CONTRIBUTING.md Coverage. Unset COVERAGE_ALLOW_SKIP to fail closed. The hosted Coverage (C and C++) and Rust branch coverage CI jobs still enforce the gates.\n' \
+      "$coverage_llvm_version" >&2
+  elif ((coverage_toolchain_status != 0)); then
+    printf '%s\n' "$coverage_toolchain_output" >&2
+    printf '%s\n' 'quality: coverage toolchain check failed' >&2
+    exit 1
+  else
+    printf '%s\n' "$coverage_toolchain_output"
+    for coverage_command in selftest gate; do
+      coverage_status=0
+      coverage_output=$(bash tools/coverage.sh "$coverage_command" 2>&1) ||
+        coverage_status=$?
+      printf '%s\n' "$coverage_output"
+      if ((coverage_status != 0)); then
+        printf 'quality: coverage %s failed\n' "$coverage_command" >&2
+        exit 1
+      fi
+    done
+    # The Rust crate has a documented 100% line and branch target that only the
+    # pinned nightly lane can measure.  Run it here so a local quality run cannot
+    # pass without measuring it.  This section is sequential and starts after
+    # the container lanes above, so it never overlaps a container-backed lane on
+    # this host.
+    printf '== rust branch coverage gate\n'
+    rust_coverage_status=0
+    rust_coverage_output=$(bash tools/coverage/rust_branch.sh 2>&1) ||
+      rust_coverage_status=$?
+    printf '%s\n' "$rust_coverage_output"
+    if ((rust_coverage_status != 0)); then
+      printf '%s\n' 'quality: Rust branch coverage failed' >&2
+      exit 1
+    fi
+  fi
 fi
 
 printf '== documentation structure and links\n'
@@ -602,7 +636,10 @@ if ((linux_run_skipped)); then
   skipped_lanes+=('Linux amd64 test lane')
 fi
 if ((coverage_skipped)); then
-  skipped_lanes+=("Coverage gate (LLVM ${coverage_llvm_version})")
+  skipped_lanes+=("Coverage gates (LLVM ${coverage_llvm_version} and Rust branch)")
+fi
+if ((coverage_delegated)); then
+  printf 'quality: coverage measurement delegated to the hosted Coverage (C and C++) and Rust branch coverage jobs\n'
 fi
 if ((${#skipped_lanes[@]} == 0)); then
   printf 'quality: all checks passed\n'

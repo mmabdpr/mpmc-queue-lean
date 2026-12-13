@@ -692,6 +692,8 @@ jobs:
           llvm_bin="$(brew --prefix "$formula")/bin"
           require_version "$llvm_bin/clang" "$COVERAGE_LLVM_VERSION" \
             "$("$llvm_bin/clang" --version)"
+          require_version "$llvm_bin/clang++" "$COVERAGE_LLVM_VERSION" \
+            "$("$llvm_bin/clang++" --version)"
           require_version "$llvm_bin/llvm-cov" "$COVERAGE_LLVM_VERSION" \
             "$("$llvm_bin/llvm-cov" --version)"
           require_version "$llvm_bin/llvm-profdata" "$COVERAGE_LLVM_VERSION" \
@@ -700,14 +702,19 @@ jobs:
 
       # Prove the thresholds fail through the real lanes before the gate runs.
       # Dropping a threshold or the missed-item gate from tools/coverage.sh
-      # fails this step.
+      # fails this step.  The fixtures write to their own artifact directory so
+      # a failed production run can never display or upload a fixture report as
+      # the product report.
       - name: Prove the gate rejects uncovered fixtures
+        env:
+          COVERAGE_OUT: ${{ github.workspace }}/.coverage-selftest
         run: bash tools/coverage.sh selftest
 
       # The gate measures C and C++ from the same instrumented builds the
-      # baseline documents.  C fails through the fail-closed suppression check
-      # and the declared-gap missed gate, C++ through the 100% line and branch
-      # thresholds; both exit non-zero and name the missed item.
+      # baseline documents.  C fails closed on any suppression file, on a
+      # complete selected report below 100% lines or branches, and on a missed
+      # declared gap; C++ through the same 100% thresholds.  Both lanes exit
+      # non-zero and name the missed item.
       - name: Run coverage gate
         run: bash tools/coverage.sh gate
 

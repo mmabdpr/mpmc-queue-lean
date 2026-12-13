@@ -37,6 +37,7 @@ usage: tools/coverage.sh <command>
 commands:
   all       measure C, C++, Rust, C#, and Python; report Lean/shell policy
   gate      fail unless C and C++ in-scope line and branch coverage is 100%
+  policy    verify the toolchain-independent coverage policies
   c         C production sources and headers
   cpp       C++ production headers
   rust      Rust binding library
@@ -161,24 +162,24 @@ resolve_llvm() {
     toolchain_failure "no llvm-cov found; set LLVM_BIN or install the pinned LLVM release"
   [[ -n $candidate_prof && -x $candidate_prof ]] ||
     toolchain_failure "no llvm-profdata found; set LLVM_BIN or install the pinned LLVM release"
-  local cc_major
-  local cov_major
   local pinned_version
-  local pinned_major
-  cc_major=$("$candidate_cc" -dumpversion | cut -d. -f1)
-  cov_major=$(
-    "$candidate_cov" --version |
-      sed -n 's/.*version \([0-9][0-9]*\).*/\1/p' |
-      head -1
-  )
+  local candidate
+  local release
   pinned_version=$(pinned_llvm_version)
-  pinned_major=${pinned_version%%.*}
-  [[ -n $pinned_major ]] ||
-    toolchain_failure "COVERAGE_LLVM_VERSION '$pinned_version' has no major version"
-  [[ -n $cov_major && $cov_major == "$pinned_major" ]] ||
-    toolchain_failure "llvm-cov major '$cov_major' does not match COVERAGE_LLVM_VERSION '$pinned_version' (major '$pinned_major'); the coverage gate must run on the pinned LLVM release so the line and branch denominator is comparable"
-  [[ -n $cc_major && $cc_major == "$cov_major" ]] ||
-    toolchain_failure "clang major '$cc_major' does not match llvm-cov major '$cov_major'; set LLVM_BIN to a matching toolchain"
+  # Every coverage binary must come from the exact pinned release.  A
+  # matching major (or even a different patch release) can change the branch
+  # denominator, so compare the complete version of all four tools before
+  # measuring anything.
+  for candidate in "$candidate_cc" "$candidate_cxx" "$candidate_cov" \
+    "$candidate_prof"; do
+    release=$(
+      "$candidate" --version |
+        sed -n 's/.*[^0-9]\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' |
+        head -1
+    )
+    [[ -n $release && $release == "$pinned_version" ]] ||
+      toolchain_failure "$(basename "$candidate") release '${release:-unknown}' does not match COVERAGE_LLVM_VERSION '$pinned_version'; the coverage gate must run on the exact pinned LLVM release so the line and branch denominator is comparable"
+  done
   cc=$candidate_cc
   cxx=$candidate_cxx
   llvm_cov=$candidate_cov
@@ -342,6 +343,37 @@ c_case() {
   export_profile c "$name" "$binary"
 }
 
+# The single fail-closed enforcement path for every C report set.  The
+# complete selected report (the first-party include set after the generated
+# exclusion) must reach 100.0% lines and branches, and every declared gap
+# range is then checked for a named missed item.  The product lane and the
+# selftest fixtures both call this exact function, so deleting either check
+# cannot leave the other path green.
+enforce_c_report() {
+  local c_root=$1
+  local c_include=$2
+  local c_generated=$3
+  local c_gap_set=$4
+  local label=$5
+  shift 5
+  local lcovs=("$@")
+  local summary_status=0
+  "$python_bin" "$summary_tool" --label "$label" --root "$c_root" \
+    --lcov "${lcovs[@]}" \
+    --include "$c_include" \
+    --generated-policy "$c_generated" \
+    --require-data --require-branches --min-lines 100 --min-branches 100 \
+    --json "$out/c/summary.json" --text "$out/c/summary.txt" ||
+    summary_status=$?
+  local gap_status=0
+  "$python_bin" "$missed_gate" --root "$c_root" \
+    --lcov "${lcovs[@]}" \
+    --gap-set "$c_gap_set" || gap_status=$?
+  if ((summary_status != 0 || gap_status != 0)); then
+    return 1
+  fi
+}
+
 run_c() {
   resolve_llvm
   local c_root=$root
@@ -410,46 +442,33 @@ EOF
     fi
     unit_lcovs+=("$lcov")
   done
-  local summary_status=0
-  "$python_bin" "$summary_tool" --label c --root "$c_root" \
-    --lcov "${lcovs[@]}" \
-    --include "$c_include" \
-    --generated-policy "$c_generated" \
-    --require-data --require-branches --min-lines 0 \
-    --json "$out/c/summary.json" --text "$out/c/summary.txt" ||
-    summary_status=$?
-  if [[ -n $selftest_sources ]]; then
-    ((summary_status == 0)) || return "$summary_status"
-    "$python_bin" "$missed_gate" --root "$c_root" \
-      --lcov "${lcovs[@]}" \
-      --gap-set "$c_gap_set" || return $?
-    return 0
+  # The unit and process rows are reporting-only views; the enforcement below
+  # is the single gate that both the product lane and the selftest fixtures
+  # execute.  Removing it makes the uncovered fixtures pass and fails the
+  # selftest.
+  if [[ -z $selftest_sources ]]; then
+    "$python_bin" "$summary_tool" --label c-unit --root "$root" \
+      --lcov "${unit_lcovs[@]}" \
+      --include '^bindings/c/(include|src)/' \
+      --generated-policy "$generated_policy" \
+      --require-data --min-lines 0 \
+      --json "$out/c/unit-summary.json" --text "$out/c/unit-summary.txt"
+    # The isolated process report compiles mpmc_shm.c without
+    # MPMC_SHM_TESTING, so the crash-hook test seams do not exist in that lcov
+    # stream.  It still applies the exact generated-file policy.
+    "$python_bin" "$summary_tool" --label c-process --root "$root" \
+      --lcov "$out/c/lcov/shm_process.info" \
+      --include '^bindings/c/(include|src)/' \
+      --generated-policy "$generated_policy" \
+      --require-data --min-lines 0 \
+      --json "$out/c/process-summary.json" \
+      --text "$out/c/process-summary.txt"
   fi
-  ((summary_status == 0)) || return "$summary_status"
-  "$python_bin" "$summary_tool" --label c-unit --root "$root" \
-    --lcov "${unit_lcovs[@]}" \
-    --include '^bindings/c/(include|src)/' \
-    --generated-policy "$generated_policy" \
-    --require-data --min-lines 0 \
-    --json "$out/c/unit-summary.json" --text "$out/c/unit-summary.txt"
-  # The isolated process report compiles mpmc_shm.c without MPMC_SHM_TESTING,
-  # so the crash-hook test seams do not exist in that lcov stream.  It still
-  # applies the exact generated-file policy.
-  "$python_bin" "$summary_tool" --label c-process --root "$root" \
-    --lcov "$out/c/lcov/shm_process.info" \
-    --include '^bindings/c/(include|src)/' \
-    --generated-policy "$generated_policy" \
-    --require-data --min-lines 0 \
-    --json "$out/c/process-summary.json" \
-    --text "$out/c/process-summary.txt"
-  # The C lane keeps the generic line threshold at zero and enforces
-  # completeness through the declared gap set: no line or branch inside those
-  # exact ranges may be missed, and there is no suppression mechanism.  Use
-  # every report, including the isolated process run, so the maximum-hit
-  # accounting matches the union the summaries above report.
-  "$python_bin" "$missed_gate" --root "$root" \
-    --lcov "${lcovs[@]}" \
-    --gap-set "$c_gaps"
+  # The complete selected report must reach 100.0% lines and branches.  The
+  # declared gap set is then checked for diagnostics, so a missed item outside
+  # a declared range cannot lower the reported total without failing.
+  enforce_c_report "$c_root" "$c_include" "$c_generated" "$c_gap_set" c \
+    "${lcovs[@]}"
 }
 
 cpp_case() {
@@ -505,10 +524,10 @@ run_cpp() {
     --json "$out/cpp/summary.json" --text "$out/cpp/summary.txt"
 }
 
-# The merge gate: C fails through the fail-closed suppression check and the
-# declared-gap missed gate in run_c, and C++ through the 100% line and branch
-# thresholds in run_cpp.  Both lanes exit non-zero and name the missed
-# file:line before this function returns.
+# The merge gate: C fails through the fail-closed suppression check, the 100%
+# complete-report threshold, and the declared-gap missed diagnostics in run_c;
+# C++ fails through the 100% line and branch thresholds in run_cpp.  Both lanes
+# exit non-zero and name the missed file:line before this function returns.
 run_gate() {
   local gate_root=$root
   if ((selftest_active)); then
@@ -846,6 +865,29 @@ selftest() {
     fi
     log "selftest: the uncovered $name C++ fixture failed the C++ lane with exit $lane_status and named $kind coverage"
   done
+  # The complete selected report must fail even when the missed line sits
+  # outside every declared gap range.  This is the regression guard for a
+  # narrowed c-gaps.txt that would otherwise hide a lowered total.
+  local outside_gap_status=0
+  local outside_gap_stderr=
+  printf 'bindings/c/src/partial.c:1-6:covered prologue only\n' \
+    >"$dir/c-outside-gap-gaps.txt"
+  outside_gap_stderr=$(
+    COVERAGE_SELFTEST_C_ROOT="$c_root" \
+      COVERAGE_SELFTEST_C_SOURCES="$c_root/bindings/c/src/partial.c" \
+      COVERAGE_SELFTEST_C_INCLUDE='^bindings/c/src/' \
+      COVERAGE_SELFTEST_C_GAP_SET="$dir/c-outside-gap-gaps.txt" \
+      COVERAGE_SELFTEST_C_GENERATED="$dir/empty-generated.txt" \
+      run_c 2>&1 >/dev/null
+  ) || outside_gap_status=$?
+  if ((outside_gap_status == 0)); then
+    die "selftest: an uncovered C line outside the declared gap set passed the C lane"
+  fi
+  if [[ $outside_gap_stderr != *"line coverage"* ]]; then
+    printf '%s\n' "$outside_gap_stderr" >&2
+    die "selftest: the outside-gap C fixture failed without naming line coverage"
+  fi
+  log "selftest: the complete C report rejected a miss outside the declared gap set with exit $outside_gap_status"
   # The fully covered control fixture must pass both lanes unchanged.
   selftest_c full "$c_root" "$dir" ||
     die "selftest: the fully covered C fixture failed the C lane"
@@ -904,6 +946,10 @@ case "$command" in
     ;;
   c)
     run_c
+    ;;
+  policy)
+    require_no_c_suppressions "$root"
+    log "policy: no C coverage suppressions"
     ;;
   gate)
     run_gate

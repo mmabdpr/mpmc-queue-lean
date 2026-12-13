@@ -1816,10 +1816,20 @@ The source/config matrix jobs are `Quality (source and config, Linux x86_64)`,
 `C/C++ static analysis (x86_64)`, `C/C++ static analysis (arm64)`, and
 `C/C++ static analysis (macOS 15)`.
 
-The `CI` job `Coverage (C and C++)` runs the coverage selftest and the 100% C
-and C++ line and branch gate on `macos-15` arm64, the platform the baseline was
-measured on. It installs the pinned LLVM 23.1.7 release from
-`COVERAGE_LLVM_MACOS_FORMULA` and verifies the installed version.
+The `CI` job `Coverage (C and C++)` runs the coverage selftest with its own
+`COVERAGE_OUT` and the 100% C and C++ line and branch gate on `macos-15` arm64,
+the platform the baseline was measured on. It installs the pinned LLVM 23.1.7
+release from `COVERAGE_LLVM_MACOS_FORMULA` and verifies the installed version.
+The C gate applies the 100% threshold to the complete selected report and still
+prints the declared `c-gaps.txt` `file:line:kind` diagnostics. The `CI` job
+`Rust branch coverage` runs `tools/coverage/rust_branch.sh`.
+
+The hosted `Quality (source and config, ...)` jobs set
+`QUALITY_COVERAGE_DELEGATED=1`. They still run the shell-disposition check and
+the toolchain-independent suppression policy, but the measured 100% coverage
+runs in the two dedicated coverage jobs above. The local `tools/quality.sh`
+default remains fail-closed and runs the C/C++ selftest, the gate, and the Rust
+branch lane.
 
 The source/config job also runs the Rust, npm, and Python dependency audits and
 the REUSE licence lint. Existing `Lean proofs and generated files`, `Rust ...`,
