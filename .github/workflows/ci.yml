@@ -732,6 +732,7 @@ jobs:
             ${{ github.workspace }}/.coverage/cpp/summary.txt
             ${{ github.workspace }}/.coverage/cpp/summary.json
           if-no-files-found: error
+          retention-days: 7
 
   rust-coverage:
     name: Rust branch coverage

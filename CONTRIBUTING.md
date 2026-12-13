@@ -156,10 +156,15 @@ bazel-bin/bench/large_compare/large_compare run \
   directory.
 
 - `tools/quality.sh` runs the same selftest and gate as a required local
-  check. It resolves the pinned release, refuses any other `llvm-cov` major
-  version, and prints a named, visible skip when the pinned toolchain is not
-  installed; the final summary names that lane, and the skip message names the
-  install command above.
+  check, and the pinned LLVM 23 release is its default local prerequisite:
+  install it with the recipe above before running the full gate. It resolves
+  the pinned release and refuses any other `llvm-cov` major version. When the
+  pinned toolchain is missing, the full local run fails closed with a named
+  diagnostic that coverage did not run instead of passing with the gate
+  skipped. `COVERAGE_ALLOW_SKIP=1` is the only opt-out, for a host that
+  genuinely cannot install the pinned release; it keeps a loud, named skip in
+  the final summary, and the hosted `Coverage (C and C++)` job still enforces
+  the gate.
 - `tools/coverage.sh selftest` drives the real C and C++ lanes against an
   uncovered-line fixture, an uncovered-branch fixture, and a fully covered
   control, so removing a threshold or the missed-item gate fails the selftest.

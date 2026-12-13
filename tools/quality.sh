@@ -561,8 +561,13 @@ coverage_toolchain_output=$(
 ) || coverage_toolchain_status=$?
 if ((coverage_toolchain_status == 77)); then
   printf '%s\n' "$coverage_toolchain_output" >&2
+  if [[ ${COVERAGE_ALLOW_SKIP:-0} != 1 ]]; then
+    printf 'quality: coverage gate failed: the pinned LLVM %s toolchain is not available, so coverage did NOT run; install it (macOS: brew install llvm@23; Linux: the matching release archive) and set LLVM_BIN to its bin directory. See CONTRIBUTING.md Coverage. To run the remaining local checks on a host that cannot install it, set COVERAGE_ALLOW_SKIP=1; the hosted Coverage (C and C++) CI job still enforces the gate.\n' \
+      "$coverage_llvm_version" >&2
+    exit 1
+  fi
   coverage_skipped=1
-  printf 'quality: coverage gate skipped: the pinned LLVM %s toolchain is not available; install it (macOS: brew install llvm@23; Linux: the matching release archive) and set LLVM_BIN to its bin directory. See CONTRIBUTING.md Coverage. The hosted Coverage (C and C++) CI job still enforces the gate.\n' \
+  printf 'quality: COVERAGE DID NOT RUN (COVERAGE_ALLOW_SKIP=1): the pinned LLVM %s toolchain is not available, so line and branch coverage were not measured locally; install it (macOS: brew install llvm@23; Linux: the matching release archive) and set LLVM_BIN to its bin directory. See CONTRIBUTING.md Coverage. Unset COVERAGE_ALLOW_SKIP to fail closed. The hosted Coverage (C and C++) CI job still enforces the gate.\n' \
     "$coverage_llvm_version" >&2
 elif ((coverage_toolchain_status != 0)); then
   printf '%s\n' "$coverage_toolchain_output" >&2

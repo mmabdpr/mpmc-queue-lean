@@ -105,8 +105,13 @@ Source `tools/quality/toolchains.env` first to read
 `COVERAGE_LLVM_LINUX_X64_SHA256`. LLVM publishes no macOS archive for this
 release, so the hosted job uses the Homebrew formula
 (`COVERAGE_LLVM_MACOS_FORMULA`); Homebrew verifies the bottle checksum and the
-job verifies the installed version. Without the pinned release,
-`tools/quality.sh` prints a named, visible skip and names the install command.
+job verifies the installed version. Installing the pinned release is the
+default local prerequisite for `tools/quality.sh`: without it the full local
+run fails closed with a named diagnostic that coverage did not run rather than
+passing with the gate skipped. `COVERAGE_ALLOW_SKIP=1` is the explicit
+override for a host that cannot install LLVM 23; it keeps a loud, named skip
+in the final summary, and the hosted `Coverage (C and C++)` job still enforces
+the gate.
 
 `LLVM_BIN` selects a directory containing matching `clang`, `clang++`,
 `llvm-cov`, and `llvm-profdata`. `COVERAGE_CC`, `COVERAGE_CXX`, and `PYTHON`
