@@ -6,7 +6,7 @@
 #   uv pip compile --universal --generate-hashes --python-version 3.12 \
 #     tools/quality/requirements.in -o tools/quality/requirements.txt
 gersemi==0.29.2
-mypy==2.4.1
+mypy==2.5.0
 pip-audit==2.10.1
 reuse==6.3.0
 ruff==0.17.6
