@@ -55,7 +55,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
 DEFAULT_TOOL = "CodeQL"
-CODEQL_CLI_VERSION = "2.27.6"
+CODEQL_CLI_VERSION = "2.27.7"
 GH_TIMEOUT_SECONDS = 120
 BAZEL_TIMEOUT_SECONDS = 300
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
