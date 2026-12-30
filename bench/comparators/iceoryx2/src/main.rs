@@ -7,7 +7,7 @@
 // The Original Code is mpmc-lean. The Initial Developer is Mohammad Mahdi
 // Abdollahpour. See LICENSE and NOTICE.
 //
-// iceoryx2 0.10.1 comparator.
+// iceoryx2 0.11.0 comparator.
 //
 // This deliberately uses only the loan / publish-subscribe API: 1P1C,
 // lossless (BackpressureStrategy::RetryUntilDelivered), one subscriber.

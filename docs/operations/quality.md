@@ -986,7 +986,7 @@ formatter or linter step runs on a cold runner.
 - The standalone comparator has no runtime tests, so its `cargo test` only
   builds the binary; the macOS job compiles the comparator's QoS placement
   path, which the Linux lane skips.
-- The comparator crates pin `iceoryx2` 0.10.1, which requires Rust 1.89, so
+- The comparator crates pin `iceoryx2` 0.11.0, which requires Rust 1.89, so
   their commands run on the pinned 1.89.0 lanes only.
 - The examples manifest declares 1.74 and Bazel builds it with the pinned 1.74
   toolchain.
@@ -1022,10 +1022,10 @@ Every Rust crate and target enables the complete `clippy::all`,
   crate.
 - The `multiple_crate_versions` lint's only configuration is the root
   `clippy.toml` `allowed-duplicate-crates` list, which names exactly
-  `embedded-io`, `shlex`, `syn`, and `winnow`: those duplicate versions are
-  below the pinned `iceoryx2` 0.10.1 dependency and cannot be deduplicated
-  without changing the baseline. Every other duplicate crate name still fails
-  Clippy.
+  `embedded-io`, `shlex`, `syn`, `windows-link`, `windows-sys`, and `winnow`:
+  those duplicate versions are below the pinned `iceoryx2` 0.11.0 dependency
+  and cannot be deduplicated without changing the baseline. Every other
+  duplicate crate name still fails Clippy.
 - The conversion allowances cover reachable values whose inputs are bounded by
   construction, except the comparator reporting casts, which accept precision
   loss above 2^53 rather than panic after a completed run; benchmark-only
@@ -1655,7 +1655,7 @@ The .NET SDK is pinned to `11.0.100` by the root and `bindings/csharp`
 job that runs .NET asserts `dotnet --version` equals that exact SDK before any
 restore or build; `setup-dotnet` is not the only guarantee. The Rust lanes whose
 required-check names remain `... stable` install the exact `1.89.0` release
-(the comparator crates require Rust 1.89 because `iceoryx2` 0.10.1 needs it)
+(the comparator crates require Rust 1.89 because `iceoryx2` 0.11.0 needs it)
 and assert both `rustc --version` and `cargo --version`; the MSRV lane remains
 exact `1.74.0`.
 
@@ -1730,10 +1730,11 @@ channel, ABI, or proof.
   family-wide ignore remains. mypy runs `strict` with
   `python_version = "3.11"` and no ignores.
 - The root `clippy.toml` keeps `multiple_crate_versions` enabled and sets
-  `allowed-duplicate-crates` to exactly `embedded-io`, `shlex`, `syn`, and
-  `winnow`. Those duplicate versions are transitive below the pinned
-  `iceoryx2` 0.10.1 dependency and cannot be deduplicated without changing the
-  baseline; no crate-wide or family-wide duplicate-version allow remains.
+  `allowed-duplicate-crates` to exactly `embedded-io`, `shlex`, `syn`,
+  `windows-link`, `windows-sys`, and `winnow`. Those duplicate versions are
+  transitive below the pinned `iceoryx2` 0.11.0 dependency and cannot be
+  deduplicated without changing the baseline; no crate-wide or family-wide
+  duplicate-version allow remains.
 - `Mpmc.Lean.NegativeFixture` keeps analyzers and code style enabled for every
   build. Its three intentionally uncompilable negative branches contain only
   the expected scoped-callback CS diagnostic inside the region the case script

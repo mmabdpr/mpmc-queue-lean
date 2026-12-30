@@ -616,7 +616,7 @@ jobs:
           RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked \
             --manifest-path bench/large_compare/iceoryx2/Cargo.toml
 
-      # Comparator crates pin iceoryx2 0.10.1, which requires Rust 1.89, so
+      # Comparator crates pin iceoryx2 0.11.0, which requires Rust 1.89, so
       # this step runs on the pinned 1.89.0 lanes only.  The examples manifest
       # declares 1.74 and Bazel's pinned 1.74 toolchain already builds it;
       # Clippy runs on 1.89.0.

@@ -25,7 +25,7 @@ gate may use the win/non-inferior verdicts as a release claim.
 | Serial closed-loop half-RTT              | 1P1C          | 64 B, 4 KiB, 1 MiB | ns/half-RTT                   |
 | Batched pipelined half-RTT (sensitivity) | 1P1C          | 64 B, 4 KiB, 1 MiB | ns/half-RTT                   |
 
-Comparators: iceoryx2 0.10.1 (1P1C only), Redis 7.4.5 (`LPUSH`/`BRPOP`, 1P1C
+Comparators: iceoryx2 0.11.0 (1P1C only), Redis 7.4.5 (`LPUSH`/`BRPOP`, 1P1C
 and 4P4C, separate family), NATS 2.15.3 (core, queue group, 1P1C and 4P4C,
 separate family). Aeron IPC is out of scope for this pilot.
 
