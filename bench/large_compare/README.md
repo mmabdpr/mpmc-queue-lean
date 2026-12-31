@@ -41,7 +41,7 @@ the channel ABI or claim that one transport is universally faster.
   exactly-once delivery.
 - A Redis capability limit. The Redis column is limited by this
   adapter/server interaction, not by Redis generally.
-- iceoryx2 competing-consumer behavior. iceoryx2 0.10.1 has no
+- iceoryx2 competing-consumer behavior. iceoryx2 0.11.0 has no
   competing-consumer mode, and this harness does not exercise it.
 - A prefilled-template copy control. That control is not implemented; the
   adapter-as-written rows and the matched-zero control are the available
@@ -624,7 +624,7 @@ accounting, and result schema.
 - Zero-copy reserve/write/publish and receive/validate/release.
 - Copy-send is a separate row, not mixed into the zero-copy headline.
 
-### iceoryx2 0.10.1
+### iceoryx2 0.11.0
 
 - Loan/write/send and receive/validate/release.
 - Set `initial_max_slice_len = chunk + 64`, publisher outstanding loans
@@ -911,6 +911,8 @@ and outside this matrix.
 
 ### What this supports
 
+The published measurements predate the iceoryx2 0.11.0 dependency bump.
+
 - The first pilot's 5-10% iceoryx2 lead did not survive the harness
   corrections.
 - Under matched initialization the 11-repetition paired run finds one material
@@ -921,7 +923,7 @@ and outside this matrix.
   queue-only effect.
 - The synchronized four-stream run ties on Object and mostly favors mpmc on
   Transport, with three-repetition medians and no interval.
-- The differentiators remain the bounded MPMC interface (iceoryx2 0.10.1 has no
+- The differentiators remain the bounded MPMC interface (iceoryx2 0.11.0 has no
   competing-consumer mode; this harness does not exercise it), the verification
   story, and no broker.
 - This benchmark is not evidence about contended MPMC performance.

@@ -681,7 +681,7 @@ inline auto fill_row_metadata(row &out, const run_config &config,
   out.slots = iceoryx ? credits.window + 1 : credits.slots;
   if (iceoryx) {
     out.subscriber_slots = std::max<std::uint64_t>(credits.window, 2);
-    /* iceoryx2 0.10 pool samples per data segment:
+    /* iceoryx2 0.11 pool samples per data segment:
      * max_subscribers * (buffer slots + 2 borrowed) + history + publisher
      * loans, with one subscriber, no history, and window + 1 loans. */
     out.pool_slots = out.subscriber_slots + 2 + credits.window + 1;

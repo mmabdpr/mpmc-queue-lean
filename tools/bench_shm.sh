@@ -127,7 +127,7 @@ capture_manifest() {
     echo "bazel=$(bazel --version 2>/dev/null | head -1)"
     echo "redis=$REDIS_VERSION"
     echo "nats=$NATS_VERSION"
-    echo "iceoryx2=0.10.1"
+    echo "iceoryx2=0.11.0"
     if [[ -f "$ROOT/bench/shm/PROTOCOL.md" ]]; then
       echo "protocol_sha256=$(_sha256 "$ROOT/bench/shm/PROTOCOL.md")"
     fi
@@ -265,7 +265,7 @@ build_all() {
     bench/comparators/nats_bench.cpp -lpthread -o "$BUILD/nats_bench"
 
   if [[ "$SKIP_IOX2" != 1 ]]; then
-    log "building iceoryx2 0.10.1 comparator (.bench/deps)"
+    log "building iceoryx2 0.11.0 comparator (.bench/deps)"
     local status=0
     run_cmd build-iox2 "$ROOT" env \
       CARGO_HOME="$DEPS/cargo-home" CARGO_TARGET_DIR="$DEPS/target" \

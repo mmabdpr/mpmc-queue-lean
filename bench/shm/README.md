@@ -110,7 +110,7 @@ object has more than 4096 chunks and `slots` is at least 4096.
 
 ## Comparators
 
-- `bench/comparators/iceoryx2/`: Rust, `iceoryx2 = "=0.10.1"`, loan API,
+- `bench/comparators/iceoryx2/`: Rust, `iceoryx2 = "=0.11.0"`, loan API,
   pub/sub 1P1C only. No competing-consumer mode, so no 4P4C row.
 - `bench/comparators/resp_bench.cpp`: RESP client; Redis
   `LPUSH`/`RPOP`/`BRPOP`, pipelined. 1P1C and 4P4C.

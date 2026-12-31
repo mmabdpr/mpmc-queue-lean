@@ -166,7 +166,7 @@ jobs:
     runs-on: macos-15
     # This job already used about 4 of its 5 minutes in a recent macOS 15
     # arm64 run.  The examples checks add Clippy work and the standalone
-    # comparator adds a cold iceoryx2 0.10.1 debug build plus its Cargo test;
+    # comparator adds a cold iceoryx2 0.11.0 debug build plus its Cargo test;
     # the Linux Rust job runs the same command set with 10 minutes.
     # A timeout still fails the job rather than passing it.
     timeout-minutes: 10
