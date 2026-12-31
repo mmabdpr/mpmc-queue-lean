@@ -1872,9 +1872,46 @@ timer. The same annotation appeared on the macOS jobs in attempts 1-3 of
 `Quality` run `48364751487` for PR #37 (jobs `148520594895`, `148539392745`, and
 `148550811019`); attempt 4 succeeded.
 
-`Runner acquisition retry` watches `macOS CI` and `Quality` completions. It
-queries the exact run and retries only a job whose check-run annotation contains
-`was not acquired by Runner of type hosted`.
+On 2026-12-30 and 2026-12-31, hosted macOS capacity stalled PR #115 across
+`CI`, `macOS CI`, and `Quality`. `macOS CI` push run `52865448458` was created
+at 23:51:29Z, and its job `163657394406` (`C# macOS arm64`) was cancelled at
+2026-12-31T01:28:12Z with an empty `runner_name`, zero steps, and the
+acquisition-expiry annotation above; GitHub never assigned a runner, so the
+cause is confirmed rather than inferred.
+
+- The long queues from 23:51Z are inferred hosted macOS capacity backlog:
+  jobs `163657394388` (`Rust macOS arm64 stable`), `163657393838`
+  (`Quality (source and config, macOS 15)`), `163657412886`
+  (`C/C++ static analysis (macOS 15)`), and `163657412615`
+  (`C/C++ macOS 15 Apple Clang`) had no runner assigned, while job
+  `163657412238` acquired one only at 01:42:55Z.
+- `CI` pull_request run `52865453779` attempt 3 job `163708628103`
+  (`Coverage (C and C++)`) queued at 01:43:17Z and was cancelled at
+  02:42:13Z with an empty `runner_name`, zero steps, the same acquisition
+  annotation, and GitHub's macOS arm64 capacity notices. `CI` completes only
+  after this job, so the retry workflow could not act while it was queued.
+- In runs `52892719118`, `52892719066`, `52892713199`, and `52892713217` at
+  head `701a5ff`, the listed queued jobs (`Coverage (C and C++)`,
+  `C/C++ macOS 15 Apple Clang`, `Rust macOS arm64 stable`, and
+  `C# macOS arm64`) waited more than 20 minutes and never started. The runs
+  were cancelled manually; these cancellations were not acquisition expiries
+  handled by the retry workflow.
+
+Demand adds pressure on the account-wide concurrency limit. Each head is
+pushed and opens a pull request, so `CI`, `macOS CI`, and `Quality` request up
+to 12 macOS jobs per head (`Coverage (C and C++)`, the `macOS 15` quality
+source and static-analysis jobs, and the three `macOS CI` jobs per event).
+GitHub documents an account-wide cap of 5 concurrent standard macOS jobs on
+Free, Pro, and Team plans (50 on Enterprise); the account's plan was not
+checked, so this is a likely contributor, not a measured limit.
+
+`Runner acquisition retry` watches `CI`, `macOS CI`, and `Quality`
+completions. It queries the exact run and retries only a job whose check-run
+annotation contains `was not acquired by Runner of type hosted`. Because it
+is a `workflow_run` workflow, it acts only after a run reaches a completion
+state; a queued or running run receives no retry. Its own runs carry the
+default-branch commit SHA, so listing runs by a pull-request head SHA does
+not show them.
 
 - A job that actually ran and failed never carries that annotation, so a
   genuine failure is never retried.
