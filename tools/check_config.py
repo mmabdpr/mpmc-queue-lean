@@ -1004,7 +1004,7 @@ _GLOBAL_INVALID = {
     "missing sdk": '{"sdk": false}',
 }
 
-_FORMATTER_PINS = {MARKDOWNLINT_PACKAGE: "0.24.2", PRETTIER_PACKAGE: "3.10.2"}
+_FORMATTER_PINS = {MARKDOWNLINT_PACKAGE: "0.25.0", PRETTIER_PACKAGE: "3.10.3"}
 _QUALITY_PACKAGE_VALID = {
     "name": QUALITY_PACKAGE_NAME,
     "private": True,
@@ -1217,7 +1217,7 @@ def _selftest_quality_package() -> list[str]:
             package=PRETTIER_PACKAGE, installed="3.10.1"
         ),
         "Prettier moving package pin": _quality_fixture(
-            package=PRETTIER_PACKAGE, package_pin="^3.10.2"
+            package=PRETTIER_PACKAGE, package_pin="^3.10.3"
         ),
         "missing package pin": (
             {
