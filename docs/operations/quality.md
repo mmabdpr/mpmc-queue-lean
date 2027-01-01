@@ -1896,6 +1896,27 @@ cause is confirmed rather than inferred.
   `C# macOS arm64`) waited more than 20 minutes and never started. The runs
   were cancelled manually; these cancellations were not acquisition expiries
   handled by the retry workflow.
+- At PR #119 head `53eb5e2`, four runs stalled and were cancelled manually at
+  09:31Z after the runs had been open for more than 20 minutes. Two were rerun
+  (`CI` pull_request run `52937159308` and `Quality` pull_request run
+  `52937159246`); the other two remained cancelled:
+  - `macOS CI` pull_request run `52937159258` (attempt 1, created 09:10:06Z,
+    cancelled 09:31:51Z): `C/C++ macOS 15 Apple Clang` never acquired a runner
+    (zero executed steps, started 09:10:07Z, cancelled 09:31:30Z), and
+    `Rust macOS arm64 stable` started at 09:27:16Z and was cancelled at
+    09:31:50Z. No failed-job log exists because the run was cancelled.
+  - `Quality` push run `52937152731` (attempt 1, created 09:10:03Z, cancelled
+    09:31:49Z): `C/C++ static analysis (macOS 15)` never acquired a runner (zero
+    executed steps, started 09:10:04Z, cancelled 09:31:33Z), and the Linux
+    x86_64/arm64 static-analysis jobs started at 09:10/09:12Z and were
+    cancelled at 09:31:45/49Z. No failed-job log exists because the run was
+    cancelled.
+  - The zero-step, no-runner jobs match hosted macOS capacity queuing, inferred
+    rather than confirmed by an annotation. The runs were cancelled manually
+    about 21 minutes after creation, before the acquisition retry window could
+    expire, so they carry no acquisition-expiry annotation. No job-level
+    evidence is available for the later PR #119 head runs, so no cause is
+    asserted for them.
 - At PR #120 head `a1f6926`, runs `52937711173` (`Quality` pull_request),
   `52937711232` (`macOS CI` pull_request), `52937704395` (`CI` push), and
   `52937704364` (`Quality` push) were created at 09:13:56Z-09:13:59Z on
