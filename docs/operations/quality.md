@@ -1447,7 +1447,7 @@ a schedule, and on manual dispatch. Its language matrix covers `c-cpp` (manual
 Bazel extraction), `csharp` (manual solution build), `python` (no build), and
 `actions` (no build). CodeQL has no Rust analyzer; Rust is gated by rustfmt,
 Clippy, rustdoc, and cargo-audit instead. The analyze matrix runs on
-`ubuntu-24.04-arm` with the pinned CodeQL 2.27.6 native linux-arm64 bundle, so
+`ubuntu-24.04-arm` with the pinned CodeQL 2.27.7 native linux-arm64 bundle, so
 the C/C++ extraction sees the arm64-only targets natively.
 
 ### C/C++ extraction
@@ -1518,7 +1518,7 @@ step:
   analysis filtered by that SARIF id.
 - The record must match the independently expected analysis key
   `.github/workflows/codeql.yml:analyze`, category `/language:<language>`, the
-  exact ref and commit, tool `CodeQL`, CLI `2.27.6`, zero results, and a
+  exact ref and commit, tool `CodeQL`, CLI `2.27.7`, zero results, and a
   positive rule count, and it stores that tool and CLI version alongside a
   non-empty SARIF upload id.
 - The artifact name includes the workflow attempt and language, and the
@@ -1575,7 +1575,7 @@ It requires exactly one provenance document per expected language and rejects
 missing, duplicate, extra, or stale documents. Every document must name the
 selected run id and attempt, the exact ref and commit, workflow `codeql.yml`,
 key `.github/workflows/codeql.yml:analyze`, category `/language:<language>`,
-tool `CodeQL`, CLI `2.27.6`, and a non-empty SARIF upload id.
+tool `CodeQL`, CLI `2.27.7`, and a non-empty SARIF upload id.
 
 For each document the checker re-queries that exact SARIF upload:
 
@@ -1640,13 +1640,13 @@ mistyped pin fails instead of falling back to `@v`.
   build and compile-action inventory.
 
 The CodeQL action is pinned by commit
-`915412ff23e8b7659517e607487dbeae018f2934`, which is tag `v4.39.5`. At that
-commit, `src/defaults.json` selects `codeql-bundle-v2.27.6` and CLI `2.27.6`.
+`536ab0cf61cdc964bbc218ac93b5274e7c297b2c`, which is tag `v4.39.7`. At that
+commit, `src/defaults.json` selects `codeql-bundle-v2.27.7` and CLI `2.27.7`.
 
 A SHA pin alone is not sufficient: GitHub can use feature flags to select
 another default bundle even when the action commit is fixed. The workflow
 therefore passes `tools: linked` to force the shipped bundle and asserts the
-init action's reported `codeql-version` equals `2.27.6`;
+init action's reported `codeql-version` equals `2.27.7`;
 `tools/check_codeql_alerts.py` separately requires each accepted analysis to
 report the same CLI version.
 

@@ -109,7 +109,7 @@ exactly:
 - The .NET jobs require SDK `11.0.100`.
 - The Rust lanes require `rustc` and `cargo` to equal the matrix toolchain
   (`1.74.0` or `1.89.0`).
-- The CodeQL workflow requires `CodeQL` `2.27.6`, .NET `11.0.100`, and
+- The CodeQL workflow requires `CodeQL` `2.27.7`, .NET `11.0.100`, and
   `clang-18` `18.1.3`.
 
 The following are deliberate exceptions, not missing assertions:
@@ -196,7 +196,7 @@ Every document must carry:
 - the selected run id and attempt;
 - the exact `refs/heads/main` ref at the tagged commit;
 - workflow `codeql.yml`, analysis key `.github/workflows/codeql.yml:analyze`,
-  category `/language:<language>`, tool `CodeQL`, CLI `2.27.6`;
+  category `/language:<language>`, tool `CodeQL`, CLI `2.27.7`;
 - a non-empty SARIF upload id.
 
 For each language the checker re-queries that exact SARIF upload:
