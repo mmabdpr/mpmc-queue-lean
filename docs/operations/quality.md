@@ -1896,6 +1896,31 @@ cause is confirmed rather than inferred.
   `C# macOS arm64`) waited more than 20 minutes and never started. The runs
   were cancelled manually; these cancellations were not acquisition expiries
   handled by the retry workflow.
+- At PR #120 head `a1f6926`, runs `52937711173` (`Quality` pull_request),
+  `52937711232` (`macOS CI` pull_request), `52937704395` (`CI` push), and
+  `52937704364` (`Quality` push) were created at 09:13:56Z-09:13:59Z on
+  2026-12-31 and cancelled manually at 09:35:08Z-09:35:28Z after queued jobs
+  had waited more than 20 minutes. No job had a failed step, and manual
+  cancellation leaves no acquisition-expiry annotation, so hosted capacity is
+  inferred, not confirmed. The recorded runs include Linux x86_64 and arm64
+  jobs, so the inferred backlog was not limited to macOS.
+  - Run `52937711173` (`Quality` pull_request): cancelled
+    `C/C++ static analysis (arm64)` (Linux arm64) and
+    `Quality (source and config, macOS 15)`.
+  - Run `52937711232` (`macOS CI` pull_request): cancelled `C# macOS arm64`
+    and `Rust macOS arm64 stable`; `C/C++ macOS 15 Apple Clang` was also
+    queued.
+  - Run `52937704395` (`CI` push): cancelled `Coverage (C and C++)` and
+    `Rust Linux x86_64 stable`.
+  - Run `52937704364` (`Quality` push): cancelled
+    `C/C++ static analysis (macOS 15)` and `C/C++ static analysis (arm64)`
+    (Linux arm64).
+- After a manual cancellation, let the run reach a terminal state and wait for
+  capacity, then batch-rerun failed jobs with `gh run rerun <run-id> --failed`
+  for a pull request or branch run, or rerun all jobs with
+  `gh run rerun <run-id>` for a `main` push run, per the
+  [rerun policy](release.md#rerun-policy); never issue per-job reruns while
+  peer jobs are pending or active.
 
 Demand adds pressure on the account-wide concurrency limit. Each head is
 pushed and opens a pull request, so `CI`, `macOS CI`, and `Quality` request up
