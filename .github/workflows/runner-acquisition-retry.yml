@@ -20,6 +20,7 @@ on:
   # zizmor: ignore[dangerous-triggers] no checkout or PR code execution; API-only retry
   workflow_run:
     workflows:
+      - CI
       - macOS CI
       - Quality
     types:
