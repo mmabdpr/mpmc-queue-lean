@@ -1915,12 +1915,35 @@ cause is confirmed rather than inferred.
   - Run `52937704364` (`Quality` push): cancelled
     `C/C++ static analysis (macOS 15)` and `C/C++ static analysis (arm64)`
     (Linux arm64).
-- After a manual cancellation, let the run reach a terminal state and wait for
-  capacity, then batch-rerun failed jobs with `gh run rerun <run-id> --failed`
-  for a pull request or branch run, or rerun all jobs with
-  `gh run rerun <run-id>` for a `main` push run, per the
-  [rerun policy](release.md#rerun-policy); never issue per-job reruns while
-  peer jobs are pending or active.
+- At PR #121 head `704f452`, two causes are distinct. `macOS CI` runs
+  `52945912257` and `52945907063` were cancelled manually after more than 20
+  minutes active with jobs still queued; `Quality` push run `52945907111` and
+  `Quality` pull_request run `52945912276` attempt 1 ended cancelled after
+  more than 20 minutes active and were rerun with `--failed` at
+  10:33:38-39Z. Hosted capacity is inferred, not confirmed. Separately,
+  `Quality (source and config, Linux x86_64)` jobs `163923305136` (`Quality`
+  push `52945907111` attempt 1) and `163923324075` (`Quality` pull_request
+  `52945912276` attempt 1), and `163933185369` (`Quality` pull_request
+  `52945912276` attempt 2), hit the 15-minute job timeout. That is execution
+  time, not acquisition; why those jobs ran long is unestablished, and the
+  retry workflow does not retry a timeout. The timeout remains unresolved;
+  open a separate `quality.yml` investigation if it recurs on a current head.
+- After a manual cancellation, wait for the run to reach a terminal state and
+  for capacity, then batch-rerun failed jobs with
+  `gh run rerun <run-id> --failed` for a pull request or branch run, or rerun
+  all jobs with `gh run rerun <run-id>` for a `main` push run, per the
+  [rerun policy](release.md#rerun-policy). Any rerun, including a single-job
+  rerun, waits until the run is terminal; never issue per-job reruns while peer
+  jobs are pending or active.
+
+Do not manually cancel a merely queued run, whatever its age. Let GitHub take
+the run to a terminal state so `Runner acquisition retry` can act; manual
+cancellation leaves no acquisition-expiry annotation, and no expiry time is
+promised. At PR #122 head `f3757a25`, the retry workflow's runs `53176403873`,
+`53176585982`, and `53176615461` retried the cancelled work: the whole run for
+`CI` push run `53173630298`, and one job per pass for `Quality` pull_request
+run `53173632441` and `macOS CI` pull_request run `53173632335`. The attempt-2
+runs later succeeded.
 
 Demand adds pressure on the account-wide concurrency limit. Each head is
 pushed and opens a pull request, so `CI`, `macOS CI`, and `Quality` request up
@@ -1960,7 +1983,8 @@ failure, or a run that exhausts the retry budget, still blocks the merge. The
 retry workflow is not itself a required check; the required statuses stay the
 original job contexts listed above.
 
-If the retry budget is exhausted, wait for capacity and rerun manually:
+If the retry budget is exhausted, wait for the run to reach a terminal state
+and for capacity, then rerun manually:
 
 ```sh
 # Pull request or branch run: retry the failed or cancelled jobs in place.
