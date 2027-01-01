@@ -511,7 +511,7 @@ disposition. There is no blanket `tools/*.sh` exclusion and no shell threshold.
 | LLVM `clang`, `clang-tidy`                           | 18.1.8        | Pinned analysis archive; not used for coverage          |
 | `rustc`, `cargo`                                     | 1.100.1       | Rust build and test execution                           |
 | .NET SDK                                             | 11.0.100      | C# build and test execution                             |
-| `coverlet.collector`                                 | 6.0.4         | C# line and branch collector                            |
+| `coverlet.collector`                                 | 10.1.1        | C# line and branch collector                            |
 | `coverage.py`                                        | 7.18.0        | Python line and branch measurement                      |
 | PyYAML                                               | 6.0.4         | Python tool selftest dependency                         |
 | `ruff`                                               | 0.17.6        | Embedded Python snippet selftest dependency             |
