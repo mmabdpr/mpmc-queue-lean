@@ -1949,6 +1949,32 @@ cause is confirmed rather than inferred.
   time, not acquisition; why those jobs ran long is unestablished, and the
   retry workflow does not retry a timeout. The timeout remains unresolved;
   open a separate `quality.yml` investigation if it recurs on a current head.
+- At PR #124 head `6b9f509`, `macOS CI` pull_request run `53215813891`,
+  `macOS CI` push run `53215810110`, and `Quality` push run `53215810073`
+  were created at 23:23:38Z-23:23:40Z on 2027-01-01 and cancelled manually
+  at 23:44:40Z-23:44:59Z. No cancelled job carried the acquisition-expiry
+  annotation, so hosted capacity is inferred, not confirmed.
+  - Run `53215813891` (`macOS CI` pull_request): `C# macOS arm64` job
+    `164794860088` was created at 23:23:41Z, waited about 18 minutes for a
+    runner, and started on `GitHub Actions 1000024286` at 23:42:07Z (its job
+    record lists 12 steps). It was cancelled at 23:44:58Z during
+    `Run C# examples`, under 3 minutes after starting and within its 5-minute
+    timeout, so this is a queue delay rather than a hung job; the other two
+    jobs succeeded.
+  - Run `53215810110` (`macOS CI` push): `Rust macOS arm64 stable` job
+    `164794848680` was cancelled at 23:44:40Z with an empty `runner_name` and
+    zero steps; the other two jobs succeeded.
+  - Run `53215810073` (`Quality` push): `C/C++ static analysis (macOS 15)` job
+    `164794848673` was cancelled at 23:44:41Z with an empty `runner_name` and
+    zero steps; the other five jobs succeeded.
+  - All three cancelled jobs carried `The run was canceled by @mmabdpr.` and
+    the notice
+    `Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.`
+    The other two runs on this head, `Quality` pull_request run `53215813849`
+    and `CI` pull_request run `53215813909`, were also cancelled manually and
+    rerun with `--failed` at 23:46:52Z; both attempt 2 runs succeeded (`CI` at
+    23:54:16Z on 2027-01-01, `Quality` at 00:07:04Z on 2027-01-02). The head
+    was later superseded by `dd06e51`.
 - After a manual cancellation, wait for the run to reach a terminal state and
   for capacity, then batch-rerun failed jobs with
   `gh run rerun <run-id> --failed` for a pull request or branch run, or rerun
